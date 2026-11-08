@@ -692,7 +692,7 @@ impl TickWorld for ServerTickWorld<'_> {
             }
         }
         let geo = self.server.systems.ai.geodata.get(t.id)?;
-        geo.cell_bai(cell_x, cell_y).cloned()
+        geo.cell_bai(cell_x, cell_y)
     }
 }
 

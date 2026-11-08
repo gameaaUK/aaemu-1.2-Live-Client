@@ -428,7 +428,7 @@ fn real_ai_ship_barriers_from_bai() {
     let mut zones = BarrierZones::default();
     for cx in 10..main.cell_x.min(20) {
         for cy in 10..main.cell_y.min(20) {
-            zones.ensure_cell(&env, (cx, cy), g.cell_bai(cx, cy));
+            zones.ensure_cell(&env, (cx, cy), g.cell_bai(cx, cy).as_ref());
         }
     }
     let segments: usize = zones.barriers.iter().map(|b| b.segments.len()).sum();
@@ -440,7 +440,7 @@ fn real_ai_ship_barriers_from_bai() {
         .all(|b| b.segments.len() >= 2 && b.z_max >= b.z_min));
     // a cell is ingested once
     let n = zones.barriers.len();
-    zones.ensure_cell(&env, (10, 10), g.cell_bai(10, 10));
+    zones.ensure_cell(&env, (10, 10), g.cell_bai(10, 10).as_ref());
     assert_eq!(zones.barriers.len(), n);
 }
 
@@ -539,5 +539,66 @@ fn real_ai_generated_paths_follow_the_terrain() {
     assert!(
         on_ground * 100 >= checked * 80,
         "only {on_ground} of {checked} routes follow the ground"
+    );
+}
+
+#[test]
+#[ignore = "needs AAEMU_GAME_PAK"]
+fn real_ai_concurrent_hammer_no_deadlock() {
+    // Hang fix acceptance (pathway 2, 2026-11-07): the old shape (RwLock graph + OnceLock
+    // initializers + path_bai Mutex + shared used_names) could cycle between a graph reader
+    // and a first-contact load; the single lock domain makes any ordering impossible.
+    // 8 threads mix graph reads, lazy loads and GetHeight for 15 s; the old shapes could
+    // hang here, this must finish.
+    let Some(files) = pak_files() else { return };
+    let worlds = WorldTemplates::load(&files, &app_path()).expect("world templates");
+    let main = worlds
+        .get_world_template_by_name("main_world")
+        .expect("main_world");
+    let g = Arc::new(AiGeoData::new(
+        main,
+        true,
+        Arc::new(ClientBaiFiles(files.clone())),
+        Arc::new(UsedAreaNames::default()),
+        None,
+    ));
+    let start = std::time::Instant::now();
+    let end = start + std::time::Duration::from_secs(15);
+    let handles: Vec<_> = (0..8)
+        .map(|t| {
+            let g = g.clone();
+            std::thread::spawn(move || {
+                let mut n = 0u64;
+                while std::time::Instant::now() < end {
+                    // a pure read under the guard
+                    {
+                        let graph = g.graph();
+                        if !graph.nodes.is_empty() {
+                            n += 1;
+                        }
+                    }
+                    // loads and height queries (single-cell windows per thread, so first-contact
+                    // loads and readers overlap across threads)
+                    let cx = 12 + (t as i32 % 5);
+                    let cy = 12 + (t as i32 / 5);
+                    let pos = Vec3::new(
+                        (cx * 1024 + 300 + t as i32 * 40) as f32,
+                        (cy * 1024 + 300) as f32,
+                        100.0,
+                    );
+                    let _ = g.get_height(pos);
+                    let _ = g.resolve_nav_node(0, pos);
+                    n += 1;
+                }
+                n
+            })
+        })
+        .collect();
+    let total: u64 = handles.into_iter().map(|h| h.join().expect("hammer thread died")).sum();
+    assert!(total > 1000, "hammer finished only {total} iterations");
+    println!(
+        "concurrent hammer: {total} iterations in {} s, loaded {} cells",
+        start.elapsed().as_secs(),
+        g.loaded_cells()
     );
 }

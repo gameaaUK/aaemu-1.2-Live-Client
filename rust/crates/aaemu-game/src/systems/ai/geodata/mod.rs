@@ -125,6 +125,16 @@ pub fn start(server: &Arc<GameServer>) {
         ));
         if enabled {
             g.zone_bai();
+            if server.config.world.pre_load_geodata {
+                let t0 = std::time::Instant::now();
+                let n = g.prewarm();
+                tracing::info!(
+                    "geodata pre-warm: {} cells of {} in {} ms",
+                    n,
+                    t.name,
+                    t0.elapsed().as_millis()
+                );
+            }
         }
         all.insert(t.id, g.clone());
         server.systems.ai.geodata.install(g);

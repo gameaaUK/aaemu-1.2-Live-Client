@@ -697,6 +697,19 @@ pub fn add_part(w: &mut World, e: EntIdx, geom: &Arc<PhysGeometry>, flags: u32, 
     add_geometry(w, e, geom, &gp, -1);
 }
 
+fn thread_hash(id: std::thread::ThreadId) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&format!("{id:?}"), &mut h);
+    std::hash::Hasher::finish(&h)
+}
+
+fn now_ns() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64
+}
+
 /// The physics of one world instance.
 pub struct PhysWorld {
     pub instance_id: u32,
@@ -711,6 +724,12 @@ pub struct PhysWorld {
     state: Mutex<WorldState>,
     /// Cells being prepared by some thread (avoids double reads).
     loading: Mutex<Vec<(i32, i32)>>,
+    /// Lock watchdog for the single state domain (mirrors the geodata one): turns a silent
+    /// permanent hang into a visible log line that names the wait time, the last holder and
+    /// the waiter's own stack.
+    contended_warned: std::sync::atomic::AtomicBool,
+    last_holder: std::sync::atomic::AtomicU64,
+    held_since_ns: std::sync::atomic::AtomicU64,
 }
 
 impl std::fmt::Debug for PhysWorld {
@@ -814,12 +833,43 @@ impl PhysWorld {
             _slot: slot,
             state: Mutex::new(st),
             loading: Mutex::new(Vec::new()),
+            contended_warned: std::sync::atomic::AtomicBool::new(false),
+            last_holder: std::sync::atomic::AtomicU64::new(0),
+            held_since_ns: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
-    /// Locks the world.
+    /// Locks the world. Watchdog: a wait of 2 s or more logs a warning naming the wait, the
+    /// last holder (thread hash recorded at acquisition) and the waiter's own backtrace — the
+    /// hang signature the geodata watchdog cannot see (the stuck lock is not in geodata).
     pub fn lock(&self) -> MutexGuard<'_, WorldState> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        let start = std::time::Instant::now();
+        let mut warned = false;
+        loop {
+            if let Ok(g) = self.state.try_lock() {
+                let hash = thread_hash(std::thread::current().id());
+                self.last_holder.store(hash, std::sync::atomic::Ordering::Relaxed);
+                self.held_since_ns.store(now_ns(), std::sync::atomic::Ordering::Relaxed);
+                self.contended_warned.store(false, std::sync::atomic::Ordering::Relaxed);
+                return g;
+            }
+            let ms = start.elapsed().as_millis();
+            if ms >= 2000 && !warned {
+                warned = true;
+                let held_ms = (now_ns().saturating_sub(
+                    self.held_since_ns.load(std::sync::atomic::Ordering::Relaxed),
+                )) / 1_000_000;
+                tracing::warn!(
+                    "collision lock watchdog: waited {ms} ms for the state lock of {} \
+                     (instance {}, last holder thread hash {:x}, held {held_ms} ms); waiter backtrace:\n{}",
+                    self.world_name,
+                    self.instance_id,
+                    self.last_holder.load(std::sync::atomic::Ordering::Relaxed),
+                    std::backtrace::Backtrace::force_capture(),
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     /// The cell of a position (`None` outside the world).

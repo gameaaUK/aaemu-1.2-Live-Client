@@ -6,7 +6,8 @@
 //! cross-sector graph, see [`super::graph`]); A* and `GetHeight` use it.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::data::world_templates::{WorldTemplate, CELL_SIZE, SECTORS_PER_CELL};
 use crate::systems::skills::controllers::{calculate_distance, Vec3};
@@ -86,6 +87,27 @@ impl Drop for LoadTimer<'_> {
     }
 }
 
+/// The whole bai state of a template in ONE lock domain.
+pub struct GeoState {
+    /// Every loaded folder merged into one graph.
+    pub nav: NavGraph,
+    /// `PathBaiLoader`.
+    pub path_bai: HashMap<(u32, u32), BaiRef>,
+    /// `ZoneBaiLoader` (zone key -> loader), in `ZoneKeys` order.
+    pub zone_bai: Vec<(u32, BaiRef)>,
+    pub zone_loaded: bool,
+    /// `WorldCell.BaiLoader[4, 4]` per loaded cell (`x * cell_y + y`).
+    pub cells: Vec<Option<[[Option<BaiRef>; 4]; 4]>>,
+}
+
+/// So existing `graph().nodes` / `.stats` / `.enclosing` call sites keep working on the guard.
+impl std::ops::Deref for GeoState {
+    type Target = NavGraph;
+    fn deref(&self) -> &NavGraph {
+        &self.nav
+    }
+}
+
 /// `AiGeoDataManager` + the bai data of its `WorldTemplate`.
 pub struct AiGeoData {
     pub template_id: u32,
@@ -97,19 +119,21 @@ pub struct AiGeoData {
     cell_zone_keys: Vec<u32>,
     zone_keys: Vec<u32>,
     zone_origins: HashMap<u32, (i32, i32)>,
+    terrain: Option<Arc<dyn TerrainHeights>>,
     /// `GeoDataMode` (bai files are only read when set).
     pub enabled: bool,
     files: Arc<dyn BaiFiles + Send + Sync>,
     used_names: Arc<UsedAreaNames>,
-    /// `ZoneBaiLoader` (zone key -> loader), in `ZoneKeys` order.
-    zone_bai: OnceLock<Vec<(u32, BaiRef)>>,
-    /// `WorldCell.BaiLoader[4, 4]` per loaded cell (`x * cell_y + y`).
-    cells: Vec<OnceLock<[[Option<BaiRef>; 4]; 4]>>,
-    /// `PathBaiLoader`.
-    path_bai: Mutex<HashMap<(u32, u32), BaiRef>>,
-    terrain: Option<Arc<dyn TerrainHeights>>,
-    /// Every loaded folder merged into one graph (never take a loading call while holding it).
-    graph: RwLock<NavGraph>,
+    /// Hang fix 2026-11-07 (deliberate deviation from the C# lock shapes, documented in
+    /// `todo/geodata_fix_server_hung`): the old design was `RwLock` graph + `OnceLock`
+    /// zone/cell caches + `path_bai` `Mutex` + the shared `used_names` `Mutex`, entered
+    /// from the AI tick, the Physics thread and EnterWorld workers; a first-contact cell
+    /// load took `graph.write()` while another thread held a `graph.read()` guard and the
+    /// cycle hung the process forever (`futex_wait`, 0% CPU). Single lock domain here:
+    /// no lock ordering exists, so no cycle can form. Every public method takes `lock()`
+    /// exactly once and calls internal `_locked` helpers that assume the guard is held.
+    state: Mutex<GeoState>,
+    contended_warned: std::sync::atomic::AtomicBool,
 }
 
 impl std::fmt::Debug for AiGeoData {
@@ -158,11 +182,15 @@ impl AiGeoData {
             enabled,
             files,
             used_names,
-            zone_bai: OnceLock::new(),
-            cells: (0..count).map(|_| OnceLock::new()).collect(),
-            path_bai: Mutex::new(HashMap::new()),
             terrain,
-            graph: RwLock::new(NavGraph::default()),
+            state: Mutex::new(GeoState {
+                nav: NavGraph::default(),
+                path_bai: HashMap::new(),
+                zone_bai: Vec::new(),
+                zone_loaded: false,
+                cells: (0..count).map(|_| None).collect(),
+            }),
+            contended_warned: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -174,13 +202,37 @@ impl AiGeoData {
         }
     }
 
-    /// `WorldTemplate.LoadZoneBaiFiles()` (done once; nothing without `GeoDataMode`).
-    pub fn zone_bai(&self) -> &[(u32, BaiRef)] {
-        self.zone_bai.get_or_init(|| {
-            let mut out = Vec::new();
-            if !self.enabled {
-                return out;
+    /// Watchdog lock of the single state domain (hang fix, pathway 2). No lock ordering
+    /// exists inside the domain, so no cycle can form; a long wait is either a slow cell
+    /// load or a load call made while a guard is already held on the same thread — the
+    /// watchdog turns the old silent permanent hang into a visible log line.
+    pub fn lock(&self) -> MutexGuard<'_, GeoState> {
+        let start = std::time::Instant::now();
+        loop {
+            if let Ok(g) = self.state.try_lock() {
+                self.contended_warned.store(false, Ordering::Relaxed);
+                return g;
             }
+            let ms = start.elapsed().as_millis();
+            if ms >= 2000 && !self.contended_warned.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "geodata lock watchdog: waited {ms} ms for the state lock of {} \
+                     (single lock domain: a long load, or a load function called while a \
+                     guard is held on the same thread)",
+                    self.world_name
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// `WorldTemplate.LoadZoneBaiFiles()` (done once; nothing without `GeoDataMode`), guard
+    /// already held.
+    fn load_zone(&self, s: &mut GeoState) {
+        if s.zone_loaded {
+            return;
+        }
+        if self.enabled {
             for &zone_key in &self.zone_keys {
                 let folder = format!("game/worlds/{}/zone/{zone_key}", self.world_name);
                 // GetFilesInDirectory(folder, "*.bai", false)
@@ -192,106 +244,148 @@ impl AiGeoData {
                     &*self.files,
                     &zone_key.to_string(),
                 );
-                out.push((zone_key, Arc::new(loader)));
+                s.zone_bai.push((zone_key, Arc::new(loader)));
             }
-            let mut graph = self.graph.write().expect("graph poisoned");
-            for (_, l) in &out {
-                graph.merge(l);
+            for (_, l) in &s.zone_bai {
+                s.nav.merge(l);
             }
-            out
-        })
-    }
-
-    /// The merged navigation graph (read lock: do not call the loading functions —
-    /// `zone_bai`, `cell_bai`, `bai_by_pos`, `get_height`, ... — while holding it).
-    pub fn graph(&self) -> RwLockReadGuard<'_, NavGraph> {
-        self.graph.read().expect("graph poisoned")
-    }
-
-    /// `WorldCell.LoadBaiFiles()` for one cell (once).
-    pub fn cell_bai(&self, cell_x: i32, cell_y: i32) -> Option<&[[Option<BaiRef>; 4]; 4]> {
-        if cell_x < 0 || cell_y < 0 || cell_x >= self.cell_x || cell_y >= self.cell_y {
-            return None;
         }
-        let idx = (cell_x * self.cell_y + cell_y) as usize;
-        Some(self.cells[idx].get_or_init(|| {
+        s.zone_loaded = true;
+    }
+
+    /// Public `zone_bai`: returns an owned copy, so no guard escapes past the call.
+    pub fn zone_bai(&self) -> Vec<(u32, BaiRef)> {
+        let mut s = self.lock();
+        self.load_zone(&mut s);
+        s.zone_bai.clone()
+    }
+
+    /// The state guard (`graph()` keeps its historical name; `GeoState` derefs to `NavGraph`).
+    /// Do not call the loading functions (`load_zone`, `load_cell`, `bai_by_pos`,
+    /// `get_height`, ...) while holding it.
+    pub fn graph(&self) -> MutexGuard<'_, GeoState> {
+        self.lock()
+    }
+
+    /// `WorldCell.LoadBaiFiles()` for one cell (once), guard already held.
+    fn load_cell<'a>(
+        &self,
+        s: &'a mut GeoState,
+        cx: i32,
+        cy: i32,
+        log_min_ms: u128,
+    ) -> &'a [[Option<BaiRef>; 4]; 4] {
+        let idx = (cx * self.cell_y + cy) as usize;
+        if s.cells[idx].is_none() {
             let mut grid: [[Option<BaiRef>; 4]; 4] = Default::default();
-            if !self.enabled {
-                return grid;
-            }
-            // Lazy first-contact load on whichever thread asks first (usually the AI tick):
-            // logged once per cell so a stall can be matched to its cause.
-            let _log_load = LoadTimer {
-                what: "navmesh (bai) cell",
-                world: &self.world_name,
-                cell: (cell_x, cell_y),
-                started: std::time::Instant::now(),
-                min_ms: 0,
-            };
-            let zones = self.zone_bai();
-            if !zones.is_empty() {
-                let zone_key = self.cell_zone_keys[idx];
-                match zones.iter().find(|(k, _)| *k == zone_key) {
-                    Some((_, l)) => {
-                        for row in grid.iter_mut() {
-                            for slot in row.iter_mut() {
-                                *slot = Some(l.clone());
+            if self.enabled {
+                // Lazy first-contact load, logged once per cell so a stall can be matched to
+                // its cause (`log_min_ms` silences the startup pre-warm pass).
+                let _log_load = LoadTimer {
+                    what: "navmesh (bai) cell",
+                    world: &self.world_name,
+                    cell: (cx, cy),
+                    started: std::time::Instant::now(),
+                    min_ms: log_min_ms,
+                };
+                self.load_zone(s);
+                if !s.zone_bai.is_empty() {
+                    let zone_key = self.cell_zone_keys[idx];
+                    match s.zone_bai.iter().find(|(k, _)| *k == zone_key) {
+                        Some((_, l)) => {
+                            let l = l.clone();
+                            for row in grid.iter_mut() {
+                                for slot in row.iter_mut() {
+                                    *slot = Some(l.clone());
+                                }
+                            }
+                        }
+                        None => tracing::warn!(
+                            "WorldTemplate {} has Zone bai files data loaded ({} zones), but could not find a matching file for this cell {zone_key}",
+                            self.world_name,
+                            s.zone_bai.len()
+                        ),
+                    }
+                } else {
+                    // Load the 4x4 grid of path folders into this cell
+                    for y in 0..4 {
+                        for x in 0..4 {
+                            let path_x = (cx * 4 + x) as u32;
+                            let path_y = (cy * 4 + y) as u32;
+                            let folder = format!("{path_x:03}_{path_y:03}");
+                            let loader = Arc::new(BaseBaiLoader::load_from_folder(
+                                &self.bai_world(),
+                                &*self.files,
+                                &folder,
+                            ));
+                            s.nav.merge(&loader);
+                            grid[x as usize][y as usize] = Some(loader.clone());
+                            match s.path_bai.entry((path_x, path_y)) {
+                                std::collections::hash_map::Entry::Occupied(_) => tracing::warn!(
+                                    "PathBaiLoader already contains key ({path_x}, {path_y}) for template {}",
+                                    self.world_name
+                                ),
+                                std::collections::hash_map::Entry::Vacant(e) => {
+                                    e.insert(loader.clone());
+                                }
                             }
                         }
                     }
-                    None => tracing::warn!(
-                        "WorldTemplate {} has Zone bai files data loaded ({} zones), but could not find a matching file for this cell {zone_key}",
-                        self.world_name,
-                        zones.len()
-                    ),
-                }
-                return grid;
-            }
-            // Load the 4x4 grid of path folders into this cell
-            for y in 0..4 {
-                for x in 0..4 {
-                    let path_x = (cell_x * 4 + x) as u32;
-                    let path_y = (cell_y * 4 + y) as u32;
-                    let folder = format!("{path_x:03}_{path_y:03}");
-                    let loader =
-                        Arc::new(BaseBaiLoader::load_from_folder(&self.bai_world(), &*self.files, &folder));
-                    self.graph.write().expect("graph poisoned").merge(&loader);
-                    grid[x as usize][y as usize] = Some(loader.clone());
-                    let mut paths = self.path_bai.lock().expect("bai poisoned");
-                    match paths.entry((path_x, path_y)) {
-                        std::collections::hash_map::Entry::Occupied(_) => tracing::warn!(
-                            "PathBaiLoader already contains key ({path_x}, {path_y}) for template {}",
-                            self.world_name
-                        ),
-                        std::collections::hash_map::Entry::Vacant(e) => {
-                            e.insert(loader);
-                        }
-                    }
                 }
             }
-            grid
-        }))
+            s.cells[idx] = Some(grid);
+        }
+        s.cells[idx].as_ref().expect("just set")
+    }
+
+    /// Public `cell_bai` (bounds check as before): returns an owned copy so no guard
+    /// escapes past the call.
+    pub fn cell_bai(&self, cell_x: i32, cell_y: i32) -> Option<[[Option<BaiRef>; 4]; 4]> {
+        if cell_x < 0 || cell_y < 0 || cell_x >= self.cell_x || cell_y >= self.cell_y {
+            return None;
+        }
+        let mut s = self.lock();
+        Some(self.load_cell(&mut s, cell_x, cell_y, 0).clone())
+    }
+
+    /// Pathway 1 (2026-11-07, documented deviation from the lazy C# shape): load every
+    /// cell once, single-threaded, before bots can enter — first-contact loads can then
+    /// never race with graph readers at runtime.
+    pub fn prewarm(&self) -> usize {
+        let mut s = self.lock();
+        if !self.enabled {
+            return 0;
+        }
+        self.load_zone(&mut s);
+        let count = (self.cell_x.max(0) * self.cell_y.max(0)) as usize;
+            let cy_max = self.cell_y.max(1) as usize;
+            for idx in 0..count {
+                let cx = (idx / cy_max) as i32;
+                let cy = (idx % cy_max) as i32;
+                self.load_cell(&mut s, cx, cy, u128::MAX);
+            }
+        count
     }
 
     /// `WorldTemplate.GetBaiByPos(pos)` (`Err` = `IndexOutOfRangeException` for a cell outside
     /// the world).
     pub fn bai_by_pos(&self, pos: Vec3) -> Result<Option<BaiRef>, GeoError> {
-        let zones = self.zone_bai();
-        if let Some((_, l)) = zones.first() {
+        let mut s = self.lock();
+        self.bai_by_pos_locked(&mut s, pos)
+    }
+
+    fn bai_by_pos_locked(&self, s: &mut GeoState, pos: Vec3) -> Result<Option<BaiRef>, GeoError> {
+        self.load_zone(s);
+        if let Some((_, l)) = s.zone_bai.first() {
             return Ok(Some(l.clone())); // TODO (C#): pick the actually correct zone
         }
         let (cx, cy) = to_cell_index(pos);
         if cx < 0 || cy < 0 || cx >= self.cell_x || cy >= self.cell_y {
             return Err(GeoError);
         }
-        self.cell_bai(cx, cy);
+        self.load_cell(s, cx, cy, 0);
         let (px, py) = to_paths_index(pos);
-        Ok(self
-            .path_bai
-            .lock()
-            .expect("bai poisoned")
-            .get(&(px as u32, py as u32))
-            .cloned())
+        Ok(s.path_bai.get(&(px as u32, py as u32)).cloned())
     }
 
     /// `GetAvailablePoints(point)`: the links whose source is the node.
@@ -330,20 +424,30 @@ impl AiGeoData {
         zone_key: u32,
         pos: Vec3,
     ) -> Option<(BaiRef, NodeRef)> {
+        let mut s = self.lock();
+        self.find_closest_locked(&mut s, zone_key, pos)
+    }
+
+    fn find_closest_locked(
+        &self,
+        s: &mut GeoState,
+        zone_key: u32,
+        pos: Vec3,
+    ) -> Option<(BaiRef, NodeRef)> {
         let (cx, cy) = to_cell_index(pos);
         // GetCell: `cellX > CellX` bound (== CellX throws in C#)
         if cx < 0 || cx > self.cell_x || cy < 0 || cy > self.cell_y {
             return None;
         }
-        let zones = self.zone_bai();
+        self.load_zone(s);
         let mut check: Vec<BaiRef> = Vec::new();
-        if !zones.is_empty() {
-            match zones.iter().find(|(k, _)| *k == zone_key) {
+        if !s.zone_bai.is_empty() {
+            match s.zone_bai.iter().find(|(k, _)| *k == zone_key) {
                 Some((_, l)) => check.push(l.clone()),
-                None => check.extend(zones.iter().map(|(_, l)| l.clone())),
+                None => check.extend(s.zone_bai.iter().map(|(_, l)| l.clone())),
             }
         } else {
-            let grid = self.cell_bai(cx, cy)?;
+            let grid = self.load_cell(s, cx, cy, 0);
             // foreach (var bai in cell.BaiLoader): row-major over [x, y]
             for row in grid {
                 for l in row.iter().flatten() {
@@ -376,10 +480,12 @@ impl AiGeoData {
     /// Loads the cells a graph node's triangle touches (+0.5 m), so the copies of a border
     /// triangle in the neighbouring sectors are merged before its links are followed.
     pub fn ensure_node_cells(&self, node: u32) {
-        if !self.enabled || !self.zone_bai().is_empty() {
+        let mut s = self.lock();
+        self.load_zone(&mut s);
+        if !self.enabled || !s.zone_bai.is_empty() {
             return;
         }
-        let Some(((x0, y0), (x1, y1))) = self.graph().node_bounds(node) else {
+        let Some(((x0, y0), (x1, y1))) = s.nav.node_bounds(node) else {
             return;
         };
         let cell = |v: f64| (v / f64::from(CELL_SIZE)).floor() as i32;
@@ -387,7 +493,10 @@ impl AiGeoData {
         let (cx1, cy1) = (cell(x1 + 0.5).min(cx0 + 2), cell(y1 + 0.5).min(cy0 + 2));
         for cx in cx0..=cx1 {
             for cy in cy0..=cy1 {
-                self.cell_bai(cx, cy);
+                if cx < 0 || cy < 0 || cx >= self.cell_x || cy >= self.cell_y {
+                    continue; // the old public `cell_bai` returned None out of bounds
+                }
+                self.load_cell(&mut s, cx, cy, 0);
             }
         }
     }
@@ -402,25 +511,26 @@ impl AiGeoData {
     /// through the indoor navigation modifiers, which are not modelled).
     pub fn resolve_nav_node(&self, zone_key: u32, pos: Vec3) -> Option<(u32, Vec3)> {
         // loads the cell like the C#
-        let closest = self.find_closest_to_the_current(zone_key, pos);
-        let graph = self.graph();
+        let mut s = self.lock();
+        let closest = self.find_closest_locked(&mut s, zone_key, pos);
         let waypoints = closest
             .as_ref()
             .is_some_and(|(bai, r)| bai.node(*r).nav_type() != NAV_TRIANGULAR);
         if !waypoints {
-            if let Some((n, _)) = graph.enclosing(pos) {
-                return Some((n, graph.nodes[n as usize].pos));
+            if let Some((n, _)) = s.nav.enclosing(pos) {
+                return Some((n, s.nav.nodes[n as usize].pos));
             }
         }
         let (bai, r) = closest?;
-        let n = graph.node_for(&bai.folder, r)?;
-        Some((n, graph.nodes[n as usize].pos))
+        let n = s.nav.node_for(&bai.folder, r)?;
+        Some((n, s.nav.nodes[n as usize].pos))
     }
 
     /// The navmesh height at a point: the plane of the enclosing triangle (`GetEnclosing`).
     /// Only looks at loaded data.
     pub fn enclosing_height(&self, pos: Vec3) -> Option<f32> {
-        self.graph().enclosing(pos).map(|(_, z)| z)
+        let s = self.lock();
+        s.nav.enclosing(pos).map(|(_, z)| z)
     }
 
     /// `GetHeight(pos)`: the height of the navmesh triangle enclosing the point (interpolated
@@ -429,53 +539,55 @@ impl AiGeoData {
     /// the nearest navmesh node / obstacle vertex of the position's bai (the C#), else the raw
     /// heightmap height at the rounded position (0 on an exception).
     pub fn get_height(&self, pos: Vec3) -> f32 {
+        let mut s = self.lock();
+        let bai = match self.bai_by_pos_locked(&mut s, pos) {
+            Err(GeoError) => return 0.0,
+            Ok(bai) => bai,
+        };
         let mut closest_point = Vec3::default();
         let mut closest_distance = f32::MAX;
-        match self.bai_by_pos(pos) {
-            Err(GeoError) => return 0.0,
-            Ok(Some(bai)) => {
-                let mut closest_nav_type = 0u16;
-                let mut exact = false;
-                'nodes: for net in &bai.net_mission_readers {
-                    for n in &net.nodes {
-                        let d = length(sub(n.pos, pos));
-                        if d < closest_distance {
-                            closest_distance = d;
-                            closest_point = n.pos;
-                            closest_nav_type = n.nav_type();
-                            if closest_distance < 0.01 {
-                                exact = true;
-                                break 'nodes;
-                            }
-                        }
-                    }
-                }
-                // no node in this sector (a neighbour's triangle may cover it) or a triangle
-                if closest_distance == f32::MAX || closest_nav_type == NAV_TRIANGULAR {
-                    if let Some(z) = self.enclosing_height(pos) {
-                        return z;
-                    }
-                }
-                if exact {
-                    return closest_point.z;
-                }
-                for v in &bai.vertex_mission_readers {
-                    for o in &v.obstacles {
-                        let d = length(sub(o.pos, pos));
-                        if d < closest_distance {
-                            closest_distance = d;
-                            closest_point = o.pos;
-                            if closest_distance < 0.01 {
-                                return closest_point.z;
-                            }
+        if let Some(bai) = &bai {
+            let mut closest_nav_type = 0u16;
+            let mut exact = false;
+            'nodes: for net in &bai.net_mission_readers {
+                for n in &net.nodes {
+                    let d = length(sub(n.pos, pos));
+                    if d < closest_distance {
+                        closest_distance = d;
+                        closest_point = n.pos;
+                        closest_nav_type = n.nav_type();
+                        if closest_distance < 0.01 {
+                            exact = true;
+                            break 'nodes;
                         }
                     }
                 }
             }
-            Ok(None) => {}
+            // no node in this sector (a neighbour's triangle may cover it) or a triangle
+            if closest_distance == f32::MAX || closest_nav_type == NAV_TRIANGULAR {
+                if let Some((_, z)) = s.nav.enclosing(pos) {
+                    return z;
+                }
+            }
+            if exact {
+                return closest_point.z;
+            }
+            for v in &bai.vertex_mission_readers {
+                for o in &v.obstacles {
+                    let d = length(sub(o.pos, pos));
+                    if d < closest_distance {
+                        closest_distance = d;
+                        closest_point = o.pos;
+                        if closest_distance < 0.01 {
+                            return closest_point.z;
+                        }
+                    }
+                }
+            }
         }
         if closest_distance >= f32::MAX {
-            // Fall back to raw heightmap data
+            // Fall back to raw heightmap data (the heightmap is its own lock domain, never
+            // taken together with this one)
             let raw = match &self.terrain {
                 Some(t) => t.raw_height(
                     pos.x.round_ties_even() as i32,
@@ -593,7 +705,7 @@ impl AiGeoData {
 
     /// The number of loaded cells (diagnostics).
     pub fn loaded_cells(&self) -> usize {
-        self.cells.iter().filter(|c| c.get().is_some()).count()
+        self.lock().cells.iter().filter(|c| c.is_some()).count()
     }
 }
 

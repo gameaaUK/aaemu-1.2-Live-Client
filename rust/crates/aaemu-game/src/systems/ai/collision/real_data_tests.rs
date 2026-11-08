@@ -439,6 +439,76 @@ fn real_server(e: &Env) -> crate::server::GameServer {
     server
 }
 
+/// Read-only batch scan: for every `npc_spawns*.json` entry of `main_world` (file order =
+/// server order, duplicate filter applied), report the probe floor and terrain height under the
+/// authored position so walker entries can be bucketed: probe-hit floors are authoritative
+/// (roofs/decks/porches), no-hit entries outside the snap windows are data errors. Writes a CSV
+/// to `AAEMU_OUT` when set; prints nothing else.
+#[tokio::test]
+#[ignore = "needs AAEMU_GAME_PAK"]
+async fn real_collision_walker_scan_csv() {
+    use crate::systems::npcs::json;
+    let Some(e) = env() else { return };
+    let out_env = std::env::var("AAEMU_OUT").ok();
+    let Some(out_path) = out_env else { return };
+    let server = real_server(&e);
+    let dir = app_path().join("Data/Worlds/main_world");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .expect("dir")
+        .filter_map(Result::ok)
+        .filter(|f| {
+            let n = f.file_name().to_string_lossy().to_ascii_lowercase();
+            n.starts_with("npc_spawns") && n.ends_with(".json")
+        })
+        .map(|f| f.path())
+        .collect();
+    files.sort();
+    files.reverse();
+    let mut stored: HashMap<u32, Vec<[f64; 3]>> = HashMap::new();
+    let mut out = String::from("file,unit_id,x,y,z,hit_z,terrain_z,hole,inside_building\n");
+    for path in &files {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        let doc = match json::parse(&text) {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+        for entry in doc.as_array().unwrap_or(&vec![]).iter() {
+            let uid = entry.get("UnitId").and_then(|v| v.as_u64()).map(|u| u as u32);
+            let pos = entry.get("Position");
+            let (Some(uid), Some(pos)) = (uid, pos) else { continue };
+            let g = |k| pos.get(k).and_then(|v| v.as_f64());
+            let (Some(x), Some(y), Some(z)) = (g("X"), g("Y"), g("Z")) else { continue };
+            if stored.get(&uid).is_some_and(|v| {
+                v.iter().any(|s| (s[0] - x).abs() < 2.0 && (s[1] - y).abs() < 2.0 && (s[2] - z).abs() < 2.0)
+            }) {
+                continue;
+            }
+            stored.entry(uid).or_default().push([x, y, z]);
+            let hit = super::ground_height_probe(&server, 0, x as f32, y as f32, z as f32, super::GROUND_PROBE_UP, super::GROUND_PROBE_DOWN);
+            let terrain = super::terrain_height(&server, 0, x as f32, y as f32);
+            let hole = super::terrain_is_hole(&server, 0, x as f32, y as f32) == Some(true);
+            let building = super::inside_brush_bounds(&server, 0, x as f32, y as f32, z as f32) == Some(true);
+            let hit_z = hit.flatten().map(|h| h as f64);
+            out.push_str(&format!(
+                "{},{},{},{},{},{},{},{},{}\n",
+                path.file_name().unwrap().to_string_lossy(),
+                uid,
+                x,
+                y,
+                z,
+                hit_z.map(|v| format!("{v:.6}")).unwrap_or_default(),
+                terrain.map(|v| format!("{v:.6}")).unwrap_or_default(),
+                hole,
+                building
+            ));
+        }
+    }
+    std::fs::write(&out_path, out).expect("write csv");
+}
+
 /// Walking height resolution for the six Mistfiend (NPC 4227) spawns of Blackbreath Cave
 /// (`Data/Worlds/main_world/npc_spawns.json`): their authored Z sits below the heightmap
 /// surface, so the production `systems::ai::npc::reference_height_in` must never lift a
