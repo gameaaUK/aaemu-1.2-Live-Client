@@ -24,7 +24,7 @@ use crate::server::GameServer;
 use crate::systems::npcs::portal::packets::SCLoadInstancePacket;
 use crate::world::{session, PlayerRef, WorldInstance, WorldObject};
 
-use super::packets::SCProcessingInstancePacket;
+use super::packets::{SCProcessingInstancePacket, SCSystemDungeonChannelPacket};
 
 /// `WorldInstance` members the Rust `world::WorldInstance` does not carry.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -181,6 +181,25 @@ pub fn remove_world(server: &GameServer, world_id: u32) {
         tracing::info!("[Dungeon] couldn't remove the dungeon id={world_id}!");
     }
     server.systems.instances.worlds.info.remove(&world_id);
+    forget_instance(server, world_id);
+}
+
+/// Drops what the other subsystems keep per instance id once the instance is gone. In C# these
+/// registries were members of the `WorldInstance` and went with it; here they are keyed by the
+/// instance id, so each one has to be dropped, or its periodic tick keeps asking for the
+/// removed instance (`GetWorld: No such World Instance`, once per tick for as long as the server
+/// ran) and a recycled instance id inherits the old instance's gimmicks, triggers and managers.
+pub fn forget_instance(server: &GameServer, world_id: u32) {
+    let npcs = &server.systems.npcs;
+    npcs.gimmicks.remove_world(world_id);
+    npcs.spheres.remove_world(world_id);
+    npcs.fish_schools.remove_world(world_id);
+    let vehicles = &server.systems.vehicles;
+    vehicles.mates.remove_world(world_id);
+    vehicles.transfers.remove_world(world_id);
+    let ai = &server.systems.ai;
+    ai.physics.remove_world(world_id);
+    ai.collision.remove(world_id);
 }
 
 /// `WorldIdManager.ReleaseId(id)` (ids below the first id log an error, as in C#).
@@ -293,6 +312,23 @@ pub fn clone_detached(server: &GameServer, p: &PlayerRef) -> Transform {
     clone
 }
 
+/// `Character.MainWorldPosition` save of the instance entry paths: `MainWorldPosition =
+/// Transform.CloneDetached(character)` when it was never set or the player is still in the
+/// default instance (the C# rule `DoodadFuncEnterInstance` / `DoodadFuncEnterSysInstance` and
+/// the system-dungeon channel pick share).
+pub fn ensure_main_world_position(server: &GameServer, p: &PlayerRef) {
+    let (has_mwp, instance) = {
+        let c = p.data();
+        (
+            c.main_world_position.is_some(),
+            c.unit.transform.instance_id,
+        )
+    };
+    if !has_mwp || instance == DEFAULT_INSTANCE_ID {
+        p.data().main_world_position = Some(clone_detached(server, p));
+    }
+}
+
 /// `character.Transform.ApplyWorldSpawnPosition(wsp, newInstanceId)`. Note (C#): the rotation
 /// is stored as given (degrees from `world_spawns.json`) and the `ZoneId` setter fires
 /// `OnZoneChange(old, new)`; both mirrored (the zone change, the instance membership and the
@@ -391,6 +427,25 @@ pub fn instance_loaded(server: &GameServer, p: &PlayerRef) {
         server.world.leave_other_instance(&obj, world.id);
         let changes = world.add_visible_object(&obj, &server.view_ctx());
         session::handle_zone_changes(server, changes);
+        // The arrival's `SCUnitState` exchange is done: resend the bounty totals of the wanted
+        // characters now in sight, and this character's total to its viewers (WP-SL3a).
+        crate::systems::social::bounty::on_character_entered(server, p);
+    }
+    // `SC 0x207` after the load: the client only accepts the index when the instance and zone
+    // match the ones the load just set, so it waits for this confirmation.
+    if let Some(pending) = server
+        .systems
+        .instances
+        .indun
+        .take_channel_select(p.character_id)
+    {
+        if pending.instance_id == instance_id {
+            p.send(SCSystemDungeonChannelPacket {
+                zone_id: pending.zone_id,
+                instance_id,
+                instance_index: pending.index,
+            });
+        }
     }
     tracing::debug!("InstanceLoaded.");
 }

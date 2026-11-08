@@ -11,7 +11,19 @@ use crate::world::{PlayerRef, WorldInstance};
 
 use super::data::IndunZone;
 use super::dungeon::{self, Dungeon};
+use super::packets::SCSystemDungeonChannelPacket;
 use super::worlds::{self, error_message as err, send_error};
+
+/// The `SC 0x207` answer owed once the selected channel's load finishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ChannelSelectPending {
+    /// The zone id the load sends (`SCLoadInstance.zoneId`).
+    pub zone_id: i32,
+    /// World instance id of the picked channel.
+    pub instance_id: u32,
+    /// 0-based index of the channel in the `SC 0x206` list.
+    pub index: i32,
+}
 
 /// `IndunManager` runtime state (`server.systems.instances.indun`).
 #[derive(Debug, Default)]
@@ -21,6 +33,8 @@ pub struct IndunManager {
     /// Serialize selecting/creating a party run and resetting its bindings.
     requests: Mutex<()>,
     charges: Mutex<()>,
+    /// Channel picks waiting for their load, by character id (see [`ChannelSelectPending`]).
+    channel_selects: Mutex<HashMap<u32, ChannelSelectPending>>,
 }
 
 fn now_ms() -> i64 {
@@ -103,6 +117,22 @@ impl IndunManager {
             .get(&character_id)
             .and_then(|z| z.get(&zone_group_id))
             .map_or(0, Vec::len)
+    }
+
+    /// Remember the `SC 0x207` answer for the channel just queued.
+    pub(super) fn set_channel_select(&self, character_id: u32, pending: ChannelSelectPending) {
+        self.channel_selects
+            .lock()
+            .expect("channel selects poisoned")
+            .insert(character_id, pending);
+    }
+
+    /// Take (and forget) the pending `SC 0x207` answer of a character.
+    pub(super) fn take_channel_select(&self, character_id: u32) -> Option<ChannelSelectPending> {
+        self.channel_selects
+            .lock()
+            .expect("channel selects poisoned")
+            .remove(&character_id)
     }
 
     /// `InfoAttempt()`.
@@ -201,6 +231,82 @@ pub fn existing_dungeons_by_zone_key(server: &GameServer, zone_key: u32) -> Vec<
         .collect()
 }
 
+/// The live instances of a dungeon zone, in world id order: one `SC 0x206` channel row each.
+pub fn live_zone_instances(
+    server: &GameServer,
+    zone_key: u32,
+) -> Vec<(Arc<WorldInstance>, Arc<Dungeon>)> {
+    existing_dungeons_by_zone_key(server, zone_key)
+        .into_iter()
+        .filter_map(|d| d.world(server).map(|w| (w, d)))
+        .collect()
+}
+
+/// Enters the dungeon instance the player picked in the channel dialog. `inst_id` is a world
+/// instance id from an `SC 0x206` row; a stale id (the instance went away after the list was
+/// sent) is ignored. Capacity and the normal full error stay `QueuePlayer`'s. The `SC 0x207`
+/// answer goes out once the selected channel's load finishes (sent here when that happened
+/// synchronously, else from `worlds::instance_loaded`).
+pub fn enter_selected_system_instance(
+    server: &GameServer,
+    p: &PlayerRef,
+    zone_key: u32,
+    zone_group_id: u32,
+    inst_id: u32,
+) -> bool {
+    let live = live_zone_instances(server, zone_key);
+    let Some(index) = live
+        .iter()
+        .position(|(w, d)| w.id == inst_id && d.zone_group_id() == zone_group_id)
+    else {
+        tracing::debug!(
+            "SelectSysInstance: stale instId {inst_id} for zone key {zone_key}, character {}",
+            p.character_id
+        );
+        return false;
+    };
+    let (world, d) = (live[index].0.clone(), live[index].1.clone());
+    // The channel pick has to leave the same main-world return point as the direct entrance
+    // (same condition), and it does so only after every check passed: a refused pick saves
+    // nothing.
+    worlds::ensure_main_world_position(server, p);
+    let pending = ChannelSelectPending {
+        zone_id: d.zone_instance_id.zone_id as i32,
+        instance_id: inst_id,
+        index: index as i32,
+    };
+    server
+        .systems
+        .instances
+        .indun
+        .set_channel_select(p.character_id, pending);
+    if !dungeon::queue_player(server, &d, p) {
+        server
+            .systems
+            .instances
+            .indun
+            .take_channel_select(p.character_id);
+        return false;
+    }
+    if p.data().unit.transform.instance_id == world.id
+        && server
+            .systems
+            .instances
+            .indun
+            .take_channel_select(p.character_id)
+            .is_some()
+    {
+        // The queue moved the player at once, so `SCLoadInstance` has already been sent;
+        // `CSInstanceLoaded` may follow later (or never), no need to wait for it.
+        p.send(SCSystemDungeonChannelPacket {
+            zone_id: pending.zone_id,
+            instance_id: world.id,
+            instance_index: pending.index,
+        });
+    }
+    true
+}
+
 /// `RequestSystemInstance(character, zoneId, channelId, out dungeon)`.
 pub fn request_system_instance(
     server: &GameServer,
@@ -213,6 +319,7 @@ pub fn request_system_instance(
             "Requesting non existing system instance for zone {zone_id}, character {}",
             p.data().unit.name
         );
+        send_error(p, err::NO_SERVER_INSTANCE_RESOURCE, 0);
         return (false, None);
     };
     for d in existing_dungeons_by_zone_key(server, zone.zone_key) {
@@ -251,8 +358,16 @@ pub fn request_dungeon_instance(
         .lock()
         .expect("instance requests poisoned");
     let team = server.systems.social.teams.team_by_obj_id(p.obj_id);
-    // `zone.ZoneKey` on a missing zone is a NullReferenceException in C#.
+    // `zone.ZoneKey` on a missing zone is a NullReferenceException in C#. The C# refused the
+    // data errors below without a word; the character is told, a door that does nothing looks
+    // like a hang.
     let Some(zone) = zone_by_id(server, zone_id) else {
+        tracing::warn!(
+            "Requesting a dungeon of the unknown zone {zone_id}, character {} ({})",
+            p.data().unit.name,
+            p.character_id
+        );
+        send_error(p, err::NO_SERVER_INSTANCE_RESOURCE, 0);
         return false;
     };
     if server
@@ -262,6 +377,12 @@ pub fn request_dungeon_instance(
         .is_none()
     {
         // Non-existing dungeon zone
+        tracing::warn!(
+            "Requesting a dungeon of zone {zone_id} that has no world, character {} ({})",
+            p.data().unit.name,
+            p.character_id
+        );
+        send_error(p, err::NO_SERVER_INSTANCE_RESOURCE, 0);
         return false;
     }
     let Some(dungeon_zone) = server
@@ -273,6 +394,12 @@ pub fn request_dungeon_instance(
         .cloned()
     else {
         // Not a dungeon
+        tracing::warn!(
+            "Requesting a dungeon of zone {zone_id} that is not a dungeon, character {} ({})",
+            p.data().unit.name,
+            p.character_id
+        );
+        send_error(p, err::NO_SERVER_INSTANCE_RESOURCE, 0);
         return false;
     };
     if !verify_dungeon_enter_requirements(server, &dungeon_zone, p, team.as_ref()) {
@@ -293,7 +420,10 @@ pub fn request_dungeon_instance(
         if d.world(server)
             .is_some_and(|w| worlds::has_character(&w, p.character_id))
         {
-            return true;
+            // The C# adds the member to the dungeon again (`AddPlayer`). Returning `true` here
+            // left a character whose registration in the dungeon outlived its move out of it
+            // (a death or disconnect leftover) pressing the door for ever without any answer.
+            return dungeon::queue_player(server, d, p);
         }
         if d.has_access(p.character_id) {
             if d.is_team_owned() && !dungeon::player_in_same_team(server, d, p) {
@@ -545,6 +675,9 @@ pub fn create_system_instance(
         tracing::error!(
             "Requesting invalid system instance: , zoneKey: {zone_key}, character: {who}, channel: {channel_id}, override InstanceId: {ov}"
         );
+        if let Some(p) = character {
+            send_error(p, err::NO_SERVER_INSTANCE_RESOURCE, 0);
+        }
         return None;
     };
     // Check for duplicate system instances

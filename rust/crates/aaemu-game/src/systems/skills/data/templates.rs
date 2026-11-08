@@ -45,6 +45,10 @@ pub struct SkillTemplate {
     pub category_id: i32,
     /// `FireAnim?.Id` (the animation must exist in `anims`).
     pub fire_anim_id: u32,
+    /// `twohand_fire_anim_id` / `dual_wield_fire_anim_id`: the fire clip for a caster with a two-handed weapon / two weapons
+    /// (0 when the skill has none or the animation does not exist).
+    pub twohand_fire_anim_id: u32,
+    pub dual_wield_fire_anim_id: u32,
     pub ability_id: u8,
     pub mana_cost: i32,
     pub timing_id: i32,
@@ -176,6 +180,8 @@ fn read_skill(
     anim_exists: &dyn Fn(u32) -> bool,
 ) -> rusqlite::Result<SkillTemplate> {
     let fire_anim = r.u32_or("fire_anim_id", 0)?;
+    let twohand_fire_anim = r.u32_or("twohand_fire_anim_id", 0)?;
+    let dual_wield_fire_anim = r.u32_or("dual_wield_fire_anim_id", 0)?;
     let plot_id = if r.is_null("plot_id")? {
         None
     } else {
@@ -188,6 +194,16 @@ fn read_skill(
         show: r.bool_str("show")?,
         category_id: r.i32("category_id")?,
         fire_anim_id: if anim_exists(fire_anim) { fire_anim } else { 0 },
+        twohand_fire_anim_id: if anim_exists(twohand_fire_anim) {
+            twohand_fire_anim
+        } else {
+            0
+        },
+        dual_wield_fire_anim_id: if anim_exists(dual_wield_fire_anim) {
+            dual_wield_fire_anim
+        } else {
+            0
+        },
         ability_id: r.u8("ability_id")?,
         mana_cost: r.i32("mana_cost")?,
         timing_id: r.i32("timing_id")?,
@@ -567,8 +583,11 @@ fn read_buff(r: &SqlRow<'_, '_>) -> rusqlite::Result<BuffTemplate> {
             &r.string_or("skill_controller_id", "0")?,
             "skill_controller_id",
         )? as u32,
-        resurrection_health: r.i32("resurrection_health")?,
-        resurrection_mana: r.i32("resurrection_mana")?,
+        // NULL-tolerant: only buff 239 sets these columns in the 1.2 data, the rest of the
+        // catalog leaves them NULL. `resurrection_percent` is the usual `'t'`/`'f'` text
+        // column (`bool_str`: NULL -> false, `'t'` / `'1'` -> true).
+        resurrection_health: r.i32_or("resurrection_health", 0)?,
+        resurrection_mana: r.i32_or("resurrection_mana", 0)?,
         resurrection_percent: r.bool_str("resurrection_percent")?,
         level_duration: r.i32("level_duration")?,
         reflection_ratio: r.i32("reflection_ratio")?,

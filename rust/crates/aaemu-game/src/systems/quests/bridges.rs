@@ -362,16 +362,22 @@ impl QuestsBridge for QuestsForNpcs {
 /// sorted by descending total aggro, expressed as a percentile (best contributor = 0).
 /// Authored quest rank thresholds are percentages; 100 means absent from the table.
 pub fn aggro_rating_percent(npc: &NpcRef, obj_id: u32) -> f32 {
-    let mut sorted: Vec<(u32, i32)> = npc
+    let mut sorted: Vec<(u32, i32, u64)> = npc
         .data()
         .unit
         .skill_state
         .aggro_table
         .iter()
-        .map(|(id, a)| (*id, a.total()))
+        .map(|(id, a)| (*id, a.total(), a.taunt_time))
         .collect();
-    sorted.sort_by_key(|&(id, total)| (std::cmp::Reverse(total), id));
-    match sorted.iter().position(|(id, _)| *id == obj_id) {
+    // 10.x taunt order first (latest stamp first); the total order stays for unstamped entries.
+    sorted.sort_by(|a, b| match (a.2, b.2) {
+        (0, 0) => b.1.cmp(&a.1).then(a.0.cmp(&b.0)),
+        (0, _) => std::cmp::Ordering::Greater,
+        (_, 0) => std::cmp::Ordering::Less,
+        (x, y) => y.cmp(&x).then(a.0.cmp(&b.0)),
+    });
+    match sorted.iter().position(|(id, _, _)| *id == obj_id) {
         Some(pos) => 100.0 / sorted.len() as f32 * pos as f32,
         None => 100.0,
     }
@@ -441,6 +447,23 @@ impl QuestHooks for GameQuestHooks {
         }
     }
 
+    fn grant_quest_honor(
+        &self,
+        server: &GameServer,
+        player: Option<&PlayerRef>,
+        c: &mut Character,
+        amount: i32,
+    ) {
+        use crate::systems::skills::progress::{self, HonorSource};
+        // `World.HonorRate`, the same rate `GiveHonorPoint` applies, then the Quest pair.
+        let rate = server.config.get().world.honor_rate;
+        let base = (rate * f64::from(amount)).round_ties_even() as i32;
+        let packet = progress::grant_honor_locked(c, HonorSource::Quest, base);
+        if let (Some(p), Some(packet)) = (player, packet) {
+            p.send(packet);
+        }
+    }
+
     fn change_labor(
         &self,
         server: &GameServer,
@@ -475,7 +498,7 @@ impl QuestHooks for GameQuestHooks {
         c: &mut Character,
         points: i16,
     ) {
-        let packet = crate::systems::social::crime::add_crime(
+        let (packet, change) = crate::systems::social::crime::add_crime(
             server,
             c,
             points,
@@ -483,12 +506,19 @@ impl QuestHooks for GameQuestHooks {
         );
         if let Some(p) = player {
             p.send(packet);
-            // Wanted / crime buffs added by the crime point setter.
+            // Wanted / crime buffs added by the crime point setter, then the faction change the
+            // threshold asks for (`SetFaction(Pirate)` or the infamy-0 pardon; it needs the
+            // world, so it runs after the lock is released).
             let p = p.clone();
             super::events::after_unlock(server, c.id, move |s| {
+                crate::systems::social::faction::apply_crime_faction_change(s, &p, change);
                 crate::systems::dispatch_buff_events(s, &WorldObject::from(&p))
             });
         }
+        // Offline (a quest reward stored while the character is away): the crime points are
+        // saved; the faction is left for `CSSelectCharacter` like the offline crime path
+        // (`add_offline_crime_points`), so the conversion gets the live player, the broadcast
+        // and the guild / party side effects.
     }
 
     fn acquire_default_item(

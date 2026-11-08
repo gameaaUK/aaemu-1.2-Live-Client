@@ -137,17 +137,25 @@ async fn delayed_skill_use_requires_the_original_caster_and_target_handles() {
 }
 
 #[tokio::test]
-async fn delayed_disturbance_does_not_interrupt_a_removed_or_recycled_target() {
+async fn delayed_disturbance_does_not_interrupt_a_removed_or_recycled_plot() {
+    // A direct cast is now extended by a delayed disturb (WP-1). The remaining delayed
+    // interrupt path is the plot fallback: its timer must still check that the target is the
+    // same live object before cancelling.
     for remove_target in [false, true] {
         let (server, _client, player, npc) = fixture(GameData::empty());
         let owner = WorldObject::from(&npc);
         let skill = SkillRun::new(Arc::new(super::tests::skill_template(1)), 1);
-        skill.state().tl_id = server.systems.skills.tl_ids.next_id(0, 0);
-        npc.data().unit.skill_state.skill_task = Some(super::state::SkillTaskSlot {
-            kind: super::state::SkillTaskKind::Cast,
-            skill: skill.clone(),
-            cancel: super::state::CancelToken::new(),
-        });
+        let plot = super::plots::PlotState::new(
+            skill.clone(),
+            super::skill::CastCtx {
+                caster: owner.clone(),
+                caster_caster: SkillCaster::Unit(npc.obj_id),
+                target: super::geometry::Target::Obj(WorldObject::from(&player)),
+                target_caster: SkillCastTarget::Unit(player.obj_id),
+                skill_object: SkillObject::None,
+            },
+        );
+        npc.data().unit.skill_state.active_plot = Some(super::state::PlotStateRef(plot.clone()));
         execute(
             &server,
             5,
@@ -162,11 +170,7 @@ async fn delayed_disturbance_does_not_interrupt_a_removed_or_recycled_target() {
             world.spawn(Entity::new(npc.obj_id, n), &server.view_ctx());
         }
         tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-        assert_eq!(skill.cancelled(), !remove_target);
-        assert_eq!(
-            npc.data().unit.skill_state.skill_task.is_some(),
-            remove_target
-        );
+        assert_eq!(plot.cancellation_requested(), !remove_target);
     }
 }
 #[tokio::test]
@@ -309,6 +313,7 @@ async fn aggro_reset_selects_components_and_copy_registers_watchers() {
             damage_aggro: 100,
             heal_aggro: 0,
             etc_aggro: 7,
+            taunt_time: 0,
         }
     );
     execute(&server, 104, &args(&source, &target), [0; 4]);
@@ -329,6 +334,53 @@ async fn aggro_reset_selects_components_and_copy_registers_watchers() {
     // Native copy is a no-op when the source table is empty.
     execute(&server, 104, &args(&source, &target), [0; 4]);
     assert!(!other.data().unit.skill_state.aggro_table.is_empty());
+}
+
+#[tokio::test]
+async fn aggro_copy_drops_and_reset_clears_the_taunt_stamp() {
+    let (server, _client, player, npc) = fixture(GameData::empty());
+    let player_obj = WorldObject::from(&player);
+    let source = WorldObject::from(&npc);
+    let mut n = Npc::new(2);
+    n.unit.hp = 1000;
+    n.unit.transform.set_xyz(105.0, 100.0, 100.0);
+    let other = Entity::new(0x300, n);
+    server
+        .world
+        .world(0)
+        .unwrap()
+        .spawn(&other, &server.view_ctx());
+    let target = WorldObject::from(&other);
+    super::combat::add_unit_aggro(&server, &source, AggroKind::Damage, &player_obj, 100);
+    npc.data()
+        .unit
+        .skill_state
+        .aggro_table
+        .get_mut(&player_obj.obj_id())
+        .unwrap()
+        .taunt_time = 1234;
+
+    execute(&server, 104, &args(&source, &target), [0; 4]);
+    let copied = other.data().unit.skill_state.aggro_table[&player_obj.obj_id()];
+    assert_eq!(copied.damage_aggro, 100);
+    assert_eq!(
+        copied.taunt_time, 0,
+        "aggro_copy must not carry the taunt lock"
+    );
+
+    // A reset clears stamps too (TAUNT-2).
+    other
+        .data()
+        .unit
+        .skill_state
+        .aggro_table
+        .get_mut(&player_obj.obj_id())
+        .unwrap()
+        .taunt_time = 77;
+    execute(&server, 105, &args(&player_obj, &target), [1, 0, 0, 50]);
+    let reset = other.data().unit.skill_state.aggro_table[&player_obj.obj_id()];
+    assert_eq!(reset.damage_aggro, 50);
+    assert_eq!(reset.taunt_time, 0, "aggro_reset must clear the stamp");
 }
 
 #[tokio::test]
@@ -1016,8 +1068,9 @@ async fn doodad_summons_use_the_selected_frame_and_keep_radian_rotations() {
             _zone_id: u32,
             pos: PositionAndRotation,
             _delay: i32,
-        ) {
+        ) -> Option<crate::world::DoodadRef> {
             self.0.lock().unwrap().push(pos);
+            None
         }
     }
     let (server, _client, player, npc) = fixture(GameData::empty());
@@ -1074,6 +1127,7 @@ async fn disturb_casting_cancels_direct_casts_and_honors_zero_probability() {
         kind: super::state::SkillTaskKind::Cast,
         skill: skill.clone(),
         cancel: super::state::CancelToken::new(),
+        extend_ms: 0,
     });
     let args = args(&WorldObject::from(&player), &owner);
     execute(&server, 5, &args, [0, 0, 0, 0]);

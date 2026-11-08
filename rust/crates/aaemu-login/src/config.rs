@@ -70,6 +70,16 @@ pub struct AppConfig {
     /// `KoreaAuth` section.
     #[serde(rename = "koreaauth", default)]
     pub korea_auth: KoreaAuthOptions,
+    /// `Login` section (Rust only: the character slots and pre-select period advertised to the
+    /// client).
+    #[serde(rename = "login", default)]
+    pub login: LoginConfig,
+    /// `TwoFactor` section: factor attempt limits.
+    #[serde(rename = "twofactor", default)]
+    pub two_factor: TwoFactorOptions,
+    /// `Reconnect` section: game reconnect token lifetime and per-account cap.
+    #[serde(rename = "reconnect", default)]
+    pub reconnect: ReconnectOptions,
     /// `ConnectionStrings` section (`ConnectionStrings:MySqlConnection` overrides `Connections`).
     #[serde(rename = "connectionstrings", default)]
     pub connection_strings: HashMap<String, String>,
@@ -80,6 +90,41 @@ pub struct AppConfig {
 
 fn default_enter_world_timeout() -> Duration {
     Duration::from_secs(10)
+}
+
+/// `Login`: the account character slots and pre-select period advertised in `ACJoinResponse` and
+/// `ACAuthResponse` (base slots) and `SCGetSlotCount` (the game server sends the purchased slots).
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(default)]
+pub struct LoginConfig {
+    /// Base character slots of every account. Must equal the game server's
+    /// `Characters:MaxPerAccount`, which enforces it.
+    #[serde(rename = "maxcharactersperaccount", deserialize_with = "lenient_u8")]
+    pub max_characters_per_account: u8,
+    /// `ACJoinResponse.afs` byte 1: "additional characters per server when using the slot
+    /// increase item" (the client's expandable limit).
+    #[serde(
+        rename = "additionalcharactersperserver",
+        deserialize_with = "lenient_u8"
+    )]
+    pub additional_characters_per_server: u8,
+    /// Whether the client is told it is in the character pre-select period (character edit at
+    /// character select). The client's Start button then sends `CSEditCharacter` instead of
+    /// entering the world, and the game server applies the edit while its
+    /// `Characters:PreSelectPeriod` is on.
+    #[serde(rename = "preselectcharacterperiod", deserialize_with = "lenient_bool")]
+    pub pre_select_character_period: bool,
+}
+
+impl Default for LoginConfig {
+    fn default() -> Self {
+        Self {
+            max_characters_per_account:
+                aaemu_commons::character_slots::DEFAULT_MAX_CHARACTERS_PER_ACCOUNT,
+            additional_characters_per_server: 0,
+            pre_select_character_period: false,
+        }
+    }
 }
 
 /// Configuration of a single game server.
@@ -100,6 +145,28 @@ pub struct GameServerConfig {
     /// Whether to hide the server from the client's server selection screen.
     #[serde(rename = "hidden", default, deserialize_with = "lenient_bool")]
     pub hidden: bool,
+    /// World login queue: the maximum slot occupancy (accounts in the lobby/world plus pending
+    /// world cookies, as reported by `GL_GAME_SERVER_LOAD`) before `CAEnterWorld` is queued.
+    /// `0` (default) disables the queue: every request goes straight to the game server, which
+    /// is the behaviour before this feature.
+    #[serde(rename = "maxconcurrent", default, deserialize_with = "lenient_u32")]
+    pub max_concurrent: u32,
+    /// Maximum number of clients waiting in this world's queue. When it is reached a new
+    /// `CAEnterWorld` is refused with `ACEnterWorldDenied` instead of being queued. `0` means
+    /// the packet field limit (`u16::MAX`). Ignored while `MaxConcurrent` is 0.
+    #[serde(
+        rename = "queuelimit",
+        default = "default_queue_limit",
+        deserialize_with = "lenient_u16"
+    )]
+    pub queue_limit: u16,
+}
+
+/// Default `GameServers[].QueueLimit`.
+pub const DEFAULT_QUEUE_LIMIT: u16 = 100;
+
+fn default_queue_limit() -> u16 {
+    DEFAULT_QUEUE_LIMIT
 }
 
 /// `NetworkConfig` (`PublicNetworkConfig` / `InternalNetworkConfig`).
@@ -186,6 +253,82 @@ pub struct KoreaAuthOptions {
     pub ars_timeout: Duration,
 }
 
+/// `TwoFactorOptions`: factor attempt limits.
+///
+/// The account's `user_2fa` row decides which factors are required; an account with a verified
+/// factor always has to present it. These options rate-limit failed OTP and PC-certificate
+/// submissions.
+#[derive(Clone, Debug, Deserialize)]
+pub struct TwoFactorOptions {
+    /// Failed factor submissions allowed per account before it is locked. Must be >= 1.
+    #[serde(
+        rename = "maxotpfailures",
+        default = "default_max_otp_failures",
+        deserialize_with = "lenient_i32"
+    )]
+    pub max_otp_failures: i32,
+    /// How long an account stays locked after too many failed factor submissions. Must be >= 1.
+    #[serde(
+        rename = "otplockoutminutes",
+        default = "default_otp_lockout_minutes",
+        deserialize_with = "lenient_i32"
+    )]
+    pub otp_lockout_minutes: i32,
+}
+
+fn default_max_otp_failures() -> i32 {
+    5
+}
+
+fn default_otp_lockout_minutes() -> i32 {
+    15
+}
+
+impl Default for TwoFactorOptions {
+    fn default() -> Self {
+        Self {
+            max_otp_failures: default_max_otp_failures(),
+            otp_lockout_minutes: default_otp_lockout_minutes(),
+        }
+    }
+}
+
+/// `ReconnectOptions`: game-server reconnect tokens (the `SCReconnectAuth` cookie).
+#[derive(Clone, Debug, Deserialize)]
+pub struct ReconnectOptions {
+    /// How long a token issued by the game server can be used. Tokens are single-use.
+    #[serde(
+        rename = "tokenttl",
+        default = "default_reconnect_ttl",
+        deserialize_with = "timespan"
+    )]
+    pub token_ttl: Duration,
+    /// Maximum unconsumed tokens kept per account; the oldest is evicted beyond this.
+    #[serde(
+        rename = "maxtokensperaccount",
+        default = "default_max_tokens_per_account",
+        deserialize_with = "lenient_i32"
+    )]
+    pub max_tokens_per_account: i32,
+}
+
+fn default_reconnect_ttl() -> Duration {
+    Duration::from_secs(60)
+}
+
+fn default_max_tokens_per_account() -> i32 {
+    5
+}
+
+impl Default for ReconnectOptions {
+    fn default() -> Self {
+        Self {
+            token_ttl: default_reconnect_ttl(),
+            max_tokens_per_account: default_max_tokens_per_account(),
+        }
+    }
+}
+
 fn default_rounds() -> i32 {
     100_000
 }
@@ -223,6 +366,26 @@ impl AppConfig {
         if k.max_otp_attempts < 1 || k.max_cert_attempts < 1 {
             return Err(ConfigError::Validation(
                 "KoreaAuth:MaxOtpAttempts/MaxCertAttempts must be >= 1".into(),
+            ));
+        }
+        if self.two_factor.max_otp_failures < 1 {
+            return Err(ConfigError::Validation(
+                "TwoFactor:MaxOtpFailures must be >= 1".into(),
+            ));
+        }
+        if self.two_factor.otp_lockout_minutes < 1 {
+            return Err(ConfigError::Validation(
+                "TwoFactor:OtpLockoutMinutes must be >= 1".into(),
+            ));
+        }
+        if self.reconnect.token_ttl.is_zero() {
+            return Err(ConfigError::Validation(
+                "Reconnect:TokenTtl must be greater than zero".into(),
+            ));
+        }
+        if self.reconnect.max_tokens_per_account < 1 {
+            return Err(ConfigError::Validation(
+                "Reconnect:MaxTokensPerAccount must be >= 1".into(),
             ));
         }
         for (name, n) in [
@@ -358,7 +521,7 @@ pub fn set_path(root: &mut Value, path: &str, value: &str) {
     *node = Value::String(value.to_string());
 }
 
-const TOP_LEVEL_KEYS: [&str; 11] = [
+const TOP_LEVEL_KEYS: [&str; 14] = [
     "secretkey",
     "autoaccount",
     "skiphostresolve",
@@ -368,6 +531,9 @@ const TOP_LEVEL_KEYS: [&str; 11] = [
     "internalnetwork",
     "connections",
     "koreaauth",
+    "login",
+    "twofactor",
+    "reconnect",
     "connectionstrings",
     "urls",
 ];
@@ -491,6 +657,7 @@ macro_rules! lenient_int {
 
 lenient_int!(lenient_u8, u8);
 lenient_int!(lenient_u16, u16);
+lenient_int!(lenient_u32, u32);
 lenient_int!(lenient_i32, i32);
 
 fn timespan<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
@@ -536,6 +703,88 @@ mod tests {
         assert_eq!(cfg.network.port, 1237);
         assert_eq!(cfg.enter_world_timeout, Duration::from_secs(10));
         assert_eq!(cfg.korea_auth.rounds, 100_000);
+    }
+
+    #[test]
+    fn game_server_queue_config_binds_and_defaults() {
+        let mut root = base();
+        merge(
+            &mut root,
+            lowercase_keys(json!({
+                "Connections": { "MySQLProvider": { "Port": "3306" } },
+                "GameServers": [ {
+                    "Host": "127.0.0.1", "Id": 1, "Name": "AAEmu", "Port": 1239,
+                    "MaxConcurrent": "2", "QueueLimit": "7"
+                } ]
+            })),
+        );
+        let cfg = AppConfig::from_value(root).unwrap();
+        assert_eq!(cfg.game_servers[0].max_concurrent, 2);
+        assert_eq!(cfg.game_servers[0].queue_limit, 7);
+
+        // Absent settings keep the pre-queue behaviour: no capacity gate, default cap.
+        let mut root = base();
+        merge(
+            &mut root,
+            lowercase_keys(json!({
+                "Connections": { "MySQLProvider": { "Port": "3306" } },
+                "GameServers": [ {
+                    "Host": "127.0.0.1", "Id": 1, "Name": "AAEmu", "Port": 1239
+                } ]
+            })),
+        );
+        let cfg = AppConfig::from_value(root).unwrap();
+        assert_eq!(cfg.game_servers[0].max_concurrent, 0);
+        assert_eq!(
+            cfg.game_servers[0].queue_limit,
+            crate::config::DEFAULT_QUEUE_LIMIT
+        );
+
+        let mut root = base();
+        merge(
+            &mut root,
+            lowercase_keys(json!({
+                "Connections": { "MySQLProvider": { "Port": "3306" } },
+                "GameServers": [ {
+                    "Host": "127.0.0.1", "Id": 1, "Name": "AAEmu", "Port": 1239,
+                    "MaxConcurrent": "not-a-number"
+                } ]
+            })),
+        );
+        assert!(AppConfig::from_value(root).is_err());
+    }
+
+    #[test]
+    fn login_slot_config_binds_the_pre_select_flag() {
+        let mut root = base();
+        merge(
+            &mut root,
+            lowercase_keys(json!({
+                "Connections": { "MySQLProvider": { "Port": "3306" } },
+                "Login": {
+                    "MaxCharactersPerAccount": "8",
+                    "AdditionalCharactersPerServer": "2",
+                    "PreSelectCharacterPeriod": "false"
+                }
+            })),
+        );
+        let cfg = AppConfig::from_value(root).unwrap();
+        assert_eq!(cfg.login.max_characters_per_account, 8);
+        assert_eq!(cfg.login.additional_characters_per_server, 2);
+        assert!(!cfg.login.pre_select_character_period);
+
+        let mut root = base();
+        merge(
+            &mut root,
+            lowercase_keys(json!({
+                "Connections": { "MySQLProvider": { "Port": "3306" } },
+                "Login": { "PreSelectCharacterPeriod": true }
+            })),
+        );
+        let cfg = AppConfig::from_value(root)
+            .expect("the pre-select period is allowed now that the lobby edit packet exists");
+        assert!(cfg.login.pre_select_character_period);
+        assert!(!LoginConfig::default().pre_select_character_period);
     }
 
     #[test]
@@ -654,6 +903,58 @@ mod tests {
             parse_timespan("00:00:02.25"),
             Some(Duration::new(2, 250_000_000))
         );
+    }
+
+    #[test]
+    fn two_factor_defaults_are_valid() {
+        let mut root = base();
+        set_path(&mut root, "Connections:MySQLProvider:Port", "3306");
+        let cfg = AppConfig::from_value(root).unwrap();
+        assert_eq!(cfg.two_factor.max_otp_failures, 5);
+        assert_eq!(cfg.two_factor.otp_lockout_minutes, 15);
+        assert_eq!(cfg.reconnect.token_ttl, Duration::from_secs(60));
+        assert_eq!(cfg.reconnect.max_tokens_per_account, 5);
+    }
+
+    #[test]
+    fn two_factor_parses_env_style_overrides() {
+        let mut root = base();
+        set_path(&mut root, "Connections:MySQLProvider:Port", "3306");
+        apply_env(
+            &mut root,
+            vec![
+                ("TwoFactor__MaxOtpFailures".to_string(), "3".to_string()),
+                ("TwoFactor__OtpLockoutMinutes".to_string(), "7".to_string()),
+                ("Reconnect__TokenTtl".to_string(), "00:00:30".to_string()),
+                (
+                    "Reconnect__MaxTokensPerAccount".to_string(),
+                    "2".to_string(),
+                ),
+            ],
+        );
+        let cfg = AppConfig::from_value(root).unwrap();
+        assert_eq!(cfg.two_factor.max_otp_failures, 3);
+        assert_eq!(cfg.two_factor.otp_lockout_minutes, 7);
+        assert_eq!(cfg.reconnect.token_ttl, Duration::from_secs(30));
+        assert_eq!(cfg.reconnect.max_tokens_per_account, 2);
+    }
+
+    #[test]
+    fn two_factor_refuses_zero_limits() {
+        for (key, value) in [
+            ("TwoFactor:MaxOtpFailures", "0"),
+            ("TwoFactor:OtpLockoutMinutes", "0"),
+            ("Reconnect:MaxTokensPerAccount", "0"),
+            ("Reconnect:TokenTtl", "00:00:00"),
+        ] {
+            let mut root = base();
+            set_path(&mut root, "Connections:MySQLProvider:Port", "3306");
+            set_path(&mut root, key, value);
+            assert!(
+                matches!(AppConfig::from_value(root), Err(ConfigError::Validation(_))),
+                "{key}={value} was accepted"
+            );
+        }
     }
 
     #[test]

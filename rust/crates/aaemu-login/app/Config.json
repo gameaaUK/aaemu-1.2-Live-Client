@@ -7,6 +7,11 @@
 	},
 	"SecretKey": "test",
 	"AutoAccount": true,
+	"Login": {
+		"MaxCharactersPerAccount": 6,
+		"AdditionalCharactersPerServer": 0,
+		"PreSelectCharacterPeriod": false
+	},
 	"SkipHostResolve": false,
 	"InternalNetwork": {
 		"Host": "127.0.0.1",
@@ -25,6 +30,14 @@
 			"Port": "%db_port%",
 			"User": "%db_user%"
 		}
+	},
+	"TwoFactor": {
+		"MaxOtpFailures": 5,
+		"OtpLockoutMinutes": 15
+	},
+	"Reconnect": {
+		"TokenTtl": "00:01:00",
+		"MaxTokensPerAccount": 5
 	},
 	"GameServers": []
 }

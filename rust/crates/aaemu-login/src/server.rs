@@ -15,7 +15,7 @@ use crate::network::internal::{self, InternalConnectionTable};
 use crate::network::login::{self, LoginConnectionTable};
 use crate::services::password::PasswordService;
 use crate::services::two_factor::{
-    ArsService, OtpService, PcCertService, TwoFactorRepository, TwoFactorService,
+    ArsService, FactorPolicy, OtpService, PcCertService, TwoFactorRepository, TwoFactorService,
 };
 use crate::{db, health};
 
@@ -55,20 +55,33 @@ impl LoginServer {
     }
 
     fn build(config: AppConfig, pool: MySqlPool, auth: Option<Arc<dyn AuthBackend>>) -> Arc<Self> {
+        tracing::info!(
+            "Character slots: base {} per account, additional {} per server, pre-select period {}; the game server's Characters:MaxPerAccount must match",
+            config.login.max_characters_per_account,
+            config.login.additional_characters_per_server,
+            if config.login.pre_select_character_period {
+                "on"
+            } else {
+                "off"
+            }
+        );
         let passwords = PasswordService::default();
         let requests = Arc::new(RequestController::new());
         let connections = Arc::new(LoginConnectionTable::default());
         let repo = TwoFactorRepository::new(pool.clone());
+        let two_factor = TwoFactorService::new(repo.clone());
+        let factor_policy = FactorPolicy::from_options(&config.two_factor);
+        let otp = OtpService::new(repo.clone(), factor_policy.clone());
+        let pc_cert = PcCertService::new(repo, passwords.clone(), factor_policy);
+        let ars = Arc::new(ArsService::default());
         let logins = Arc::new(LoginController::new(
             pool.clone(),
             passwords.clone(),
             config.auto_account,
             config.korea_auth.clone(),
+            two_factor.clone(),
+            config.reconnect.clone(),
         ));
-        let two_factor = TwoFactorService::new(repo.clone());
-        let otp = OtpService::new(repo.clone());
-        let pc_cert = PcCertService::new(repo, passwords.clone());
-        let ars = Arc::new(ArsService::default());
         let auth = auth.unwrap_or_else(|| {
             Arc::new(DbAuthBackend {
                 logins: logins.clone(),

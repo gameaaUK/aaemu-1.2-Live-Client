@@ -21,6 +21,7 @@ use std::sync::Arc;
 use crate::data::experience::{ExperienceTable, LevelTemplate};
 use crate::data::GameData;
 use crate::models::doodad::Doodad;
+use crate::models::unit::{Bonus, BonusTemplate, UnitAttribute, UnitModifierType};
 use crate::opcodes::sc;
 use crate::server::GameServer;
 use crate::systems::npcs::doodad::templates::DoodadTemplate;
@@ -63,6 +64,11 @@ const EQUAL_CHANNEL_BUFF: u32 = 62_003;
 
 /// NPC template of `npc_game_data` (level 10, KillExp 140).
 const VILLAGER: u32 = 200;
+/// A copy of `VILLAGER` whose template carries `no_penalty` (a guard / siege cannon).
+const NO_PENALTY_NPC: u32 = 201;
+/// A copy of `VILLAGER` with `honor_point = BOSS_HONOR` (a real L10 elite: 2 x level).
+const BOSS: u32 = 202;
+const BOSS_HONOR: i32 = 20;
 const VILLAGER_KILL_EXP: i32 = 140;
 const DOODAD_TEMPLATE: u32 = 1000;
 /// `CrimeManager` small bloodstain evidence doodad.
@@ -77,6 +83,9 @@ const GROUP_HUNT_QUEST: u32 = 400;
 const VILLAGER_GROUP: u32 = 7;
 /// `ObjZoneKill` of two player kills in the conflict zone group, `team_share` / `is_party`.
 const PVP_ZONE_KILL_QUEST: u32 = 500;
+/// A reward-only quest that pays `QuestActSupplyHonorPoint` [`HONOR_QUEST_POINT`].
+const HONOR_QUEST: u32 = 600;
+const HONOR_QUEST_POINT: i32 = 10;
 
 /// `WorldInteractionType.Use`.
 const WI_USE: i32 = 19;
@@ -145,8 +154,33 @@ fn game_data() -> GameData {
             .collect(),
     )
     .expect("experience table");
+    // The real 1.2 `item_configs` row (death durability loss ratio 2).
+    gd.items.config.death_durability_loss_ratio = 2;
 
     let s = &mut gd.systems.skills;
+    // The real `resurrection_waiting_times` rows: ten 1-based death steps.
+    for (id, waiting_time, siege_waiting_time) in [
+        (1, 0, 20),
+        (2, 5, 15),
+        (3, 45, 10),
+        (4, 90, 5),
+        (5, 180, 0),
+        (6, 180, 0),
+        (7, 180, 0),
+        (8, 180, 0),
+        (9, 180, 0),
+        (10, 180, 0),
+    ] {
+        s.resurrection_waiting_times.insert(
+            id,
+            crate::systems::skills::data::ResurrectionWaitingTime {
+                id,
+                penalty_duration: 600,
+                waiting_time,
+                siege_waiting_time,
+            },
+        );
+    }
     s.add_effect(
         EffectKind::DamageEffect,
         EffectTemplate::Damage(Box::new(damage_effect(1, 600))),
@@ -252,6 +286,22 @@ fn game_data() -> GameData {
         .push(skill_effect(8_100, EffectKind::BuffEffect, 8_100));
     s.add_skill(net);
 
+    {
+        let d = &mut gd.systems.npcs.npc;
+        let mut no_penalty = d.template(VILLAGER).expect("villager").clone();
+        no_penalty.id = NO_PENALTY_NPC;
+        no_penalty.name = "No-penalty guard".into();
+        no_penalty.no_penalty = true;
+        d.templates.insert(NO_PENALTY_NPC, no_penalty);
+        // A boss with `npcs.honor_point` (the real bosses have 2 x level; Kraken / Nisrock
+        // 100, the L10 elites 20).
+        let mut boss = d.template(VILLAGER).expect("villager").clone();
+        boss.id = BOSS;
+        boss.name = "Honor boss".into();
+        boss.honor_point = BOSS_HONOR;
+        d.templates.insert(BOSS, boss);
+    }
+
     let d = &mut gd.systems.npcs.doodad;
     for id in [DOODAD_TEMPLATE, SMALL_BLOODSTAIN, SMALL_BLOODSTAIN + 1] {
         d.templates.insert(
@@ -345,6 +395,37 @@ fn game_data() -> GameData {
         2,
     );
     q.group_npcs.add(VILLAGER_GROUP, VILLAGER);
+    // A reward-only quest that pays `QuestActSupplyHonorPoint` 10 (Start auto-completes).
+    q.add_template(QuestTemplate {
+        id: HONOR_QUEST,
+        detail_id: crate::systems::quests::model::detail::NORMAL,
+        ..QuestTemplate::default()
+    });
+    let honor_component = |id: u32, kind_id: u8| QuestComponentTemplate {
+        id,
+        quest_id: HONOR_QUEST,
+        kind_id,
+        npc_ai_id: 1,
+        ..QuestComponentTemplate::default()
+    };
+    q.add_component(honor_component(HONOR_QUEST * 10 + 1, kind::START));
+    q.add_act(
+        HONOR_QUEST * 10 + 1,
+        HONOR_QUEST * 10 + 1,
+        HONOR_QUEST * 10 + 1,
+        0,
+        ActKind::ConAutoComplete,
+    );
+    q.add_component(honor_component(HONOR_QUEST * 10 + 2, kind::REWARD));
+    q.add_act(
+        HONOR_QUEST * 10 + 2,
+        HONOR_QUEST * 10 + 2,
+        HONOR_QUEST * 10 + 2,
+        0,
+        ActKind::SupplyHonorPoint {
+            point: HONOR_QUEST_POINT,
+        },
+    );
     q.finish();
     gd.items.templates.insert(
         QUEST_ITEM,
@@ -355,11 +436,8 @@ fn game_data() -> GameData {
 }
 
 /// A server with every subsystem's hooks installed (what `systems::start_all` installs).
-fn server_with(tag_share: bool) -> Arc<GameServer> {
-    let server = test_server_with(game_data());
-    server
-        .config
-        .update(|c| c.world.tag_share_enabled = tag_share);
+fn install_subsystems(data: GameData) -> Arc<GameServer> {
+    let server = test_server_with(data);
     let server = Arc::new(server);
     server.set_self();
     crate::systems::skills::bind(&server);
@@ -368,6 +446,15 @@ fn server_with(tag_share: bool) -> Arc<GameServer> {
     crate::systems::quests::install_hooks(&server);
     crate::systems::economy::wiring::install(&server);
     crate::systems::economy::bridges::install(&server);
+    server
+}
+
+/// A server with every subsystem's hooks installed (what `systems::start_all` installs).
+fn server_with(tag_share: bool) -> Arc<GameServer> {
+    let server = install_subsystems(game_data());
+    server
+        .config
+        .update(|c| c.world.tag_share_enabled = tag_share);
     server
 }
 
@@ -398,6 +485,37 @@ fn villager(server: &GameServer, obj_id: u32, hp: i32) -> NpcRef {
         n.unit.faction_id = 0;
         n.unit.hp = hp;
         n.unit.max_hp = hp;
+        n.unit.transform.set_xyz(105.0, 100.0, 100.0);
+    }
+    let world = server.world.world(0).expect("world");
+    world.spawn(&npc, &server.view_ctx());
+    npc
+}
+
+/// A guard-like NPC whose `NpcTemplate.no_penalty` is set.
+fn no_penalty_npc(server: &GameServer, obj_id: u32) -> NpcRef {
+    let npc =
+        crate::systems::npcs::npc::manager::create(server, obj_id, NO_PENALTY_NPC).expect("npc");
+    {
+        let mut n = npc.data();
+        n.unit.faction_id = 0;
+        n.unit.hp = 1_000;
+        n.unit.max_hp = 1_000;
+        n.unit.transform.set_xyz(105.0, 100.0, 100.0);
+    }
+    let world = server.world.world(0).expect("world");
+    world.spawn(&npc, &server.view_ctx());
+    npc
+}
+
+/// A boss NPC of [`BOSS`] with 1 000 hp, faction 0.
+fn boss(server: &GameServer, obj_id: u32) -> NpcRef {
+    let npc = crate::systems::npcs::npc::manager::create(server, obj_id, BOSS).expect("npc");
+    {
+        let mut n = npc.data();
+        n.unit.faction_id = 0;
+        n.unit.hp = 1_000;
+        n.unit.max_hp = 1_000;
         n.unit.transform.set_xyz(105.0, 100.0, 100.0);
     }
     let world = server.world.world(0).expect("world");
@@ -1146,12 +1264,83 @@ async fn character_death_loses_exp_into_recoverable_exp() {
     }
 }
 
+#[tokio::test]
+async fn killed_by_a_no_penalty_npc_skips_the_death_penalty() {
+    use crate::systems::skills::types::KillReason;
+    let server = server_with(false);
+    let mut a = pc(&server, 1, "Victim", 100.0);
+    let guard = no_penalty_npc(&server, 0x201);
+    {
+        let mut c = a.p.data();
+        c.unit.level = 10;
+        c.experience = 95_000; // level 10 + 5 000
+        c.recoverable_exp = 0;
+    }
+    a.client.drain();
+
+    crate::systems::skills::combat::do_die(
+        &server,
+        &WorldObject::from(&a.p),
+        Some(&WorldObject::from(&guard)),
+        KillReason::Damage,
+    );
+
+    // `no_penalty` = no exp loss, no recoverable exp and no death durability loss.
+    {
+        let c = a.p.data();
+        assert_eq!(c.experience, 95_000);
+        assert_eq!(c.recoverable_exp, 0);
+        // The respawn timer still runs (this is not "no death").
+        assert!(c.dead_time > 0);
+    }
+    let ops = a.client.drain_ops();
+    assert!(ops.contains(&sc::SCUnitDeathPacket), "{ops:x?}");
+    assert!(!ops.contains(&sc::SCRecoverableExpPacket), "{ops:x?}");
+    assert!(!ops.contains(&sc::SCExpChangedPacket), "{ops:x?}");
+}
+
+#[tokio::test]
+async fn killed_by_a_normal_npc_still_loses_exp() {
+    use crate::systems::skills::types::KillReason;
+    let server = server_with(false);
+    let mut a = pc(&server, 1, "Victim", 100.0);
+    let mob = villager(&server, 0x202, 1_000);
+    {
+        let mut c = a.p.data();
+        c.unit.level = 10;
+        c.experience = 95_000; // level 10 + 5 000
+        c.recoverable_exp = 0;
+    }
+    a.client.drain();
+
+    crate::systems::skills::combat::do_die(
+        &server,
+        &WorldObject::from(&a.p),
+        Some(&WorldObject::from(&mob)),
+        KillReason::Damage,
+    );
+
+    // GetExpLoss(10, 0.05) = 500, 80 % recoverable; the death durability loss is 2.
+    assert_eq!(a.p.data().experience, 94_500);
+    assert_eq!(a.p.data().recoverable_exp, 400);
+    let ops = a.client.drain_ops();
+    for op in [
+        sc::SCRecoverableExpPacket,
+        sc::SCExpChangedPacket,
+        sc::SCUnitDeathPacket,
+    ] {
+        assert!(ops.contains(&op), "missing {op:#x} in {ops:x?}");
+    }
+}
+
 // ------------------------------------------------------------------------------------------
 // PvP deaths, resurrection, sticky parents, underwater (CharacterCombat / CSResurrectCharacter
 // / CSHang / CSUnhang / Character.SetPosition)
 // ------------------------------------------------------------------------------------------
 
 const CONFLICT_GROUP: u16 = 14;
+/// Zone group of the active-siege respawn-wait test.
+const SIEGE_GROUP: u32 = 21;
 
 /// `server_with(false)` whose test zone belongs to a conflict zone group in `state`.
 fn conflict_server(state: u8, num_kills: [i32; 5]) -> Arc<GameServer> {
@@ -1180,15 +1369,7 @@ fn conflict_server(state: u8, num_kills: [i32; 5]) -> Arc<GameServer> {
             ..Default::default()
         });
     }
-    let server = test_server_with(gd);
-    let server = Arc::new(server);
-    server.set_self();
-    crate::systems::skills::bind(&server);
-    crate::systems::npcs::install_hooks(&server);
-    crate::systems::social::install_hooks(&server);
-    crate::systems::quests::install_hooks(&server);
-    crate::systems::economy::wiring::install(&server);
-    crate::systems::economy::bridges::install(&server);
+    let server = install_subsystems(gd);
     server.systems.social.conflicts.init(
         &[crate::data::world_data::ZoneConflict {
             zone_group_id: CONFLICT_GROUP,
@@ -1209,6 +1390,20 @@ fn enemy_pc(server: &GameServer, id: u32, name: &str, x: f32) -> Pc {
     let pc = pc(server, id, name, x);
     pc.p.data().unit.faction_id = 9_999;
     pc
+}
+
+/// A `unit_modifiers` type 0 (`Value`) bonus, as buffs 6266 / 6267 apply to the honor
+/// attributes (+100 add / +100 mul, -100 on `HonorPointLoseMul`).
+fn value_bonus(attribute: UnitAttribute, value: i32) -> Bonus {
+    Bonus {
+        template: BonusTemplate {
+            attribute,
+            modifier_type: UnitModifierType::Value,
+            value,
+            linear_level_bonus: 0,
+        },
+        value,
+    }
 }
 
 #[tokio::test]
@@ -1241,8 +1436,8 @@ async fn solo_pvp_kill_in_a_conflict_zone_awards_honor() {
         assert!(v.died_in_pvp);
         assert!(!v.died_in_pvp_war_zone);
         assert!(v.skill_char.pvp_damage_history.is_empty());
-        // ComputeDeathWaitTime: the first death waits 15 s.
-        assert_eq!(v.rez_wait_duration, 15_000);
+        // ComputeDeathWaitTime: the first `resurrection_waiting_times` step waits 0 s.
+        assert_eq!(v.rez_wait_duration, 0);
     }
     let ops = killer.client.drain_ops();
     assert_eq!(
@@ -1360,6 +1555,138 @@ async fn war_zone_kill_splits_honor_with_assists_and_costs_the_victim_honor() {
 }
 
 #[tokio::test]
+async fn honor_point_lose_mul_minus_100_removes_the_war_death_loss() {
+    use crate::data::world_data::conflict_type;
+    use crate::systems::skills::types::KillReason;
+    let server = conflict_server(conflict_type::WAR, [0; 5]);
+    let mut victim = pc(&server, 1, "Protected", 100.0);
+    let killer = enemy_pc(&server, 2, "Killer", 102.0);
+    victim.p.data().honor_point = 25;
+    victim
+        .p
+        .data()
+        .unit
+        .bonuses
+        .add_bonus(6266, value_bonus(UnitAttribute::HonorPointLoseMul, -100));
+    victim.client.drain();
+
+    crate::systems::skills::combat::do_die(
+        &server,
+        &WorldObject::from(&victim.p),
+        Some(&WorldObject::from(&killer.p)),
+        KillReason::Damage,
+    );
+
+    // Buff 6303's `HonorPointLoseMul = -100`: the flat War loss is scaled to 0.
+    assert_eq!(victim.p.data().honor_point, 25);
+    assert!(!victim
+        .client
+        .drain_ops()
+        .contains(&sc::SCGamePointChangedPacket));
+    assert_eq!(killer.p.data().honor_point, 20); // solo War kill, no assist split
+}
+
+#[tokio::test]
+async fn quest_honor_without_modifiers_is_unchanged() {
+    let server = server_with(false);
+    let mut p = pc(&server, 1, "Honored", 100.0);
+    p.client.drain();
+    assert_eq!(
+        crate::systems::quests::events::add_quest(&server, &p.p, HONOR_QUEST, false),
+        Some(true)
+    );
+    server.systems.quests.run_queued_evaluations(&server);
+    assert_eq!(p.p.data().honor_point, HONOR_QUEST_POINT);
+    assert!(p.client.drain_ops().contains(&sc::SCGamePointChangedPacket));
+}
+
+#[tokio::test]
+async fn quest_honor_applies_world_rate_and_the_quest_attributes() {
+    let server = server_with(false);
+    server.config.update(|c| c.world.honor_rate = 2.0);
+    let mut p = pc(&server, 1, "Honored", 100.0);
+    {
+        let mut c = p.p.data();
+        // Buffs 6266 / 6267 "Honor test buff" rows: +100 add, +100 mul.
+        c.unit
+            .bonuses
+            .add_bonus(6266, value_bonus(UnitAttribute::HonorPointGainQuest, 100));
+        c.unit.bonuses.add_bonus(
+            6267,
+            value_bonus(UnitAttribute::HonorPointGainQuestMul, 100),
+        );
+    }
+    p.client.drain();
+    assert_eq!(
+        crate::systems::quests::events::add_quest(&server, &p.p, HONOR_QUEST, false),
+        Some(true)
+    );
+    server.systems.quests.run_queued_evaluations(&server);
+    // (10 * 2 + 100) * 2
+    assert_eq!(p.p.data().honor_point, 240);
+    assert!(p.client.drain_ops().contains(&sc::SCGamePointChangedPacket));
+}
+
+#[tokio::test]
+async fn boss_kill_grants_honor_point_times_honor_rate_to_every_eligible_killer() {
+    let server = server_with(false);
+    server.config.update(|c| c.world.honor_rate = 2.0);
+    let mut a = pc(&server, 1, "Lead", 100.0);
+    let mut b = pc(&server, 2, "Mate", 102.0);
+    let team_id = form_party(&server, &a.p, &b.p);
+    let npc = boss(&server, 0x200);
+    // A deals more than half of the max hp: the party tags it; B lands the killing blow.
+    cast(
+        &server,
+        &mut a,
+        HIT_SKILL,
+        SkillCastTarget::Unit(npc.obj_id),
+    );
+    assert_eq!(npc.data().unit.skill_state.tagging.tag_team, team_id);
+    a.client.drain();
+    b.client.drain();
+    cast(
+        &server,
+        &mut b,
+        KILL_SKILL,
+        SkillCastTarget::Unit(npc.obj_id),
+    );
+    assert!(npc.data().unit.is_dead());
+
+    // No party split: every kill-exp-eligible player gets `honor_point * honor_rate`.
+    assert_eq!(a.p.data().honor_point, BOSS_HONOR * 2);
+    assert_eq!(b.p.data().honor_point, BOSS_HONOR * 2);
+    assert!(a.client.drain_ops().contains(&sc::SCGamePointChangedPacket));
+    assert!(b.client.drain_ops().contains(&sc::SCGamePointChangedPacket));
+}
+
+#[tokio::test]
+async fn npc_kill_honor_applies_the_npc_kill_attribute_pair() {
+    let server = server_with(false);
+    let mut a = pc(&server, 1, "Hunter", 100.0);
+    {
+        let mut c = a.p.data();
+        c.unit
+            .bonuses
+            .add_bonus(6266, value_bonus(UnitAttribute::HonorPointGainNpcKill, 100));
+        c.unit.bonuses.add_bonus(
+            6267,
+            value_bonus(UnitAttribute::HonorPointGainNpcKillMul, 100),
+        );
+    }
+    let npc = boss(&server, 0x200);
+    cast(
+        &server,
+        &mut a,
+        KILL_SKILL,
+        SkillCastTarget::Unit(npc.obj_id),
+    );
+    assert!(npc.data().unit.is_dead());
+    // (20 + 100) * 2
+    assert_eq!(a.p.data().honor_point, 240);
+}
+
+#[tokio::test]
 async fn kills_in_a_conflict_zone_do_not_move_the_kill_counter() {
     use crate::data::world_data::conflict_type;
     use crate::systems::skills::types::KillReason;
@@ -1398,18 +1725,81 @@ async fn death_wait_time_escalates_and_resets() {
     let t0 = 1_000_000_000_000;
     let waits: Vec<i32> = (0..11)
         .map(|i| {
-            crate::systems::skills::combat::compute_death_wait_time(&p, t0 + i * 1000);
+            crate::systems::skills::combat::compute_death_wait_time(&server, &p, t0 + i * 1000);
             p.data().rez_wait_duration
         })
         .collect();
+    // `resurrection_waiting_times` `waiting_time` by 1-based death step: 0, 5, 45, 90, 180 s.
     assert_eq!(
         waits,
-        [15, 30, 60, 90, 120, 150, 180, 210, 240, 240, 240].map(|s| s * 1000)
+        [0, 5, 45, 90, 180, 180, 180, 180, 180, 180, 180].map(|s| s * 1000)
     );
     assert_eq!(p.data().dead_time, (t0 + 10_000) / 1000);
-    // 5 minutes without dying reset the counter.
-    crate::systems::skills::combat::compute_death_wait_time(&p, t0 + 10_000 + 300_000);
+    // 5 minutes without dying is still inside the row's 600 s `penalty_duration`.
+    crate::systems::skills::combat::compute_death_wait_time(&server, &p, t0 + 10_000 + 300_000);
+    assert_eq!(p.data().rez_wait_duration, 180_000);
+    // 10 minutes after that death the step resets to the first row.
+    crate::systems::skills::combat::compute_death_wait_time(&server, &p, t0 + 310_000 + 600_000);
+    assert_eq!(p.data().rez_wait_duration, 0);
+}
+
+#[tokio::test]
+async fn death_wait_time_uses_siege_waiting_time_in_an_active_siege() {
+    use crate::models::character::DEFAULT_INSTANCE_ID;
+    use crate::systems::housing::dominion::state::TowerIdentity;
+    let mut gd = game_data();
+    gd.zones.zones.insert(
+        crate::test_support::TEST_ZONE,
+        crate::data::world_data::Zone {
+            id: 1,
+            name: "siege".into(),
+            zone_key: crate::test_support::TEST_ZONE,
+            group_id: SIEGE_GROUP,
+            ..Default::default()
+        },
+    );
+    let server = install_subsystems(gd);
+    let now = chrono::Utc::now().timestamp();
+    server
+        .systems
+        .housing
+        .dominions
+        .declare_unowned_with(
+            SIEGE_GROUP,
+            TowerIdentity {
+                house_id: 1,
+                instance_id: DEFAULT_INSTANCE_ID,
+                guard_tower_setting_id: 1,
+            },
+            10,
+            now,
+            || true,
+        )
+        .expect("dominion");
+    server
+        .systems
+        .housing
+        .dominions
+        .schedule_siege(SIEGE_GROUP, 20, now, now + 600, now)
+        .expect("siege");
+    let client = TestClient::new(&server, 1, 1001);
+    let p = spawn_player(
+        &server,
+        &client,
+        test_character(1, "A", 100.0, 100.0),
+        0x101,
+    );
+    let t0 = now * 1000;
+    // The first step waits 20 s in a siege and 0 s outside one.
+    crate::systems::skills::combat::compute_death_wait_time(&server, &p, t0);
+    assert_eq!(p.data().rez_wait_duration, 20_000);
+    // The second step: 15 s in the siege, 5 s outside.
+    crate::systems::skills::combat::compute_death_wait_time(&server, &p, t0 + 1_000);
     assert_eq!(p.data().rez_wait_duration, 15_000);
+    // A zone without a dominion state uses `waiting_time`.
+    p.data().unit.transform.zone_id = crate::test_support::TEST_ZONE + 1;
+    crate::systems::skills::combat::compute_death_wait_time(&server, &p, t0 + 2_000);
+    assert_eq!(p.data().rez_wait_duration, 45_000);
 }
 
 fn buff_ids(p: &PlayerRef) -> Vec<u32> {

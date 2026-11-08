@@ -18,6 +18,7 @@ use super::packets::{
     SCAiAggroPacket, SCCombatClearedPacket, SCCombatFirstHitPacket, SCForceAttackSetPacket,
     SCUnitDeathPacket, SCUnitFactionChangedPacket, SCUnitInvisiblePacket,
 };
+use super::packets_special::SCCharacterResurrectedPacket;
 use super::state::{Aggro, AggroKind};
 use super::types::{buff_constants, tags, BuffEventTriggerKind, KillReason, SkillCaster};
 use super::{broadcast, send_to_players};
@@ -376,6 +377,17 @@ fn do_die_after_claim(
     crate::systems::vehicles::on_death_event(server, victim);
     // Abusers that died leave the aggro tables they are in (OnAbuserDied).
     clear_incoming_aggro(server, victim);
+    // A resurrection buff (`buffs.resurrection_health` / `resurrection_mana`; 1.2 buff 239
+    // "Nui's Favor") brings the player back in place. It carries `remove_on_death` too, so it
+    // is consumed here, before `RemoveEffectsOnDeath`; the resurrection itself runs after the
+    // death losses and `DoDie` so it can refund this death's experience. A death without a
+    // killer returns below before `DoDie` (the C# NullReference path), so it does not consume
+    // the buff.
+    let resurrection = if killer.is_some() && victim.as_player().is_some() {
+        buffs::take_resurrection_buff(server, victim)
+    } else {
+        None
+    };
     buffs::remove_effects_on_death(server, victim);
 
     let mut lost_exp = 0;
@@ -383,8 +395,12 @@ fn do_die_after_claim(
     let mut wait = 0;
     if let Some(p) = victim.as_player() {
         // Escalating respawn timer — runs BEFORE base.DoDie sends SCUnitDeathPacket
-        compute_death_wait_time(p, now_ms());
-        (lost_exp, durability_loss) = character_death_losses(server, p);
+        compute_death_wait_time(server, p, now_ms());
+        // `no_penalty` NPCs (guards, siege cannons, battlefield pets): the 1.2 column the
+        // port never read. The killing blow's attribution is the killer object (a skill / DoT
+        // passes its original caster), so a lethal DoT of such an NPC counts.
+        (lost_exp, durability_loss) =
+            character_death_losses(server, p, !killer_is_no_penalty(server, killer));
         wait = p.data().rez_wait_duration;
     }
     if let Some(n) = victim.as_npc() {
@@ -424,17 +440,149 @@ fn do_die_after_claim(
             );
         }
         character_death_tail(server, p, victim, killer);
+        if let Some((health, mana, percent)) = resurrection {
+            apply_resurrection_buff(server, p, victim, health, mana, percent, lost_exp);
+        }
     }
 }
 
-/// `DeathWaitTimesSeconds`: escalating death respawn wait times; resets after
-/// `DeathCountResetMinutes` (5) without dying.
-const DEATH_WAIT_TIMES_SECONDS: [i32; 9] = [15, 30, 60, 90, 120, 150, 180, 210, 240];
-const DEATH_COUNT_RESET_MS: i64 = 5 * 60_000;
+/// The in-place self-resurrection of a `resurrection_health` / `resurrection_mana` buff on a
+/// player death, after [`character_death_losses`] and `DoDie`: hp / mp restore, this death's
+/// experience refund through the `RecoverExpEffect` path (no priest, no labor) and
+/// `SCCharacterResurrectedPacket` at the corpse position, so the client leaves the
+/// death-release state.
+///
+/// `percent == true` reads the values as percent of `max_hp` / `max_mp` (buff 239: 10 / 10);
+/// absolute values (`percent == false`) are INFERRED (no 1.2 row uses them) and clamped to
+/// the pools. The buff description says the decreased experience is recovered; the whole loss
+/// of this death is refunded and the death's `recoverable_exp` entry is cleared, so a priest
+/// cannot refund it a second time. The timing / animation of the self-resurrection is
+/// capture-pending (no 1.2 capture): there is no extra delay.
+fn apply_resurrection_buff(
+    server: &GameServer,
+    p: &PlayerRef,
+    victim: &WorldObject,
+    health: i32,
+    mana: i32,
+    percent: bool,
+    lost_exp: i32,
+) {
+    let (hp, mp) = {
+        let mut c = p.data();
+        let max_hp = c.unit.max_hp;
+        let max_mp = c.unit.max_mp;
+        let restore = |value: i32, max: i32| {
+            let value = if percent {
+                (i64::from(max) * i64::from(value) / 100) as i32
+            } else {
+                value
+            };
+            value.clamp(0, max)
+        };
+        c.unit.hp = restore(health, max_hp);
+        c.unit.mp = restore(mana, max_mp);
+        // The flags `ApplyRevivalDebuffs` consumes on a temple resurrection: an in-place
+        // resurrection has no death debuffs, and the next death must start with clean flags.
+        c.died_in_pvp = false;
+        c.died_in_pvp_war_zone = false;
+        (c.unit.hp, c.unit.mp)
+    };
+    if hp <= 0 {
+        // Only buff 239 has either column set in the 1.2 data (10 / 10). A row without
+        // resurrection health cannot make the corpse alive; the buff is spent either way.
+        tracing::warn!(
+            "resurrection buff of {} restored no health (resurrection_health 0); not resurrecting",
+            p.obj_id
+        );
+        return;
+    }
+    if lost_exp > 0 {
+        {
+            // Only this death's entry: `character_death_losses` overwrote the previous one.
+            let mut c = p.data();
+            c.recoverable_exp = 0;
+        }
+        p.send(super::progress::SCRecoverableExpPacket {
+            obj_id: p.obj_id,
+            recoverable_exp: 0,
+            penaltied_exp: 0,
+            reason: 1,
+        });
+        super::progress::add_exp(server, p, lost_exp, false);
+    }
+    let world_pos = match super::geometry::world_of(server, victim) {
+        Some(w) => w.world_pos_rot(victim),
+        None => victim.transform().local(),
+    };
+    broadcast(
+        server,
+        victim,
+        &SCCharacterResurrectedPacket {
+            unit_id: victim.obj_id(),
+            x: world_pos.x,
+            y: world_pos.y,
+            z: world_pos.z,
+            z_rot: world_pos.rot_z,
+        },
+        true,
+    );
+    broadcast(
+        server,
+        victim,
+        &SCUnitPointsPacket {
+            obj_id: victim.obj_id(),
+            hp,
+            mp,
+        },
+        true,
+    );
+    // Clears the death claim of the new life and runs the HP-change hooks of the resurrection.
+    post_update_current_hp(server, victim, Some(victim), 0, hp, KillReason::Unknown);
+}
+
+/// `DeathWaitTimesSeconds`: the C# port's hard-coded escalation (15..240 s) and its 5-minute
+/// reset. The 1.2 `resurrection_waiting_times` table replaces it; these values are only the
+/// fallback when a compact database has no rows (the C# behaviour), so an old database does not
+/// start granting instant resurrections.
+const LEGACY_DEATH_WAIT_TIMES_SECONDS: [i32; 9] = [15, 30, 60, 90, 120, 150, 180, 210, 240];
+const LEGACY_DEATH_COUNT_RESET_MS: i64 = 5 * 60_000;
 /// `PvpAssistWindowSeconds`.
 const PVP_ASSIST_WINDOW_MS: i64 = 30_000;
 /// `WarZoneHonorLoss` (clamped to the victim's current honor).
 const WAR_ZONE_HONOR_LOSS: i32 = 10;
+
+/// True when the killing object is an NPC whose template has `no_penalty` (guards, siege
+/// cannons, battlefield pets, alliance NPCs). Killer attribution passes the original caster for
+/// skill / DoT hits, so the flag follows the source the death packet names.
+fn killer_is_no_penalty(server: &GameServer, killer: Option<&WorldObject>) -> bool {
+    let Some(npc) = killer.and_then(WorldObject::as_npc) else {
+        return false;
+    };
+    let template_id = npc.data().unit.template_id;
+    server
+        .game_data
+        .systems
+        .npcs
+        .npc
+        .template(template_id)
+        .is_some_and(|t| t.no_penalty)
+}
+
+/// The player's zone is a zone group whose dominion siege is running (`SiegeState::active_at`).
+fn player_died_in_active_siege(server: &GameServer, zone_key: u32, now: i64) -> bool {
+    let group = server
+        .game_data
+        .zones
+        .zone_by_key(zone_key)
+        .map_or(0, |z| z.group_id);
+    server
+        .systems
+        .housing
+        .dominions
+        .get(group)
+        .and_then(|state| state.siege)
+        .is_some_and(|siege| siege.active_at(now.div_euclid(1000)))
+}
 
 /// `RecordPvpDamageFrom(attacker)`.
 pub fn record_pvp_damage_from(victim: &PlayerRef, attacker_id: u32) {
@@ -462,24 +610,55 @@ fn record_at(history: &mut Vec<(u32, i64)>, id: u32, now: i64) {
 }
 
 /// `ComputeDeathWaitTime()`: stores the escalating wait in `RezWaitDuration` and `DeadTime`.
-pub fn compute_death_wait_time(p: &PlayerRef, now: i64) {
+///
+/// The 1.2 `resurrection_waiting_times` rows drive it (see
+/// [`crate::systems::skills::data::ResurrectionWaitingTime`]): the 1-based consecutive-death
+/// step selects the row, `penalty_duration` is the window that keeps the step alive, and the
+/// zone's active dominion siege selects `siege_waiting_time` over `waiting_time`. With no rows
+/// (an old or fixture database) the port's old hard-coded table is kept.
+pub fn compute_death_wait_time(server: &GameServer, p: &PlayerRef, now: i64) {
+    let zone_key = p.data().unit.transform.zone_id;
+    let siege = player_died_in_active_siege(server, zone_key, now);
+    let data = &server.game_data.systems.skills;
     let mut c = p.data();
     let s = &mut c.skill_char;
-    if s.last_death_time_ms != 0 && now - s.last_death_time_ms >= DEATH_COUNT_RESET_MS {
+    // The window belongs to the step the previous death reached (row 1 before the first
+    // death); every real row carries the same 600 s.
+    let prev_step = u32::try_from(s.consecutive_death_count.max(1)).unwrap_or(u32::MAX);
+    let penalty_ms = data
+        .resurrection_waiting_time(prev_step)
+        .map_or(LEGACY_DEATH_COUNT_RESET_MS, |row| {
+            i64::from(row.penalty_duration) * 1000
+        });
+    if s.last_death_time_ms != 0 && now - s.last_death_time_ms >= penalty_ms {
         s.consecutive_death_count = 0;
     }
-    let index = s
-        .consecutive_death_count
-        .min(DEATH_WAIT_TIMES_SECONDS.len() - 1);
-    let wait_seconds = DEATH_WAIT_TIMES_SECONDS[index];
+    let step = u32::try_from(s.consecutive_death_count.saturating_add(1)).unwrap_or(u32::MAX);
+    let wait_ms = match data.resurrection_waiting_time(step) {
+        Some(row) => {
+            let seconds = if siege {
+                row.siege_waiting_time
+            } else {
+                row.waiting_time
+            };
+            i64::from(seconds) * 1000
+        }
+        None => {
+            let index = s
+                .consecutive_death_count
+                .min(LEGACY_DEATH_WAIT_TIMES_SECONDS.len() - 1);
+            i64::from(LEGACY_DEATH_WAIT_TIMES_SECONDS[index]) * 1000
+        }
+    };
     s.consecutive_death_count += 1;
     s.last_death_time_ms = now;
     let count = s.consecutive_death_count;
-    c.rez_wait_duration = wait_seconds * 1000;
+    c.rez_wait_duration = i32::try_from(wait_ms).unwrap_or(i32::MAX);
     c.dead_time = now.div_euclid(1000);
     tracing::debug!(
-        "Death #{count} for {}: respawn wait = {wait_seconds}s",
-        c.unit.name
+        "Death #{count} for {}: respawn wait = {} ms (siege: {siege})",
+        c.unit.name,
+        c.rez_wait_duration
     );
 }
 
@@ -488,7 +667,15 @@ pub fn compute_death_wait_time(p: &PlayerRef, now: i64) {
 /// the main world, `LastExpLoss` (`GetExpLoss(level, ExpLossRateAtDeath)` capped to the exp of
 /// the current level, 80 % of it recoverable; a free resurrection offer below
 /// `MinimumExpLossLevel`). Returns `(LastExpLoss, LastDurabilityLoss)`.
-pub(super) fn character_death_losses(server: &GameServer, p: &PlayerRef) -> (i32, u8) {
+///
+/// `penalty == false` for a kill by a `no_penalty` NPC: exp and durability are not touched, but
+/// the stale resurrection offer is still cleared and the free resurrection below the minimum
+/// level is still offered.
+pub(super) fn character_death_losses(
+    server: &GameServer,
+    p: &PlayerRef,
+    penalty: bool,
+) -> (i32, u8) {
     let world = &server.config.get().world;
     let exp_table = &server.game_data.experience;
     let (level, experience, instance_id) = {
@@ -496,7 +683,7 @@ pub(super) fn character_death_losses(server: &GameServer, p: &PlayerRef) -> (i32
         (c.unit.level, c.experience, c.unit.transform.instance_id)
     };
     let qualifies = i32::from(level) >= world.minimum_exp_loss_level;
-    let durability_loss = if qualifies {
+    let durability_loss = if qualifies && penalty {
         server.game_data.items.config.death_durability_loss_ratio
     } else {
         0
@@ -510,15 +697,17 @@ pub(super) fn character_death_losses(server: &GameServer, p: &PlayerRef) -> (i32
         && instance_id == crate::models::character::DEFAULT_INSTANCE_ID
     {
         if qualifies {
-            // ExperienceManager.GetExpLoss(level, rate)
-            let this_level = exp_table.exp_for_level(level, false);
-            let next_level = exp_table.exp_for_level(level.saturating_add(1), false);
-            let loss = (f64::from(next_level - this_level)
-                * f64::from(world.exp_loss_rate_at_death))
-            .floor() as i32;
-            lost_exp = loss.min(experience - this_level);
-            recoverable = (lost_exp as f32 * 0.80f32).round() as i32;
-            p.data().recoverable_exp = recoverable;
+            if penalty {
+                // ExperienceManager.GetExpLoss(level, rate)
+                let this_level = exp_table.exp_for_level(level, false);
+                let next_level = exp_table.exp_for_level(level.saturating_add(1), false);
+                let loss = (f64::from(next_level - this_level)
+                    * f64::from(world.exp_loss_rate_at_death))
+                .floor() as i32;
+                lost_exp = loss.min(experience - this_level);
+                recoverable = (lost_exp as f32 * 0.80f32).round() as i32;
+                p.data().recoverable_exp = recoverable;
+            }
         } else {
             // Free resurrect below level 10
             p.send(super::packets_special::SCNotifyResurrectionPacket {
@@ -527,7 +716,7 @@ pub(super) fn character_death_losses(server: &GameServer, p: &PlayerRef) -> (i32
             p.data().skill_char.resurrect_offer = true;
         }
     }
-    if lost_exp > 0 || recoverable > 0 {
+    if penalty && (lost_exp > 0 || recoverable > 0) {
         p.data().experience -= lost_exp;
         p.send(super::progress::SCRecoverableExpPacket {
             obj_id: p.obj_id,
@@ -754,20 +943,14 @@ fn character_death_tail(
                     true,
                 );
             }
-            // Victim loses honor in War zone (clamped >= 0)
-            let honor_point = victim_p.data().honor_point;
-            if zone_state == conflict_type::WAR && honor_point > 0 {
-                let loss = WAR_ZONE_HONOR_LOSS.min(honor_point);
-                super::progress::change_game_points(
-                    server,
-                    victim_p,
-                    super::progress::GAME_POINT_HONOR,
-                    -loss,
-                );
-                tracing::debug!(
-                    "PvP Death: {} lost {loss} honor (War zone death)",
-                    victim_p.data().unit.name
-                );
+            // Victim loses honor in War zone: the flat loss scaled by `HonorPointLoseMul`,
+            // clamped at 0 and at the current honor (one lock inside the helper).
+            if zone_state == conflict_type::WAR {
+                let name = victim_p.data().unit.name.clone();
+                let loss = super::progress::lose_honor_on_death(victim_p, WAR_ZONE_HONOR_LOSS);
+                if loss > 0 {
+                    tracing::debug!("PvP Death: {name} lost {loss} honor (War zone death)");
+                }
             }
         } else {
             // Friendly-fire kill -> generate crime evidence (unless retaliation)
@@ -829,12 +1012,24 @@ fn character_death_tail(
             .is_some_and(|g| g.pirate_desperado);
         !desperado
     };
-    if arrest {
-        server
+    if arrest
+        && server
             .systems
             .social
             .trials
-            .arrest_criminal(server, victim_p, Some(&arrestor));
+            .arrest_criminal(server, victim_p, Some(&arrestor))
+            .is_some()
+    {
+        // The wanted player's accumulated bounty goes to the arresting player, and only when a
+        // court case really started: `arrest_criminal` answers `None` when the region has no
+        // court room or jail (or both parties are outside the justice system). An NPC, guard or
+        // mob kill has no `arrestor` (it returned above) and a pirate killed where the arrest is
+        // skipped pays nothing (BOUNTY-4).
+        server
+            .systems
+            .social
+            .bounties
+            .settle_arrest(server, victim_p, &arrestor);
     }
 }
 
@@ -940,7 +1135,8 @@ fn award_pvp_honor(
         .collect();
     let round = |share: i32| (f64::from(share) * rate).round_ties_even() as i32;
     let gain = |p: &PlayerRef, honor: i32| {
-        super::progress::change_game_points(server, p, super::progress::GAME_POINT_HONOR, honor);
+        // PvP / conflict honor is the War source; `pvp_honor_rate` stays in the shares above.
+        super::progress::grant_honor(server, p, super::progress::HonorSource::War, honor);
         let total = {
             let mut c = p.data();
             c.honor_gained_in_combat = c.honor_gained_in_combat.wrapping_add(honor as u32);
@@ -1230,6 +1426,150 @@ fn add_aggro_amounts(
             .on_aggro(server, &player, n);
     }
     existed
+}
+
+/// `NpcAggroTable::TauntedBy(caster, copyTop)` of the 10.x zone server (10x-ONLY; the 1.2
+/// client and the C# have no taunt logic, but buffs 171 / 502 and skill 17300 describe it).
+///
+/// Only an NPC holder has a stamped table (10x checks the victim's unit kind). 10x refuses
+/// `CreateAggro` when the NPC cannot attack the caster; in the 1.2 data most PvE monsters are
+/// faction-neutral to players and attack through AI aggression instead, so `CanAttack` alone
+/// would refuse every taunt on them. Rust therefore refuses only an explicitly friendly caster
+/// (plus the holder itself above). 10x additionally refuses members of the NPC's own group;
+/// `npc_groups` is loaded by `npc/group_data.rs` for spawner expansion, but no runtime
+/// membership links a spawned NPC back to its group, so there is nothing to check. Creates the
+/// entry with the same side effects as a zero-threat `AddUnitAggro`, stamps
+/// it, and with `copy_top` raises its total to the current highest total of the table (a one-off
+/// copy, never above it).
+pub fn taunted_by(server: &GameServer, npc: &WorldObject, caster: &WorldObject, copy_top: bool) {
+    if npc.as_npc().is_none() || !caster.is_unit() || npc.same(caster) {
+        return;
+    }
+    if super::relation::relation_to(
+        server,
+        &Target::Obj(npc.clone()),
+        &Target::Obj(caster.clone()),
+    ) == super::types::RelationState::Friendly
+    {
+        return;
+    }
+    add_unit_aggro(server, npc, AggroKind::Etc, caster, 0);
+    let caster_id = caster.obj_id();
+    // 10x uses its server clock. A stamp of 0 means "no taunt", so keep it non-zero; the
+    // 64-bit unix-ms value never wraps (a `u32` stamp wrapped every ~49.7 days and broke the
+    // latest-stamp order across the wrap).
+    let stamp = now_ms().max(1) as u64;
+    let stamped = npc
+        .with_unit(|u| {
+            let table = &mut u.unit_mut().skill_state.aggro_table;
+            let top = if copy_top {
+                table.values().map(Aggro::total).max().unwrap_or(0)
+            } else {
+                0
+            };
+            let Some(entry) = table.get_mut(&caster_id) else {
+                return false;
+            };
+            entry.taunt_time = stamp;
+            if copy_top {
+                let total = entry.total();
+                if top > total {
+                    entry.etc_aggro = entry.etc_aggro.wrapping_add(top - total);
+                }
+            }
+            true
+        })
+        .unwrap_or(false);
+    if stamped {
+        tracing::debug!(
+            "taunt: npc {} locked on caster {} (copy_top = {copy_top})",
+            npc.obj_id(),
+            caster_id
+        );
+        crate::systems::ai::manager::post(server, npc.obj_id(), |c| c.on_aggro_target_changed());
+    }
+}
+
+/// `NpcAggroTable::CancelTauntedBy(caster)` (10x-ONLY): clears the caster's stamp only when no
+/// other taunt buff from that caster remains on the NPC. Threat is not reduced.
+pub fn cancel_taunted_by(server: &GameServer, npc: &WorldObject, caster_obj_id: u32) {
+    if npc.as_npc().is_none() || caster_obj_id == 0 {
+        return;
+    }
+    let remaining = npc.with_base_unit(|b| {
+        b.buffs().effects.iter().any(|e| {
+            e.caster_obj_id == caster_obj_id
+                && server
+                    .game_data
+                    .systems
+                    .skills
+                    .buff(e.template.id)
+                    .is_some_and(|t| t.taunt)
+        })
+    });
+    if remaining {
+        return;
+    }
+    let cleared = npc
+        .with_unit(|u| {
+            u.unit_mut()
+                .skill_state
+                .aggro_table
+                .get_mut(&caster_obj_id)
+                .map(|e| {
+                    let stamped = e.taunt_time != 0;
+                    e.taunt_time = 0;
+                    stamped
+                })
+                .unwrap_or(false)
+        })
+        .unwrap_or(false);
+    if cleared {
+        tracing::debug!(
+            "taunt: npc {} released caster {caster_obj_id}",
+            npc.obj_id()
+        );
+        crate::systems::ai::manager::post(server, npc.obj_id(), |c| c.on_aggro_target_changed());
+    }
+}
+
+/// The generic buff-start hook of a taunt buff: 10.x runs `TauntedBy` when the buff is created
+/// on an NPC. Re-stamping a refresh is capture-pending (TAUNT-1; the 10x refresh path is
+/// unknown).
+pub fn on_taunt_buff_applied(server: &GameServer, owner: &WorldObject, b: &Buff) {
+    let Some(template) = server.game_data.systems.skills.buff(b.template.id) else {
+        return;
+    };
+    if !template.taunt || b.caster_obj_id == 0 {
+        return;
+    }
+    let Some(caster) = buffs::find_obj(server, b.caster_obj_id) else {
+        return;
+    };
+    taunted_by(server, owner, &caster, template.taunt_with_top_aggro);
+}
+
+/// The refresh hook of a taunt buff. The stack-rule overwrite replaces the effect's caster, so
+/// a refresh by a second taunter would otherwise leave the previous caster's stamp on the NPC
+/// for good: its buff is gone, and `on_removed` only cancels the current (new) caster. Release
+/// the previous caster first (their other live taunt buffs, if any, keep the stamp), then stamp
+/// the new caster like a fresh application.
+pub fn on_taunt_buff_refreshed(
+    server: &GameServer,
+    owner: &WorldObject,
+    b: &Buff,
+    previous_caster_obj_id: u32,
+) {
+    let Some(template) = server.game_data.systems.skills.buff(b.template.id) else {
+        return;
+    };
+    if !template.taunt {
+        return;
+    }
+    if previous_caster_obj_id != 0 && previous_caster_obj_id != b.caster_obj_id {
+        cancel_taunted_by(server, owner, previous_caster_obj_id);
+    }
+    on_taunt_buff_applied(server, owner, b);
 }
 
 /// `Unit.ClearAggroOfUnit(unit)` on `owner`.
@@ -1614,6 +1954,22 @@ pub fn buff_of(unit: &WorldObject, buff_id: u32) -> Option<Buff> {
     unit.with_base_unit(|b| b.buffs().effect_from_buff_id(buff_id).cloned())
 }
 
+/// Whether any live buff of `unit` has the `buffs.fall_damage_immune` flag (the 1.2 client's
+/// `LoadBuffDescs` selects and reads the column, `dll.c:1579862,1579986`; its own consumer was
+/// not traced, so its effect on fall damage is INFERRED from the column and the 185 rows).
+fn has_fall_damage_immune_buff(server: &GameServer, unit: &WorldObject) -> bool {
+    let ids: Vec<u32> =
+        unit.with_base_unit(|b| b.buffs().effects.iter().map(|e| e.template.id).collect());
+    ids.into_iter().any(|id| {
+        server
+            .game_data
+            .systems
+            .skills
+            .buff(id)
+            .is_some_and(|t| t.fall_damage_immune)
+    })
+}
+
 /// `Unit.DoFallDamage(fallVel)` (+ the `Character` override that ignores fall damage from
 /// `IgnoreFallDamageAccessLevel` up). Returns the damage dealt. Called by the movement code.
 ///
@@ -1624,8 +1980,14 @@ pub fn buff_of(unit: &WorldObject, buff_id: u32) -> Option<Buff> {
 ///   threshold of the zone's own fall check) deals no damage and sends no `SCEnvDamagePacket`;
 /// * the damage after `FallDamageMul` is never negative: the buff / item modifiers of that
 ///   attribute run from -25 % to +50 % and stack, so the sum can go below -100 %.
+/// * an active buff whose template has `fall_damage_immune` (185 rows, e.g. buff 1649 "Immune
+///   to fall damage") negates the whole fall: no HP loss, stun or `SCEnvDamagePacket`.
 pub fn do_fall_damage(server: &GameServer, unit: &WorldObject, fall_vel: u16) -> i32 {
     if crate::systems::ai::collision::fall::is_safe_fall_vel(fall_vel) {
+        return 0;
+    }
+    if has_fall_damage_immune_buff(server, unit) {
+        tracing::debug!("FallDamage negated because of a fall-damage-immune buff");
         return 0;
     }
     if let Some(p) = unit.as_player() {

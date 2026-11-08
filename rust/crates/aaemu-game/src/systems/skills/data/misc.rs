@@ -322,6 +322,10 @@ impl BuffGameData {
     }
 }
 
+/// `content_configs.value` for `id` (`LoadContentConfigValueArray`); the one loader lives in
+/// [`crate::data::content_configs`], this re-export keeps the existing callers' path.
+pub use crate::data::content_configs::load_content_config;
+
 /// `TagsGameData` npc tags: tag id -> npc template ids.
 pub fn load_npc_tags(conn: &Connection) -> rusqlite::Result<HashMap<u32, Vec<u32>>> {
     let mut out: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -365,6 +369,18 @@ mod tests {
         conn.execute("INSERT INTO manual_funcs VALUES (22,'bad')", [])
             .unwrap();
         assert!(load_manual_funcs(&conn).is_err());
+    }
+
+    #[test]
+    fn content_config_reads_by_id_and_defaults_to_zero() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE content_configs(id INT, kind_id INT, value INT);
+            INSERT INTO content_configs VALUES (39,12,200),(42,13,8);",
+        )
+        .unwrap();
+        assert_eq!(load_content_config(&conn, 39).unwrap(), 200);
+        assert_eq!(load_content_config(&conn, 40).unwrap(), 0);
     }
 
     #[test]

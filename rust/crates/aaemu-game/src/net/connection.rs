@@ -36,21 +36,41 @@ pub enum PaymentMethodType {
     None = 5,
 }
 
-/// `AccountPayment` with its C# defaults (TODO in C#: load real payment info).
+impl PaymentMethodType {
+    /// The 1.2 `SCAccountInfo.payMethod` value (`FUN_397aeb90`); `None` for an unknown one.
+    pub fn from_wire(value: i32) -> Option<Self> {
+        match value {
+            1 => Some(Self::Premium),
+            3 => Some(Self::Demo),
+            5 => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
+/// `AccountPayment` (the Rust server loads the real payment from `aaemu_game.accounts`; see
+/// `systems::services::premium`). The default is the owner decision of 2026-11-03: premium with
+/// no end date.
 #[derive(Debug, Clone)]
 pub struct AccountPayment {
     pub method: PaymentMethodType,
     pub location: i32,
     /// `DateTime.MinValue` -> 0.
     pub start_time: UnixTime,
-    /// `new DateTime(2030, 1, 1)`.
+    /// Unix seconds; `0` = no end date (permanent), as for the default premium plan. GM grants
+    /// always carry their own end.
     pub end_time: UnixTime,
 }
 
 impl AccountPayment {
-    /// `PremiumState`: premium method and `now` inside `[StartTime, EndTime]` (unix seconds).
+    /// `PremiumState`: premium method and `now` inside `[StartTime, EndTime]` (unix seconds),
+    /// where `EndTime == 0` means permanent. The C# used `new DateTime(2030, 1, 1)` as a
+    /// placeholder end for all accounts; the owner decided on 2026-11-03 that the configured
+    /// default premium is permanent.
     pub fn premium_state(&self, now: UnixTime) -> bool {
-        self.method == PaymentMethodType::Premium && now >= self.start_time && now <= self.end_time
+        self.method == PaymentMethodType::Premium
+            && now >= self.start_time
+            && (self.end_time == 0 || now <= self.end_time)
     }
 }
 
@@ -60,7 +80,7 @@ impl Default for AccountPayment {
             method: PaymentMethodType::Premium,
             location: 1,
             start_time: 0,
-            end_time: 1_893_456_000,
+            end_time: 0,
         }
     }
 }
@@ -89,6 +109,8 @@ pub struct ConnectionHandle {
     account_id: Arc<AtomicU32>,
     /// `LastPing` as unix milliseconds (`i64::MIN` = `DateTime.MinValue`, never pinged).
     last_ping_ms: Arc<AtomicI64>,
+    /// The random token handed to the login server for `SCReconnectAuth` (`0` = none).
+    reconnect_token: Arc<AtomicU32>,
     tx: mpsc::UnboundedSender<ConnCommand>,
     writer: Outbox,
     /// `Debug:ReplyDelay` (`None` = off).
@@ -106,6 +128,7 @@ impl ConnectionHandle {
             ip,
             account_id: Arc::new(AtomicU32::new(account_id)),
             last_ping_ms: Arc::new(AtomicI64::new(i64::MIN)),
+            reconnect_token: Arc::new(AtomicU32::new(0)),
             tx,
             writer,
             delay: None,
@@ -114,6 +137,11 @@ impl ConnectionHandle {
 
     pub fn account_id(&self) -> u32 {
         self.account_id.load(Ordering::Relaxed)
+    }
+
+    /// The random reconnect token last issued to this connection (`0` = none).
+    pub fn reconnect_token(&self) -> u32 {
+        self.reconnect_token.load(Ordering::Relaxed)
     }
 
     /// `LastPing` (`None` = `DateTime.MinValue`: no `PingPacket` received yet).
@@ -258,6 +286,17 @@ impl ConnectionTable {
     pub fn is_empty(&self) -> bool {
         self.connections.is_empty()
     }
+
+    /// The connection that currently owns `token`, for the `LGPlayerReconnect` acknowledgement.
+    pub fn get_by_reconnect_token(&self, token: u32) -> Option<ConnectionHandle> {
+        if token == 0 {
+            return None;
+        }
+        self.connections
+            .iter()
+            .find(|h| h.reconnect_token() == token)
+            .map(|h| h.clone())
+    }
 }
 
 /// `GameConnection`.
@@ -267,6 +306,8 @@ pub struct GameConnection {
     account_id: Arc<AtomicU32>,
     last_ping_ms: Arc<AtomicI64>,
     pub state: GameState,
+    /// Cached copy of `AccountManager::state` (`systems::services::accounts`); the registry / MySQL
+    /// is the source of truth, refreshed at login and on every `CSListCharacter`.
     pub payment: AccountPayment,
     /// `Characters.Values` in insertion (load) order.
     pub characters: Vec<Character>,
@@ -275,11 +316,15 @@ pub struct GameConnection {
     /// `LeaveTask` (+ its `CancelTokenSource`): the pending logout timer.
     pub leave_task: Option<tokio::task::JoinHandle<()>>,
     pub last_ping: Instant,
+    /// The random token handed to the login server for this session's reconnect (`0` = none).
+    reconnect_token: Arc<AtomicU32>,
     writer: Outbox,
     commands: mpsc::UnboundedSender<ConnCommand>,
     closing: bool,
     /// `Debug:ReplyDelay` (`None` = off).
     delay: Option<Arc<ReplyDelayConn>>,
+    /// Last allowed chat time per chat-spam group (`FUN_393C2540`'s `lastSend` array).
+    pub chat_spam_last: [Option<std::time::Instant>; 15],
 }
 
 impl std::fmt::Debug for GameConnection {
@@ -305,11 +350,13 @@ impl GameConnection {
     ) -> (Self, ConnectionHandle) {
         let account_id = Arc::new(AtomicU32::new(0));
         let last_ping_ms = Arc::new(AtomicI64::new(i64::MIN));
+        let reconnect_token = Arc::new(AtomicU32::new(0));
         let handle = ConnectionHandle {
             id,
             ip,
             account_id: account_id.clone(),
             last_ping_ms: last_ping_ms.clone(),
+            reconnect_token: reconnect_token.clone(),
             tx: commands.clone(),
             writer: writer.clone(),
             delay: None,
@@ -319,6 +366,7 @@ impl GameConnection {
             ip,
             account_id,
             last_ping_ms,
+            reconnect_token,
             state: GameState::Lobby,
             payment: AccountPayment::default(),
             characters: Vec::new(),
@@ -329,6 +377,7 @@ impl GameConnection {
             commands,
             closing: false,
             delay: None,
+            chat_spam_last: [None; 15],
         };
         (conn, handle)
     }
@@ -346,6 +395,11 @@ impl GameConnection {
 
     pub fn account_id(&self) -> u32 {
         self.account_id.load(Ordering::Relaxed)
+    }
+
+    /// Issues a fresh random reconnect token for this session (`0` clears it).
+    pub fn set_reconnect_token(&mut self, token: u32) {
+        self.reconnect_token.store(token, Ordering::Relaxed);
     }
 
     pub fn set_account_id(&mut self, id: u32) {
@@ -392,6 +446,7 @@ impl GameConnection {
             ip: self.ip,
             account_id: self.account_id.clone(),
             last_ping_ms: self.last_ping_ms.clone(),
+            reconnect_token: self.reconnect_token.clone(),
             tx: self.commands.clone(),
             writer: self.writer.clone(),
             delay: self.delay.clone(),

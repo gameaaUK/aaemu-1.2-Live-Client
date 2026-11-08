@@ -13,14 +13,15 @@ use super::model::{
 use super::packets::{
     quest_error, SCQuestContextCompletedPacket, SCQuestContextFailedPacket,
     SCQuestContextResetPacket, SCQuestContextStartedPacket, SCQuestContextUpdatedPacket,
-    SCQuestRewardedByMailPacket,
+    SCQuestRewardedByMailPacket, SCQuestUnitReqFailedPacket,
 };
+use super::reward_scale::{gap_exp, scaled_supply_copper, scaled_supply_exp};
 use super::state::{
     ActPath, CinemaMark, Quest, QuestActState, QuestComponentState, QuestHandle, QuestState,
     QuestStepState,
 };
 use super::templates::ActKind;
-use super::unit_reqs::{ReqEnv, ReqSubject};
+use super::unit_reqs::{ReqEnv, ReqSubject, UnitReq};
 use crate::models::buff::{Buff, SkillCaster};
 use crate::models::char_data::CompletedQuest;
 use crate::models::character::Character;
@@ -150,6 +151,11 @@ pub struct Ctx<'a> {
     /// mode. A server-side report (`DoodadFuncQuest`, a doodad click on an owned quest) is
     /// only logged, so a click before the objectives are met shows no quest error.
     pub answer_reports: bool,
+    /// Whether a refused start (`AddQuest` blocked by a start-component unit requirement) is
+    /// answered with [`SCQuestUnitReqFailedPacket`]: only the requests the client made
+    /// (`CSStartQuestContext`, all four context kinds). Automatic starters (level up, item
+    /// gain, sphere entry, ...) stay silent, like [`Ctx::log_refusal`]'s repeat suppression.
+    pub answer_start_refusals: bool,
 }
 
 /// The result of one report event, collected across the quest's report acts: a component may
@@ -860,6 +866,33 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Whether `quest_id` can be handed in at the doodad of template `doodad_id`: the quest
+    /// is active, one of its `QuestActConReportDoodad` acts names that doodad, and the
+    /// objectives meet the report act's threshold (the same check `ReportDoodad` runs).
+    /// A ready quest is reported to the client with `SCDoodadCompleteQuestPacket` instead of
+    /// being completed server-side.
+    pub fn report_doodad_ready(&self, quest_id: u32, doodad_id: u32) -> bool {
+        let Some(h) = self.st.active_handle(quest_id) else {
+            return false;
+        };
+        let Some(q) = self.st.quest(h) else {
+            return false;
+        };
+        let Some(si) = q.step_index(kind::READY) else {
+            return false;
+        };
+        let data = self.data;
+        let targets = self.step_paths(h, si).into_iter().any(|p| {
+            self.act_ref(h, p).is_some_and(|a| {
+                matches!(
+                    data.acts[a].kind,
+                    ActKind::ConReportDoodad { doodad_id: d, .. } if d == doodad_id
+                )
+            })
+        });
+        targets && self.report_ready(h, quest_id)
+    }
+
     /// `GetQuestObjectivePercent`.
     pub fn objective_percent(&self, h: QuestHandle) -> f32 {
         let data = self.data;
@@ -1021,7 +1054,8 @@ impl<'a> Ctx<'a> {
                     q.reward_coins = 0;
                 }
                 self.send(SCQuestRewardedByMailPacket {
-                    quests: vec![template_id],
+                    success: true,
+                    quest_id: template_id,
                 });
             } else {
                 for item in &pool {
@@ -1059,9 +1093,9 @@ impl<'a> Ctx<'a> {
 
         // Add quest level based rewards
         let data = self.data;
-        let (level, let_it_done) = data
+        let (level, let_it_done, degree) = data
             .template(template_id)
-            .map_or((0, false), |t| (t.level, t.let_it_done));
+            .map_or((0, false, 0), |t| (t.level, t.let_it_done, t.degree));
         let step = self.quest(h).map_or(0, |q| q.step);
         // Retail 1.2 replaces the level based supply with the Reward component's own
         // `QuestActSupplyExp` / `QuestActSupplyCopper` act instead of adding both (the client's
@@ -1099,13 +1133,28 @@ impl<'a> Ctx<'a> {
                 } else {
                     1f32
                 };
+                // `Quest:RewardScaling`: the client scales the supplies fallback by the quest
+                // degree and exp by the quest-vs-player level gap (see `reward_scale`). The
+                // act values replace the fallback per field, so each keeps its own path.
+                let scaling = self.server.config.get().quest.reward_scaling;
+                let player_level = self.c.unit.level;
                 if let Some(q) = self.quest_mut(h) {
                     q.reward_ratio = f64::from(ratio);
                     if !reward_exp_act {
-                        q.reward_exp = q.reward_exp.wrapping_add(lb.exp);
+                        let exp = if scaling {
+                            gap_exp(scaled_supply_exp(lb.exp, degree), level, player_level)
+                        } else {
+                            lb.exp
+                        };
+                        q.reward_exp = q.reward_exp.wrapping_add(exp);
                     }
                     if !reward_copper_act {
-                        q.reward_coins = q.reward_coins.wrapping_add(lb.copper);
+                        let copper = if scaling {
+                            scaled_supply_copper(lb.copper, degree)
+                        } else {
+                            lb.copper
+                        };
+                        q.reward_coins = q.reward_coins.wrapping_add(copper);
                     }
                 }
             }
@@ -1192,7 +1241,7 @@ impl<'a> Ctx<'a> {
             for cid in &t.components {
                 if let Some(c) = data.component(*cid) {
                     for &a in &c.acts {
-                        self.act_quest_dropped(h, a);
+                        self.act_quest_dropped(h, a, false);
                     }
                 }
             }
@@ -1280,6 +1329,40 @@ impl<'a> Ctx<'a> {
                 &env,
             ),
         }
+    }
+
+    /// The requirement [`Ctx::can_component_run`] refuses on (same AND / OR order; an OR list
+    /// that fails reports its first row), for `SCQuestUnitReqFailedPacket`.
+    pub fn first_failed_component_req(&self, component_id: u32) -> Option<UnitReq> {
+        let ct = self.data.component(component_id)?;
+        let owner = OwnerView {
+            c: self.c,
+            st: self.st,
+            server: self.server,
+        };
+        let env = EnvView {
+            server: self.server,
+            env: &self.env,
+        };
+        let req = match &self.env.target {
+            Some(t) => self.data.unit_reqs.first_failure(
+                "QuestComponent",
+                component_id,
+                ct.or_unit_reqs,
+                &owner,
+                &TargetView(t, self.server),
+                &env,
+            ),
+            None => self.data.unit_reqs.first_failure(
+                "QuestComponent",
+                component_id,
+                ct.or_unit_reqs,
+                &owner,
+                &owner,
+                &env,
+            ),
+        };
+        req.cloned()
     }
 
     /// `QuestStep.RunComponents`.
@@ -1717,6 +1800,22 @@ impl<'a> Ctx<'a> {
                     quest_id,
                     &format!("unit requirements of the start component {} not met", c.id),
                 );
+                if self.answer_start_refusals {
+                    if let Some(req) = self.first_failed_component_req(c.id) {
+                        // INFERRED (WP-QU1): kind = unit_reqs.kind_id, value = value1, and the
+                        // message id stays 0 (`unit_reqs` has no message column). The client
+                        // reader FUN_397b5d00 / bag FUN_397b1ef0 resolves the text from kind
+                        // and value; case NO_BUFF prints the buff name of value, case
+                        // EXCEPT_COMPLETE_QUEST_CONTEXT the quest name (ui-quests.md 1.1).
+                        self.send(SCQuestUnitReqFailedPacket {
+                            quest_id,
+                            unit_obj_id: self.c.obj_id,
+                            kind: req.kind as u8,
+                            message_id: 0,
+                            value: req.value1,
+                        });
+                    }
+                }
                 return false;
             }
         }
@@ -1731,6 +1830,29 @@ impl<'a> Ctx<'a> {
             }
         }
 
+        if self.install_quest(quest_id, forcibly, acceptor_type, acceptor_id, "AddQuest") {
+            let msg = format!("[Quest] {}, quest {quest_id} added.", self.c.unit.name);
+            self.send_debug_message(msg);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The object part of `AddQuest` (the object initializer runs after the constructor): a new
+    /// quest object, its id, the first `SCQuestContextStartedPacket` and the first step. The
+    /// caller has already checked whether the quest may start; the checks of `StartQuest`
+    /// itself only remain for a non-forced quest. A failed restart of a `restart_on_fail`
+    /// quest comes through here too, so it cannot be refused by a requirement that no longer
+    /// holds (the quest already ran once).
+    fn install_quest(
+        &mut self,
+        quest_id: u32,
+        forcibly: bool,
+        acceptor_type: u8,
+        acceptor_id: u32,
+        what: &str,
+    ) -> bool {
         // Create new Quest Object (the object initializer runs after the constructor)
         let h = self.new_quest(quest_id, 0);
         let id = match self.server.ids.quest.get_next_id() {
@@ -1759,7 +1881,7 @@ impl<'a> Ctx<'a> {
         // Actually start the quest by setting step to Start and send the quest start packets
         if !self.start_quest(h) {
             self.log_refusal(
-                "AddQuest",
+                what,
                 quest_id,
                 &format!(
                     "the start step does not accept acceptor type {acceptor_type} id {acceptor_id}"
@@ -1773,8 +1895,6 @@ impl<'a> Ctx<'a> {
 
         // Add it to the Active Quests
         self.st.active.add(quest_id, h);
-        let msg = format!("[Quest] {}, quest {quest_id} added.", self.c.unit.name);
-        self.send_debug_message(msg);
 
         // Execute the first Step
         self.run_current_step(h);
@@ -1845,7 +1965,12 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// `FailQuest(owner, questId)`.
+    /// `FailQuest(owner, questId)`: a server-side failure (`CheckTimer` expiry, `CheckGuard`
+    /// death). The client learns it from the status in `SCQuestContextUpdatedPacket` (status
+    /// `Failed`, `OnQuestContextUpdated` `FUN_3937bdf0` raises the quest condition event and
+    /// shows the failure message); `SCQuestContextFailedPacket` (0x146) stays reserved for a
+    /// refused client report. A failed quest stays failed and droppable; restarting it is the
+    /// client's `CSRestartMainQuestPacket` request ([`Ctx::try_restart_quest`]).
     pub fn fail_quest(&mut self, quest_id: u32) {
         let Some(h) = self.st.active_handle(quest_id) else {
             tracing::warn!(
@@ -1857,7 +1982,125 @@ impl<'a> Ctx<'a> {
         };
         self.set_status(h, status::FAILED);
         self.set_step(h, kind::FAIL);
+        // During `CharacterQuests.Load` the `SCQuestsPacket` that follows already carries the
+        // Failed row; an update sent before it would be out of order.
+        if self.st.loaded {
+            if let Some(row) = self.quest(h).map(Quest::row) {
+                let now = self.now_ms;
+                self.send(SCQuestContextUpdatedPacket::new(row, 0, now));
+            }
+        }
         tracing::debug!("[Quest] {}, quest {quest_id} failed.", self.c.unit.name);
+    }
+
+    /// `CSRestartMainQuestPacket` (0x0fd): the player asked to restart a main quest. The 1.2
+    /// client only sends it for an active quest whose status is not `Completed` and whose
+    /// template `detail_id` is 2 (`FUN_3937b200` / `FUN_3937a8d0`), after its own 3 s
+    /// throttle. `restart_on_fail` is never read by the client; it is the inferred server gate
+    /// (QUEST-1 in `PORTING.md`). The reply is a normal `SCQuestContextStartedPacket`, which
+    /// the client turns into the `QUEST_CHAT_RESTART` bubble.
+    pub fn try_restart_quest(&mut self, quest_id: u32) -> bool {
+        const RESTART_THROTTLE_MS: i64 = 3_000;
+        if self.now_ms.saturating_sub(self.st.restart_request_at) < RESTART_THROTTLE_MS {
+            tracing::debug!(
+                "RestartQuest throttled, Quest:{quest_id}, Player:{} ({})",
+                self.c.unit.name,
+                self.c.id
+            );
+            return false;
+        }
+        self.st.restart_request_at = self.now_ms;
+        let Some(h) = self.st.active_handle(quest_id) else {
+            tracing::debug!(
+                "RestartQuest refused, Quest:{quest_id}, Player:{} ({}): the quest is not active",
+                self.c.unit.name,
+                self.c.id
+            );
+            return false;
+        };
+        let Some(template) = self.data.template(quest_id) else {
+            return false;
+        };
+        let (restart_on_fail, detail_id) = (template.restart_on_fail, template.detail_id);
+        if !restart_on_fail || detail_id != detail::MAIN {
+            tracing::debug!(
+                "RestartQuest refused, Quest:{quest_id}, Player:{} ({}): restart_on_fail {restart_on_fail}, detail_id {detail_id}",
+                self.c.unit.name,
+                self.c.id
+            );
+            return false;
+        }
+        if self
+            .quest(h)
+            .is_some_and(|q| matches!(q.status, status::COMPLETED | status::DAILY_COMPLETED))
+        {
+            tracing::debug!(
+                "RestartQuest refused, Quest:{quest_id}, Player:{} ({}): the quest is completed",
+                self.c.unit.name,
+                self.c.id
+            );
+            return false;
+        }
+        let (acceptor_type, acceptor_id) = self
+            .quest(h)
+            .map_or((0, 0), |q| (q.acceptor_type, q.acceptor_id));
+        self.restart_quest(h, quest_id, acceptor_type, acceptor_id)
+    }
+
+    /// Discards the current run and installs a fresh one from its first step. Unlike a
+    /// give-up drop, it keeps the Start-component `ConAcceptItem` acceptor items (otherwise
+    /// the new run stops at Start with the item gone) and skips `Quest.Drop`'s Ready/Reward
+    /// skill and buff effects. The old object is removed so a dispatch that is still
+    /// iterating its subscribers cannot act on it.
+    fn restart_quest(
+        &mut self,
+        h: QuestHandle,
+        quest_id: u32,
+        acceptor_type: u8,
+        acceptor_id: u32,
+    ) -> bool {
+        // Sphere triggers are keyed by (character, template): finalize the live step before
+        // the act cleanup so a restart cannot leave a second set behind.
+        if let Some(si) = self.quest(h).and_then(|q| q.step_index(q.step)) {
+            self.finalize_step(h, si);
+        }
+        let data = self.data;
+        if let Some(t) = data.template(quest_id) {
+            for cid in &t.components {
+                if let Some(c) = data.component(*cid) {
+                    for &a in &c.acts {
+                        self.act_quest_dropped(h, a, true);
+                    }
+                }
+            }
+        }
+        self.finalize_quest_acts(h);
+        self.st.active.remove(quest_id);
+        self.c.quests.removed.push(quest_id);
+        self.server
+            .systems
+            .quests
+            .remove_quest_timer(self.c.id, quest_id);
+        // Allocate the new run before releasing the old runtime id, so the timer event of
+        // the discarded run cannot accidentally match the fresh one (ids are reused).
+        let old_id = self.quest(h).map(|q| q.id);
+        self.st.quests.remove(&h);
+        let msg = format!("[Quest] {}, quest {quest_id} restarted.", self.c.unit.name);
+        self.send_debug_message(msg);
+        let started =
+            self.install_quest(quest_id, true, acceptor_type, acceptor_id, "RestartQuest");
+        if let Some(id) = old_id {
+            self.server.ids.quest.release_id(id);
+        }
+        if !started {
+            tracing::warn!(
+                "RestartQuest could not restart quest {quest_id}, player {} ({})",
+                self.c.unit.name,
+                self.c.id
+            );
+            return false;
+        }
+        true
     }
 
     /// `SetStep(questContextId, step, selectedReward)` (GM helper).
@@ -2089,6 +2332,7 @@ impl<'a> Ctx<'a> {
                 {
                     let _ = self.dispatch(&super::events::QuestEvent::TimerExpired {
                         quest_id: row.template_id,
+                        run_id: row.id,
                     });
                 }
             }
@@ -2248,18 +2492,23 @@ impl<'a> Ctx<'a> {
         let remaining = deadline
             .saturating_sub(self.now_ms)
             .clamp(0, i64::from(limit_time.max(0))) as i32;
+        // The task sleeps the clamped remaining time, so the deadline must match that, not a
+        // saved value beyond the limit (a clock step can leave one there).
+        let deadline = self.now_ms.saturating_add(i64::from(remaining));
+        let id = self.quest(h).map_or(0, |q| q.id);
         let ok = match &self.player {
-            Some(player) => {
+            Some(player) => self.server.systems.quests.add_player_quest_timer(
+                player,
+                template_id,
+                id,
+                remaining,
+            ),
+            None => {
                 self.server
                     .systems
                     .quests
-                    .add_player_quest_timer(player, template_id, remaining)
+                    .add_quest_timer(self.c.id, template_id, id, remaining)
             }
-            None => self
-                .server
-                .systems
-                .quests
-                .add_quest_timer(self.c.id, template_id, remaining),
         };
         if !ok {
             return false;
@@ -2267,7 +2516,6 @@ impl<'a> Ctx<'a> {
         if let Some(q) = self.quest_mut(h) {
             q.time_ms = deadline;
         }
-        let id = self.quest(h).map_or(0, |q| q.id);
         self.send_debug_message(format!(
             "[Quest] Quest ({id}) will end in {} minutes.",
             limit_time / 60000
@@ -2461,7 +2709,10 @@ impl ReqSubject for OwnerView<'_> {
     }
     fn labor_margin(&self) -> Option<i32> {
         // TimedRewardsManager.GetMaxLabor(Connection.Payment.PremiumState) - LaborPower
-        Some(crate::systems::skills::unit_reqs::max_labor() - i32::from(self.c.labor_power))
+        Some(
+            crate::systems::skills::unit_reqs::max_labor(self.server, self.c.account_id)
+                - i32::from(self.c.labor_power),
+        )
     }
     fn expedition(&self) -> Option<(u32, u32)> {
         (self.c.unit.expedition_id > 0).then_some((self.c.unit.expedition_id, 0))
@@ -2630,7 +2881,7 @@ pub fn items_by_template(c: &Character, containers: &[u8], template_id: u32) -> 
             let (ids, n) = cont
                 .lock()
                 .expect("container poisoned")
-                .items_by_template(template_id, -1);
+                .items_by_template_unlocked(template_id, -1);
             found |= !ids.is_empty();
             units = units.wrapping_add(n);
         }

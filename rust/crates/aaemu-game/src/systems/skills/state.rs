@@ -169,6 +169,11 @@ pub struct SkillTaskSlot {
     pub kind: SkillTaskKind,
     pub skill: SkillRef,
     pub cancel: CancelToken,
+    /// Extra wait a `Cast` task still owes: a delayed `DisturbCasting` adds to it
+    /// (`skill::delay_cast`). The armed completion timer takes it under the slot lock and
+    /// re-arms for that long, so an extension and the cast's own completion are serialised
+    /// (WP-1). Kept as a wait, not a wall-clock deadline, so it follows the timer clock.
+    pub extend_ms: i64,
 }
 
 impl PartialEq for SkillTaskSlot {
@@ -207,6 +212,11 @@ pub struct Aggro {
     pub damage_aggro: i32,
     pub heal_aggro: i32,
     pub etc_aggro: i32,
+    /// Taunt stamp (unix ms as `u64`, 0 = not taunted; never wraps). A stamped entry sorts
+    /// above every unstamped entry and the latest stamp wins
+    /// (`systems::ai::behaviors::sorted_abusers`). 10.x-only (`NpcAggroTable` entry `+24`):
+    /// the 1.2 client and the C# have no taunt logic.
+    pub taunt_time: u64,
 }
 
 impl Aggro {
