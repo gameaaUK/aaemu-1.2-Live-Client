@@ -1760,10 +1760,10 @@ mod tests {
         assert!(web.api_key.is_none());
         assert_eq!(cfg.max_concurency_thread_pool, 8);
         assert!(cfg.discord_token.is_none());
-        // World.json
+        // World.json (EuAuroria profile default; the launch-era servers ran without client navmesh)
         assert_eq!(cfg.world.motd, "Welcome to AAEmu!");
         assert_eq!(cfg.world.days_for_tax_payment, 7);
-        assert!(cfg.world.geo_data_mode);
+        assert!(!cfg.world.geo_data_mode);
         assert_eq!(cfg.world.max_instances, 32);
         assert_eq!(cfg.world.wind_model, WindModelType::Official);
         assert_eq!(cfg.world.exp_loss_rate_at_death, 0.05);
