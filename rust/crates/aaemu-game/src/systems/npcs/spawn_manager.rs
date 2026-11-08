@@ -421,21 +421,45 @@ pub struct ReentrantGuard<'a>(&'a ReentrantLock);
 impl ReentrantLock {
     pub fn lock(&self) -> ReentrantGuard<'_> {
         let me = std::thread::current().id();
-        let mut st = self.owner.lock().expect("spawn lock poisoned");
+        let hash = crate::utils::lock_watchdog::thread_hash(me);
+        let start = std::time::Instant::now();
+        let mut warned = false;
+        let mut waiting = false;
         loop {
-            match st.0 {
-                None => {
-                    *st = (Some(me), 1);
-                    break;
+            {
+                let mut st = self.owner.lock().expect("spawn lock poisoned");
+                match st.0 {
+                    None => {
+                        crate::utils::lock_watchdog::SPAWN_LOCK.note_acquired(hash);
+                        *st = (Some(me), 1);
+                        if waiting {
+                            crate::utils::lock_watchdog::SPAWN_LOCK.note_wait_end();
+                        }
+                        return ReentrantGuard(self);
+                    }
+                    Some(o) if o == me => {
+                        st.1 += 1;
+                        if waiting {
+                            crate::utils::lock_watchdog::SPAWN_LOCK.note_wait_end();
+                        }
+                        return ReentrantGuard(self);
+                    }
+                    Some(_) => {
+                        if !waiting {
+                            crate::utils::lock_watchdog::SPAWN_LOCK.note_wait();
+                            waiting = true;
+                        }
+                    }
                 }
-                Some(o) if o == me => {
-                    st.1 += 1;
-                    break;
-                }
-                Some(_) => st = self.cv.wait(st).expect("spawn lock poisoned"),
             }
+            // Poll rather than park so a deadlocked spawn lock is visible to the watchdog.
+            let ms = start.elapsed().as_millis();
+            if ms >= 2000 && !warned {
+                warned = true;
+                crate::utils::lock_watchdog::trip(&crate::utils::lock_watchdog::SPAWN_LOCK, ms);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        ReentrantGuard(self)
     }
 }
 
@@ -445,6 +469,7 @@ impl Drop for ReentrantGuard<'_> {
         st.1 -= 1;
         if st.1 == 0 {
             st.0 = None;
+            crate::utils::lock_watchdog::SPAWN_LOCK.note_released();
             self.0.cv.notify_one();
         }
     }

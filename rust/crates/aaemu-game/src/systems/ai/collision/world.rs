@@ -867,6 +867,7 @@ impl PhysWorld {
                     self.last_holder.load(std::sync::atomic::Ordering::Relaxed),
                     std::backtrace::Backtrace::force_capture(),
                 );
+                crate::utils::lock_watchdog::dump_threads("collision world state");
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }

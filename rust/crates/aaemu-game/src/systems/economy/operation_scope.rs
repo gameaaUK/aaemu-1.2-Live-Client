@@ -16,6 +16,7 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::{Condvar, Mutex};
 use std::thread::{self, ThreadId};
+use std::time::Instant;
 
 #[derive(Debug, Default)]
 struct Owner {
@@ -42,29 +43,47 @@ pub(crate) struct OperationScopeGuard<'a> {
 impl OperationScope {
     pub(super) fn enter(&self) -> OperationScopeGuard<'_> {
         let current = thread::current().id();
-        let mut owner = self.owner.lock().unwrap_or_else(|e| e.into_inner());
+        let hash = crate::utils::lock_watchdog::thread_hash(current);
+        let start = Instant::now();
+        let mut warned = false;
+        let mut waiting = false;
         loop {
-            if owner.thread.is_none() || owner.thread == Some(current) {
-                owner.thread = Some(current);
-                owner.depth += 1;
-                return OperationScopeGuard {
-                    scope: self,
-                    _thread_bound: PhantomData,
-                };
-            }
-            #[cfg(test)]
             {
-                owner.waiters += 1;
-                self.waiting.notify_all();
+                let mut owner = self.owner.lock().unwrap_or_else(|e| e.into_inner());
+                if owner.thread.is_none() || owner.thread == Some(current) {
+                    if owner.thread.is_none() {
+                        crate::utils::lock_watchdog::OPERATION_SCOPE.note_acquired(hash);
+                    }
+                    if waiting {
+                        crate::utils::lock_watchdog::OPERATION_SCOPE.note_wait_end();
+                    }
+                    owner.thread = Some(current);
+                    owner.depth += 1;
+                    return OperationScopeGuard {
+                        scope: self,
+                        _thread_bound: PhantomData,
+                    };
+                }
+                #[cfg(test)]
+                {
+                    if !waiting {
+                        owner.waiters += 1;
+                        self.waiting.notify_all();
+                    }
+                }
             }
-            owner = self
-                .available
-                .wait(owner)
-                .unwrap_or_else(|e| e.into_inner());
-            #[cfg(test)]
-            {
-                owner.waiters -= 1;
+            if !waiting {
+                crate::utils::lock_watchdog::OPERATION_SCOPE.note_wait();
+                waiting = true;
             }
+            // Poll rather than park: a Condvar wait on a deadlocked scope is invisible, which is
+            // how the 50-bot hang went unreported. The watchdog sees the holder here.
+            let ms = start.elapsed().as_millis();
+            if ms >= 2000 && !warned {
+                warned = true;
+                crate::utils::lock_watchdog::trip(&crate::utils::lock_watchdog::OPERATION_SCOPE, ms);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 
@@ -91,6 +110,7 @@ impl Drop for OperationScopeGuard<'_> {
         owner.depth -= 1;
         if owner.depth == 0 {
             owner.thread = None;
+            crate::utils::lock_watchdog::OPERATION_SCOPE.note_released();
             self.scope.available.notify_one();
         }
     }

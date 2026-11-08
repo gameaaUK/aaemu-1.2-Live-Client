@@ -93,6 +93,9 @@ async fn run() -> anyhow::Result<()> {
 
     aaemu_commons::file_manager::remember_app_dir(&app_path);
     tracing::info!("Application directory: {}", app_path.display());
+    // Lock watchdog for the condvar lock domains (operation scope, spawn lock): a held domain
+    // with waiters for >= 5 s logs the holder and a full thread backtrace via gdb.
+    aaemu_game::utils::lock_watchdog::start();
     // BuildConfiguration: JSON files, user secrets, environment, command line.
     let config = AppConfig::load_with(&app_path, &config_args).context("loading configuration")?;
 

@@ -580,10 +580,10 @@ fn real_ai_concurrent_hammer_no_deadlock() {
                     }
                     // loads and height queries (single-cell windows per thread, so first-contact
                     // loads and readers overlap across threads)
-                    let cx = 12 + (t as i32 % 5);
-                    let cy = 12 + (t as i32 / 5);
+                    let cx = 12 + (t % 5);
+                    let cy = 12 + (t / 5);
                     let pos = Vec3::new(
-                        (cx * 1024 + 300 + t as i32 * 40) as f32,
+                        (cx * 1024 + 300 + t * 40) as f32,
                         (cy * 1024 + 300) as f32,
                         100.0,
                     );

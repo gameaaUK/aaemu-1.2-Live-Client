@@ -14,5 +14,6 @@
 pub mod chat;
 pub mod holdables_schema;
 pub mod json_models;
+pub mod lock_watchdog;
 pub mod math;
 pub mod numeric;

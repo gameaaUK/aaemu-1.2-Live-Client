@@ -1,0 +1,171 @@
+//! Lock watchdog for the lock domains that can form cross-domain cycles.
+//!
+//! C# has no equivalent (this is our addition, see `PORTING.md`). The geodata and collision
+//! domains already watch their own poll-based locks; this module covers the two condvar domains
+//! (`economy::operation_scope`, `npcs::spawn_lock`) whose waits park forever and were invisible
+//! to the watchdogs, and it gives every trip a second witness: a `gdb` child process attaches
+//! to the server and prints the backtrace of every thread, naming the lock holder directly.
+//!
+//! A poll loop is required because a condvar wait cannot observe its own timeout; the
+//! instrumented domains report acquisition (thread hash + time) and active waiters here, and a
+//! background thread flags a domain held >= 5 s with a waiter.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub struct WatchedLock {
+    pub name: &'static str,
+    /// Thread hash of the current holder, 0 = free.
+    pub holder: AtomicU64,
+    /// Nanos since epoch when the domain was acquired (first acquisition only).
+    pub held_since_ns: AtomicU64,
+    /// Threads currently waiting.
+    pub waiters: AtomicU64,
+}
+
+impl WatchedLock {
+    pub const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            holder: AtomicU64::new(0),
+            held_since_ns: AtomicU64::new(0),
+            waiters: AtomicU64::new(0),
+        }
+    }
+
+    pub fn note_acquired(&self, hash: u64) {
+        self.holder.store(hash, Ordering::Relaxed);
+        self.held_since_ns.store(now_ns(), Ordering::Relaxed);
+    }
+
+    pub fn note_released(&self) {
+        self.holder.store(0, Ordering::Relaxed);
+        self.held_since_ns.store(0, Ordering::Relaxed);
+    }
+
+    pub fn note_wait(&self) {
+        self.waiters.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn note_wait_end(&self) {
+        self.waiters.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+pub static OPERATION_SCOPE: WatchedLock = WatchedLock::new("economy operation scope");
+pub static SPAWN_LOCK: WatchedLock = WatchedLock::new("npc spawn lock");
+
+/// Warn + (once a minute) a full thread backtrace dump for a lock trip.
+pub fn trip(watched: &WatchedLock, waited_ms: u128) {
+    let held_ms = now_ns().saturating_sub(watched.held_since_ns.load(Ordering::Relaxed)) / 1_000_000;
+    tracing::warn!(
+        "lock watchdog: waited {waited_ms} ms for the {} (holder thread hash {:x}, held {held_ms} ms, \
+         {} waiting); waiter backtrace:\n{}",
+        watched.name,
+        watched.holder.load(Ordering::Relaxed),
+        watched.waiters.load(Ordering::Relaxed),
+        std::backtrace::Backtrace::force_capture(),
+    );
+    dump_threads(watched.name);
+}
+
+/// Attaches `gdb` as a child process and prints every thread's backtrace. The server sets
+/// `PR_SET_PTRACER_ANY` at startup so this is allowed under yama `ptrace_scope = 1`. Throttled
+/// to one dump per minute. The binary is `gdb` on PATH or `AAEMU_LOCK_WATCHDOG_GDB`.
+pub fn dump_threads(context: &str) {
+    const MIN_GAP_NS: u64 = 60_000_000_000;
+    static LAST_DUMP_NS: AtomicU64 = AtomicU64::new(0);
+    let now = now_ns();
+    if now - LAST_DUMP_NS.load(Ordering::Relaxed) < MIN_GAP_NS {
+        return;
+    }
+    LAST_DUMP_NS.store(now, Ordering::Relaxed);
+
+    let gdb = std::env::var("AAEMU_LOCK_WATCHDOG_GDB").unwrap_or_else(|_| "gdb".to_string());
+    let pid = std::process::id();
+    match std::process::Command::new(&gdb)
+        .args(["-p", &pid.to_string(), "-batch", "-ex", "thread apply all bt"])
+        .output()
+    {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            tracing::warn!("lock watchdog thread backtraces ({context}):\n{text}");
+        }
+        Err(e) => tracing::warn!("lock watchdog: gdb dump for {context} failed ({e})"),
+    }
+}
+
+/// Allow a helper process to attach the server for backtraces.
+pub fn enable_ptracer_any() {
+    const PR_SET_PTRACER: i32 = 377;
+    const PR_SET_PTRACER_ANY: u64 = 0xFFFFFFFF;
+    unsafe { libc::prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY as libc::c_ulong, 0, 0, 0) };
+}
+
+/// Watch the instrumented domains from a plain thread (never from a tokio worker: those threads
+/// are the ones that can be parked in a lock).
+pub fn start() {
+    enable_ptracer_any();
+    std::thread::spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        for watched in [&OPERATION_SCOPE, &SPAWN_LOCK] {
+            let holder = watched.holder.load(Ordering::Relaxed);
+            if holder == 0 || watched.waiters.load(Ordering::Relaxed) == 0 {
+                continue;
+            }
+            let held_ms = (now_ns().saturating_sub(watched.held_since_ns.load(Ordering::Relaxed))) / 1_000_000;
+            if held_ms >= 5000 {
+                tracing::warn!(
+                    "lock watchdog: {} held {held_ms} ms by thread hash {holder:x}, {} waiting",
+                    watched.name,
+                    watched.waiters.load(Ordering::Relaxed)
+                );
+                dump_threads(watched.name);
+            }
+        }
+    });
+}
+
+pub fn thread_hash(id: std::thread::ThreadId) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&format!("{id:?}"), &mut h);
+    std::hash::Hasher::finish(&h)
+}
+
+pub fn now_ns() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watched_lock_tracks_holder_waiters_and_trip() {
+        let w = WatchedLock::new("test lock");
+        let h = thread_hash(std::thread::current().id());
+        assert_eq!(w.holder.load(Ordering::Relaxed), 0);
+        w.note_acquired(h);
+        assert_eq!(w.holder.load(Ordering::Relaxed), h);
+        w.note_wait();
+        assert_eq!(w.waiters.load(Ordering::Relaxed), 1);
+        // A hold of 6 s with a waiter is what the watchdog flags.
+        w.held_since_ns.store(now_ns() - 6_000_000_000, Ordering::Relaxed);
+        let held_ms = (now_ns() - w.held_since_ns.load(Ordering::Relaxed)) / 1_000_000;
+        assert!(held_ms >= 5000);
+        w.note_wait_end();
+        w.note_released();
+        assert_eq!(w.holder.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn missing_gdb_does_not_panic_the_trip() {
+        // Resolution must not panic when the binary is absent; the trip path just warns.
+        std::env::set_var("AAEMU_LOCK_WATCHDOG_GDB", "/definitely/not/here/gdb");
+        let w = WatchedLock::new("test lock");
+        trip(&w, 2000); // must return normally
+        std::env::remove_var("AAEMU_LOCK_WATCHDOG_GDB");
+    }
+}
