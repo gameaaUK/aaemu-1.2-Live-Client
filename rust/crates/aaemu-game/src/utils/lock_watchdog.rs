@@ -96,8 +96,10 @@ pub fn dump_threads(context: &str) {
 
 /// Allow a helper process to attach the server for backtraces.
 pub fn enable_ptracer_any() {
+    // PR_SET_PTRACER_ANY is 0xffffffffffffffff on 64-bit, not u32::MAX; the gdb child in
+    // `dump_threads` needs this under yama ptrace_scope = 1.
     const PR_SET_PTRACER: i32 = 377;
-    const PR_SET_PTRACER_ANY: u64 = 0xFFFFFFFF;
+    const PR_SET_PTRACER_ANY: u64 = 0xFFFF_FFFF_FFFF_FFFF;
     unsafe { libc::prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY as libc::c_ulong, 0, 0, 0) };
 }
 
