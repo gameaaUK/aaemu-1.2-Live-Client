@@ -389,8 +389,12 @@ pub fn dump_threads(context: &str) {
 
     let gdb = std::env::var("AAEMU_LOCK_WATCHDOG_GDB").unwrap_or_else(|_| "gdb".to_string());
     let pid = std::process::id();
-    match std::process::Command::new(&gdb)
+    // `timeout` guard: a gdb that prints the backtrace but hangs on detach would leave the
+    // server group-stopped forever (observed once with a stuck gdb child).
+    match std::process::Command::new("timeout")
         .args([
+            "180",
+            &gdb,
             "-p",
             &pid.to_string(),
             "-batch",
