@@ -2274,12 +2274,12 @@ impl SpawnManager {
 
     fn ready(
         set: &Mutex<HashMap<u32, Scheduled>>,
+        domain: &'static crate::utils::lock_watchdog::WatchedLock,
         fields: &DashMap<u32, Instant>,
         now: Instant,
     ) -> Vec<Scheduled> {
-        let mut v: Vec<Scheduled> = set
-            .lock()
-            .expect("poisoned")
+        let guard = crate::utils::lock_watchdog::watched_acquire(set, domain);
+        let mut v: Vec<Scheduled> = guard
             .values()
             .cloned()
             .map(|mut e| {
@@ -2296,8 +2296,12 @@ impl SpawnManager {
         v
     }
 
-    fn remove_entry(set: &Mutex<HashMap<u32, Scheduled>>, e: &Scheduled) {
-        let mut set = set.lock().expect("poisoned");
+    fn remove_entry(
+        set: &Mutex<HashMap<u32, Scheduled>>,
+        domain: &'static crate::utils::lock_watchdog::WatchedLock,
+        e: &Scheduled,
+    ) {
+        let mut set = crate::utils::lock_watchdog::watched_acquire(set, domain);
         if set.get(&e.obj.obj_id()).is_some_and(|x| x.seq == e.seq) {
             set.remove(&e.obj.obj_id());
         }
@@ -2309,6 +2313,7 @@ impl SpawnManager {
         let _serial = server.systems.npcs.spawns.spawn_lock();
         for e in Self::ready(
             &self.respawns,
+            &crate::utils::lock_watchdog::RESPAWNS_LOCK,
             &server.systems.npcs.spawns.respawn_fields,
             now(),
         ) {
@@ -2323,7 +2328,7 @@ impl SpawnManager {
                 // C# (`GimmickSpawner.DecreaseCount` has no caller).
                 (_, o) => crate::systems::vehicles::respawn_object(server, o),
             }
-            Self::remove_entry(&self.respawns, &e);
+            Self::remove_entry(&self.respawns, &crate::utils::lock_watchdog::RESPAWNS_LOCK, &e);
             if matches!(e.link, SpawnerLink::Npc(_))
                 && !self
                     .despawns
@@ -2342,6 +2347,7 @@ impl SpawnManager {
 
         for e in Self::ready(
             &self.despawns,
+            &crate::utils::lock_watchdog::DESPAWNS_LOCK,
             &server.systems.npcs.spawns.despawn_fields,
             now(),
         ) {
@@ -2380,7 +2386,7 @@ impl SpawnManager {
                 server.ids.object.release_id(e.obj.obj_id());
                 forget_object(server, e.obj.obj_id());
             }
-            Self::remove_entry(&self.despawns, &e);
+            Self::remove_entry(&self.despawns, &crate::utils::lock_watchdog::DESPAWNS_LOCK, &e);
         }
 
         drop(_serial);
@@ -2619,7 +2625,11 @@ impl SpawnManager {
                 .collect()
         };
         for e in &entries {
-            Self::remove_entry(&self.respawns, e);
+            Self::remove_entry(
+                &self.respawns,
+                &crate::utils::lock_watchdog::RESPAWNS_LOCK,
+                e,
+            );
             let id = e.obj.obj_id();
             // Drop the queue locks before the world / object locks (as `check_respawns_tick`).
             let corpse_pending = self.despawns.lock().expect("poisoned").contains_key(&id);

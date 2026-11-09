@@ -61,6 +61,10 @@ pub static SPAWN_LOCK: WatchedLock = WatchedLock::new("npc spawn lock");
 pub static AUCTION_LOCK: WatchedLock = WatchedLock::new("auction operation lock");
 pub static SPAWNER_INNER: WatchedLock = WatchedLock::new("spawner inner lock");
 pub static TEAM_LOCK: WatchedLock = WatchedLock::new("team state lock");
+pub static RESPAWNS_LOCK: WatchedLock = WatchedLock::new("respawns lock");
+pub static DESPAWNS_LOCK: WatchedLock = WatchedLock::new("despawns lock");
+pub static LOOT_CONTAINERS_LOCK: WatchedLock = WatchedLock::new("loot containers map lock");
+pub static LOOT_CONTAINER_LOCK: WatchedLock = WatchedLock::new("loot container lock");
 
 /// Reentrant data lock (`ReentrantState`). C# `lock` (Monitor) is reentrant per thread, and
 /// several team paths re-enter the team lock through `team_of` (`broadcast` -> packet encode,
@@ -250,7 +254,17 @@ fn gettid() -> i64 {
 
 /// Resolves a futex wait address to an instrumented domain name (when the lock is known).
 pub fn domain_for_addr(addr: u64) -> Option<&'static WatchedLock> {
-    for domain in [&OPERATION_SCOPE, &SPAWN_LOCK, &AUCTION_LOCK, &SPAWNER_INNER, &TEAM_LOCK] {
+    for domain in [
+        &OPERATION_SCOPE,
+        &SPAWN_LOCK,
+        &AUCTION_LOCK,
+        &SPAWNER_INNER,
+        &TEAM_LOCK,
+        &RESPAWNS_LOCK,
+        &DESPAWNS_LOCK,
+        &LOOT_CONTAINERS_LOCK,
+        &LOOT_CONTAINER_LOCK,
+    ] {
         let known = domain.addr.load(Ordering::Relaxed);
         if known != 0 && known == addr {
             return Some(domain);
@@ -393,7 +407,9 @@ pub fn dump_threads(context: &str) {
     // server group-stopped forever (observed once with a stuck gdb child).
     match std::process::Command::new("timeout")
         .args([
-            "180",
+            "-k",
+            "10",
+            "120",
             &gdb,
             "-p",
             &pid.to_string(),

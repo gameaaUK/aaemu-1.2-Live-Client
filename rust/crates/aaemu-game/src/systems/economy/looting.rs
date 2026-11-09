@@ -282,10 +282,10 @@ pub struct LootManager {
 /// observer ([`LootManager::install_release_hook`]).
 type Containers = Arc<Mutex<HashMap<u32, Arc<Mutex<LootingContainer>>>>>;
 
-type Guard<'a> = MutexGuard<'a, LootingContainer>;
+type Guard<'a> = crate::utils::lock_watchdog::WatchedDataGuard<'a, LootingContainer>;
 
 fn lock(c: &Mutex<LootingContainer>) -> Guard<'_> {
-    c.lock().unwrap_or_else(|e| e.into_inner())
+    crate::utils::lock_watchdog::watched_acquire(c, &crate::utils::lock_watchdog::LOOT_CONTAINER_LOCK)
 }
 
 /// The context of one looting operation.
@@ -336,12 +336,13 @@ fn forget_container(containers: &Containers, obj_id: u32) {
 impl LootManager {
     /// The looting container of `obj_id` (created on first use, like the C# per-unit field).
     pub fn container(&self, obj_id: u32) -> Arc<Mutex<LootingContainer>> {
-        self.containers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(obj_id)
-            .or_insert_with(|| Arc::new(Mutex::new(LootingContainer::new(obj_id))))
-            .clone()
+        crate::utils::lock_watchdog::watched_acquire(
+            &*self.containers,
+            &crate::utils::lock_watchdog::LOOT_CONTAINERS_LOCK,
+        )
+        .entry(obj_id)
+        .or_insert_with(|| Arc::new(Mutex::new(LootingContainer::new(obj_id))))
+        .clone()
     }
 
     /// The looting container of `obj_id` if it has one.
