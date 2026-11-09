@@ -83,14 +83,18 @@ impl Player {
     pub fn new(character: Character, conn: ConnectionHandle) -> PlayerRef {
         // `Debug:ReplyDelay` character filter (no-op when the switch is off).
         conn.observe_character_name(&character.unit.name);
-        Arc::new(Self {
+        let name = character.unit.name.clone();
+        let player = Arc::new(Self {
             obj_id: character.obj_id,
             character_id: character.id,
             conn,
             data: Mutex::new(character),
             core: ObjectCore::default(),
             subscriptions: Mutex::new(Vec::new()),
-        })
+        });
+        // Watchdog: a futex wait on this player's data mutex resolves to the character name.
+        crate::utils::lock_watchdog::note_data_addr(&player.data as *const _ as u64, &name);
+        player
     }
 
     pub fn data(&self) -> MutexGuard<'_, Character> {

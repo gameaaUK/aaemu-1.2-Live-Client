@@ -273,6 +273,26 @@ pub fn domain_for_addr(addr: u64) -> Option<&'static WatchedLock> {
     None
 }
 
+/// Per-character `data()` mutex addresses (registered at `Player::new`), so a trip can name
+/// which character's data lock a thread is parked on without instrumenting every `data()` call.
+static DATA_ADDRS: std::sync::Mutex<std::collections::HashMap<u64, String>> =
+    std::sync::Mutex::new(std::collections::HashMap::new());
+
+pub fn note_data_addr(addr: u64, name: &str) {
+    DATA_ADDRS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(addr, name.to_string());
+}
+
+pub fn lookup_data_addr(addr: u64) -> Option<String> {
+    DATA_ADDRS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&addr)
+        .cloned()
+}
+
 /// `hash (tid): /proc/self/task/tid/syscall` line, resolved to a domain name when the futex
 /// address matches an instrumented lock. Unprivileged — reads only.
 pub fn thread_wait_info(hash: u64) -> String {
@@ -287,13 +307,18 @@ pub fn thread_wait_info(hash: u64) -> String {
         Ok(s) => s.lines().next().unwrap_or("").to_string(),
         Err(e) => return format!("thread {hash:x} tid {tid}: syscall unreadable ({e})"),
     };
-    let resolved = line
+    let resolved = match line
         .split_whitespace()
         .nth(1)
         .and_then(|a| u64::from_str_radix(a, 16).ok())
-        .and_then(domain_for_addr)
-        .map(|d| format!(" -> this futex is the {}", d.name))
-        .unwrap_or_default();
+    {
+        Some(addr) => match domain_for_addr(addr) {
+            Some(d) => Some(format!(" -> this futex is the {}", d.name)),
+            None => lookup_data_addr(addr).map(|name| format!(" -> this futex is a data lock ({name})")),
+        },
+        None => None,
+    }
+    .unwrap_or_default();
     format!("thread {hash:x} tid {tid}: {line}{resolved}")
 }
 
