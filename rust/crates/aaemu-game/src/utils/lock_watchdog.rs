@@ -57,22 +57,34 @@ pub static SPAWN_LOCK: WatchedLock = WatchedLock::new("npc spawn lock");
 /// Per-thread chain of the instrumented domains currently held. A deadlock cycle shows as one
 /// thread holding two domains; the trip log prints the chain when gdb cannot attach. (Vec rather
 /// than a HashMap: the static must be const-constructible.)
-static CHAINS: std::sync::Mutex<Vec<(u64, Vec<&'static WatchedLock>)>> =
+/// A nested acquisition also captures the acquiring backtrace once — cheap because nesting is
+/// rare, and it names the call site that formed the cycle.
+static CHAINS: std::sync::Mutex<Vec<(u64, Vec<(&'static WatchedLock, String)>)>> =
     std::sync::Mutex::new(Vec::new());
 
 /// Records that `hash` entered `domain` while already holding domains.
 pub fn note_enter(hash: u64, domain: &'static WatchedLock) {
     let mut chains = CHAINS.lock().unwrap_or_else(|e| e.into_inner());
+    let trace = match chains.iter_mut().find(|(h, _)| *h == hash) {
+        Some(entry) => {
+            if entry.1.is_empty() {
+                String::new()
+            } else {
+                std::backtrace::Backtrace::force_capture().to_string()
+            }
+        }
+        None => String::new(),
+    };
     match chains.iter_mut().find(|(h, _)| *h == hash) {
-        Some(entry) => entry.1.push(domain),
-        None => chains.push((hash, vec![domain])),
+        Some(entry) => entry.1.push((domain, trace)),
+        None => chains.push((hash, vec![(domain, trace)])),
     }
 }
 
 pub fn note_leave(hash: u64, domain: &'static WatchedLock) {
     let mut chains = CHAINS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(entry) = chains.iter_mut().find(|(h, _)| *h == hash) {
-        if entry.1.last().map(|d| *d as *const WatchedLock) == Some(domain as *const WatchedLock) {
+        if entry.1.last().map(|(d, _)| *d as *const WatchedLock) == Some(domain as *const WatchedLock) {
             entry.1.pop();
         }
         if entry.1.is_empty() {
@@ -86,7 +98,17 @@ pub fn chain_text(hash: u64) -> String {
     chains
         .iter()
         .find(|(h, _)| *h == hash)
-        .map(|(_, c)| c.iter().map(|d| d.name).collect::<Vec<_>>().join(" -> "))
+        .map(|(_, c)| {
+            let names: Vec<&str> = c.iter().map(|(d, _)| d.name).collect();
+            let mut s = names.join(" -> ");
+            for (_, t) in c {
+                if !t.is_empty() {
+                    s.push_str("\n  acquisition: ");
+                    s.push_str(t);
+                }
+            }
+            s
+        })
         .unwrap_or_default()
 }
 
@@ -214,7 +236,8 @@ mod tests {
         let hash = thread_hash(std::thread::current().id());
         note_enter(hash, &SPAWN_LOCK);
         note_enter(hash, &OPERATION_SCOPE);
-        assert_eq!(chain_text(hash), "npc spawn lock -> economy operation scope");
+        assert!(chain_text(hash).starts_with("npc spawn lock -> economy operation scope"));
+        assert!(chain_text(hash).contains("acquisition:"));
         // Leaving the inner domain leaves the outer one.
         note_leave(hash, &OPERATION_SCOPE);
         assert_eq!(chain_text(hash), "npc spawn lock");
