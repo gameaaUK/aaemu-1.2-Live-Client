@@ -283,7 +283,14 @@ pub fn dump_threads(context: &str) {
     let gdb = std::env::var("AAEMU_LOCK_WATCHDOG_GDB").unwrap_or_else(|_| "gdb".to_string());
     let pid = std::process::id();
     match std::process::Command::new(&gdb)
-        .args(["-p", &pid.to_string(), "-batch", "-ex", "thread apply all bt"])
+        .args([
+            "-p",
+            &pid.to_string(),
+            "-batch",
+            "-readnever",
+            "-ex",
+            "thread apply all bt",
+        ])
         .output()
     {
         Ok(out) => {

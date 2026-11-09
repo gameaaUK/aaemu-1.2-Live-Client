@@ -440,10 +440,12 @@ pub fn are_in_render_distance(a: &PlayerRef, b: &PlayerRef) -> bool {
 }
 
 fn owner_name(server: &GameServer, owner_id: u32) -> Option<String> {
-    server
-        .world
-        .character_by_id(owner_id)
-        .map(|p| p.data().unit.name.clone())
+    // Hang fix (see todo/geodata_fix_server_hung): must not resolve via the world characters
+    // map while the team lock is held (`create_new_team` -> `party_chat` -> here). The active
+    // region tick inserts characters under that map's shard guard and then takes the team lock
+    // for broadcasts; resolving through the names cache removes the team -> characters edge.
+    // Matches C# `ChatManager.GetPartyChat`, which reads `NameCache`, not the live character.
+    server.names.get_character_name(owner_id)
 }
 
 /// `ChatManager.GetPartyChat(team, character)`.
