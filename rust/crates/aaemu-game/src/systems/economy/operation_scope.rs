@@ -42,6 +42,9 @@ pub(crate) struct OperationScopeGuard<'a> {
 
 impl OperationScope {
     pub(super) fn enter(&self) -> OperationScopeGuard<'_> {
+        crate::utils::lock_watchdog::OPERATION_SCOPE
+            .addr
+            .store(&self.owner as *const _ as u64, std::sync::atomic::Ordering::Relaxed);
         let current = thread::current().id();
         let hash = crate::utils::lock_watchdog::thread_hash(current);
         let start = Instant::now();

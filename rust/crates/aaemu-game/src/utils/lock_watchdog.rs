@@ -20,6 +20,9 @@ pub struct WatchedLock {
     pub held_since_ns: AtomicU64,
     /// Threads currently waiting.
     pub waiters: AtomicU64,
+    /// Address of the underlying lock (set by `watched_acquire`); used to resolve a thread's
+    /// futex wait address back to a domain name when gdb cannot attach.
+    pub addr: AtomicU64,
 }
 
 impl WatchedLock {
@@ -29,6 +32,7 @@ impl WatchedLock {
             holder: AtomicU64::new(0),
             held_since_ns: AtomicU64::new(0),
             waiters: AtomicU64::new(0),
+            addr: AtomicU64::new(0),
         }
     }
 
@@ -100,6 +104,7 @@ pub fn watched_acquire<'a, T>(
             Err(std::sync::TryLockError::WouldBlock) => None,
         };
         if let Some(guard) = acquired {
+            domain.addr.store(mutex as *const _ as u64, Ordering::Relaxed);
             if waiting {
                 domain.note_wait_end();
             }
@@ -129,15 +134,54 @@ pub fn watched_acquire<'a, T>(
 /// than a HashMap: the static must be const-constructible.)
 /// A nested acquisition also captures the acquiring backtrace once — cheap because nesting is
 /// rare, and it names the call site that formed the cycle.
-static CHAINS: std::sync::Mutex<Vec<(u64, Vec<(&'static WatchedLock, String)>)>> =
+static CHAINS: std::sync::Mutex<Vec<(u64, i64, Vec<(&'static WatchedLock, String)>)>> =
     std::sync::Mutex::new(Vec::new());
+
+fn gettid() -> i64 {
+    unsafe { libc::syscall(libc::SYS_gettid) as i64 }
+}
+
+/// Resolves a futex wait address to an instrumented domain name (when the lock is known).
+pub fn domain_for_addr(addr: u64) -> Option<&'static WatchedLock> {
+    for domain in [&OPERATION_SCOPE, &SPAWN_LOCK, &AUCTION_LOCK, &SPAWNER_INNER] {
+        let known = domain.addr.load(Ordering::Relaxed);
+        if known != 0 && known == addr {
+            return Some(domain);
+        }
+    }
+    None
+}
+
+/// `hash (tid): /proc/self/task/tid/syscall` line, resolved to a domain name when the futex
+/// address matches an instrumented lock. Unprivileged — reads only.
+pub fn thread_wait_info(hash: u64) -> String {
+    let chains = CHAINS.lock().unwrap_or_else(|e| e.into_inner());
+    let tid = match chains.iter().find(|(h, _, _)| *h == hash) {
+        Some(&(_, t, _)) if t != 0 => t,
+        _ => return format!("thread {hash:x}: (no active chain)"),
+    };
+    drop(chains);
+    let path = format!("/proc/self/task/{tid}/syscall");
+    let line = match std::fs::read_to_string(&path) {
+        Ok(s) => s.lines().next().unwrap_or("").to_string(),
+        Err(e) => return format!("thread {hash:x} tid {tid}: syscall unreadable ({e})"),
+    };
+    let resolved = line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|a| u64::from_str_radix(a, 16).ok())
+        .and_then(domain_for_addr)
+        .map(|d| format!(" -> this futex is the {}", d.name))
+        .unwrap_or_default();
+    format!("thread {hash:x} tid {tid}: {line}{resolved}")
+}
 
 /// Records that `hash` entered `domain` while already holding domains.
 pub fn note_enter(hash: u64, domain: &'static WatchedLock) {
     let mut chains = CHAINS.lock().unwrap_or_else(|e| e.into_inner());
-    let trace = match chains.iter_mut().find(|(h, _)| *h == hash) {
+    let trace = match chains.iter_mut().find(|(h, _, _)| *h == hash) {
         Some(entry) => {
-            if entry.1.is_empty() {
+            if entry.2.is_empty() {
                 String::new()
             } else {
                 std::backtrace::Backtrace::force_capture().to_string()
@@ -145,20 +189,20 @@ pub fn note_enter(hash: u64, domain: &'static WatchedLock) {
         }
         None => String::new(),
     };
-    match chains.iter_mut().find(|(h, _)| *h == hash) {
-        Some(entry) => entry.1.push((domain, trace)),
-        None => chains.push((hash, vec![(domain, trace)])),
+    match chains.iter_mut().find(|(h, _, _)| *h == hash) {
+        Some(entry) => entry.2.push((domain, trace)),
+        None => chains.push((hash, gettid(), vec![(domain, trace)])),
     }
 }
 
 pub fn note_leave(hash: u64, domain: &'static WatchedLock) {
     let mut chains = CHAINS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(entry) = chains.iter_mut().find(|(h, _)| *h == hash) {
-        if entry.1.last().map(|(d, _)| *d as *const WatchedLock) == Some(domain as *const WatchedLock) {
-            entry.1.pop();
+    if let Some(entry) = chains.iter_mut().find(|(h, _, _)| *h == hash) {
+        if entry.2.last().map(|(d, _)| *d as *const WatchedLock) == Some(domain as *const WatchedLock) {
+            entry.2.pop();
         }
-        if entry.1.is_empty() {
-            chains.retain(|(h, _)| *h != hash);
+        if entry.2.is_empty() {
+            chains.retain(|(h, _, _)| *h != hash);
         }
     }
 }
@@ -167,8 +211,8 @@ pub fn chain_text(hash: u64) -> String {
     let chains = CHAINS.lock().unwrap_or_else(|e| e.into_inner());
     chains
         .iter()
-        .find(|(h, _)| *h == hash)
-        .map(|(_, c)| {
+        .find(|(h, _, _)| *h == hash)
+        .map(|(_, _, c)| {
             let names: Vec<&str> = c.iter().map(|(d, _)| d.name).collect();
             let mut s = names.join(" -> ");
             for (_, t) in c {
@@ -186,15 +230,22 @@ pub fn chain_text(hash: u64) -> String {
 /// and the acquisition backtrace of the nested entry. A cycle shows as two or more entries
 /// pointing at each other's domains.
 pub fn all_chains_text() -> String {
-    let chains = CHAINS.lock().unwrap_or_else(|e| e.into_inner());
+    let hashes: Vec<u64> = {
+        let chains = CHAINS.lock().unwrap_or_else(|e| e.into_inner());
+        chains.iter().map(|(h, _, _)| *h).collect()
+    };
     let mut out = String::new();
-    for (hash, c) in chains.iter() {
-        let names: Vec<&str> = c.iter().map(|(d, _)| d.name).collect();
-        out.push_str(&format!("\n  holder {:x}: {}", hash, names.join(" -> ")));
-        for (_, t) in c {
-            if !t.is_empty() {
-                out.push_str("\n    acquisition: ");
-                out.push_str(t);
+    for hash in hashes {
+        out.push_str(&format!("\n  {}\n", thread_wait_info(hash)));
+        let chains = CHAINS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, c)) = chains.iter().find(|(h, _, _)| *h == hash) {
+            let names: Vec<&str> = c.iter().map(|(d, _)| d.name).collect();
+            out.push_str(&format!("    chain: {}", names.join(" -> ")));
+            for (_, t) in c {
+                if !t.is_empty() {
+                    out.push_str("\n    acquisition: ");
+                    out.push_str(t);
+                }
             }
         }
     }
