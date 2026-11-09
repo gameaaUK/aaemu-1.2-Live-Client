@@ -53,6 +53,21 @@ impl WatchedLock {
 
 pub static OPERATION_SCOPE: WatchedLock = WatchedLock::new("economy operation scope");
 pub static SPAWN_LOCK: WatchedLock = WatchedLock::new("npc spawn lock");
+pub static AUCTION_LOCK: WatchedLock = WatchedLock::new("auction operation lock");
+
+/// A unit lock guard that reports its release to the watchdog (drop-time `note_leave`).
+pub struct WatchedUnitGuard<'a> {
+    pub guard: std::sync::MutexGuard<'a, ()>,
+    pub domain: &'static WatchedLock,
+    pub hash: u64,
+}
+
+impl Drop for WatchedUnitGuard<'_> {
+    fn drop(&mut self) {
+        self.domain.note_released();
+        note_leave(self.hash, self.domain);
+    }
+}
 
 /// Per-thread chain of the instrumented domains currently held. A deadlock cycle shows as one
 /// thread holding two domains; the trip log prints the chain when gdb cannot attach. (Vec rather

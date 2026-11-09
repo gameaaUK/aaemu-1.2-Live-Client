@@ -52,7 +52,11 @@ fn real_at(calendar_boundary: i64, calendar_now: i64, real_now: i64) -> Option<i
 /// auction operation lock and the housing operation lock, in the documented
 /// auction -> housing -> authority order (`economy/operation_scope.rs`); `runtime::tick_once`
 /// does, and passes its auction guard in so this never re-acquires the non-reentrant lock.
-pub fn tick(server: &GameServer, now: i64, _auction: &MutexGuard<'_, ()>) {
+pub fn tick(
+    server: &GameServer,
+    now: i64,
+    _auction: &crate::utils::lock_watchdog::WatchedUnitGuard<'_>,
+) {
     if now < 0 {
         return;
     }
