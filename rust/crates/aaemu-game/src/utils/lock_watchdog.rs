@@ -275,13 +275,15 @@ pub fn domain_for_addr(addr: u64) -> Option<&'static WatchedLock> {
 
 /// Per-character `data()` mutex addresses (registered at `Player::new`), so a trip can name
 /// which character's data lock a thread is parked on without instrumenting every `data()` call.
-static DATA_ADDRS: std::sync::Mutex<std::collections::HashMap<u64, String>> =
-    std::sync::Mutex::new(std::collections::HashMap::new());
+static DATA_ADDRS: std::sync::Mutex<Option<std::collections::HashMap<u64, String>>> =
+    std::sync::Mutex::new(None);
 
 pub fn note_data_addr(addr: u64, name: &str) {
-    DATA_ADDRS
+    let mut guard = DATA_ADDRS
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(|e| e.into_inner());
+    guard
+        .get_or_insert_with(std::collections::HashMap::new)
         .insert(addr, name.to_string());
 }
 
@@ -289,7 +291,8 @@ pub fn lookup_data_addr(addr: u64) -> Option<String> {
     DATA_ADDRS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(&addr)
+        .as_ref()
+        .and_then(|m| m.get(&addr))
         .cloned()
 }
 

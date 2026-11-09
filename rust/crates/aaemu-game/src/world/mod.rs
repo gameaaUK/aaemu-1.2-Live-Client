@@ -167,7 +167,7 @@ pub struct WorldInstance {
 
 impl WorldInstance {
     pub fn new(id: u32, template: Arc<WorldTemplate>) -> Self {
-        Self {
+        let instance = Self {
             id,
             template,
             grid: Mutex::new(Grid::default()),
@@ -175,7 +175,14 @@ impl WorldInstance {
             objects: DashMap::new(),
             characters: DashMap::new(),
             player_activity_revision: AtomicU64::new(0),
-        }
+        };
+        // Watchdog: futex waits on these resolve to named locks in trips.
+        crate::utils::lock_watchdog::note_data_addr(&instance.grid as *const _ as u64, "grid lock");
+        crate::utils::lock_watchdog::note_data_addr(
+            &instance.placement as *const _ as u64,
+            "placement lock",
+        );
+        instance
     }
 
     /// Guards a player planting: the final placement check and the doodad's `spawn` both run
