@@ -112,17 +112,37 @@ pub fn chain_text(hash: u64) -> String {
         .unwrap_or_default()
 }
 
+/// Snapshot of every thread currently holding a watched domain: hash, chain of domains held,
+/// and the acquisition backtrace of the nested entry. A cycle shows as two or more entries
+/// pointing at each other's domains.
+pub fn all_chains_text() -> String {
+    let chains = CHAINS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut out = String::new();
+    for (hash, c) in chains.iter() {
+        let names: Vec<&str> = c.iter().map(|(d, _)| d.name).collect();
+        out.push_str(&format!("\n  holder {:x}: {}", hash, names.join(" -> ")));
+        for (_, t) in c {
+            if !t.is_empty() {
+                out.push_str("\n    acquisition: ");
+                out.push_str(t);
+            }
+        }
+    }
+    out
+}
+
 /// Warn + (once a minute) a full thread backtrace dump for a lock trip.
 pub fn trip(watched: &WatchedLock, waited_ms: u128) {
     let held_ms = now_ns().saturating_sub(watched.held_since_ns.load(Ordering::Relaxed)) / 1_000_000;
     tracing::warn!(
         "lock watchdog: waited {waited_ms} ms for the {} (holder thread hash {:x}, held {held_ms} ms, \
-         {} waiting, chain of holder: {}); waiter backtrace:\n{}",
+         {} waiting, chain of holder: {}); waiter backtrace:\n{}all active holders:\n{}",
         watched.name,
         watched.holder.load(Ordering::Relaxed),
         watched.waiters.load(Ordering::Relaxed),
         chain_text(watched.holder.load(Ordering::Relaxed)),
         std::backtrace::Backtrace::force_capture(),
+        all_chains_text(),
     );
     dump_threads(watched.name);
 }
