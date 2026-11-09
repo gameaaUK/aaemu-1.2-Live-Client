@@ -12,6 +12,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[derive(Debug)]
 pub struct WatchedLock {
     pub name: &'static str,
     /// Thread hash of the current holder, 0 = free.
@@ -59,6 +60,112 @@ pub static OPERATION_SCOPE: WatchedLock = WatchedLock::new("economy operation sc
 pub static SPAWN_LOCK: WatchedLock = WatchedLock::new("npc spawn lock");
 pub static AUCTION_LOCK: WatchedLock = WatchedLock::new("auction operation lock");
 pub static SPAWNER_INNER: WatchedLock = WatchedLock::new("spawner inner lock");
+pub static TEAM_LOCK: WatchedLock = WatchedLock::new("team state lock");
+
+/// Reentrant data lock (`ReentrantState`). C# `lock` (Monitor) is reentrant per thread, and
+/// several team paths re-enter the team lock through `team_of` (`broadcast` -> packet encode,
+/// `set_in_party` -> `friend`); a plain `std::Mutex` parks the same thread forever (hang #13,
+/// #14). This is the faithful shape: same-thread re-entry is immediate, cross-thread waits are
+/// watched. `TEAM_LOCK` is the watchdog domain; its `addr` is the futex waiters park on.
+#[derive(Debug)]
+pub struct ReentrantState<T> {
+    owner: std::sync::Mutex<(Option<std::thread::ThreadId>, usize)>,
+    data: std::cell::UnsafeCell<T>,
+    domain: &'static WatchedLock,
+}
+
+// Single-owner access through `lock()`; the pattern matches the instrumented lock family.
+unsafe impl<T: Sync> Sync for ReentrantState<T> {}
+
+pub struct ReentrantStateGuard<'a, T> {
+    state: &'a ReentrantState<T>,
+    hash: u64,
+    depth: usize,
+}
+
+impl<T> std::ops::Deref for ReentrantStateGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        unsafe { &*self.state.data.get() }
+    }
+}
+
+impl<T> std::ops::DerefMut for ReentrantStateGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe { &mut *self.state.data.get() }
+    }
+}
+
+impl<T> Drop for ReentrantStateGuard<'_, T> {
+    fn drop(&mut self) {
+        let mut owner = self.state.owner.lock().unwrap_or_else(|e| e.into_inner());
+        if owner.1 > 0 {
+            owner.1 -= 1;
+        }
+        if self.depth == 1 {
+            // The first acquisition's guard: the domain truly frees.
+            owner.0 = None;
+            owner.1 = 0;
+            self.state.domain.note_released();
+            note_leave(self.hash, self.state.domain);
+        }
+    }
+}
+
+impl<T: Default> ReentrantState<T> {
+    pub fn new(domain: &'static WatchedLock) -> Self {
+        Self {
+            owner: std::sync::Mutex::new((None, 0)),
+            data: std::cell::UnsafeCell::new(T::default()),
+            domain,
+        }
+    }
+
+    pub fn lock(&self) -> ReentrantStateGuard<'_, T> {
+        let me = std::thread::current().id();
+        let hash = thread_hash(me);
+        self.domain.addr.store(&self.owner as *const _ as u64, Ordering::Relaxed);
+        let start = std::time::Instant::now();
+        let mut warned = false;
+        let mut waiting = false;
+        loop {
+            let acquired = {
+                let mut owner = self.owner.lock().unwrap_or_else(|e| e.into_inner());
+                if owner.0.is_none() || owner.0 == Some(me) {
+                    if owner.0.is_none() {
+                        self.domain.note_acquired(hash);
+                        note_enter(hash, self.domain);
+                    }
+                    if waiting {
+                        self.domain.note_wait_end();
+                    }
+                    owner.0 = Some(me);
+                    owner.1 += 1;
+                    Some(owner.1)
+                } else {
+                    None
+                }
+            };
+            if let Some(depth) = acquired {
+                return ReentrantStateGuard {
+                    state: self,
+                    hash,
+                    depth,
+                };
+            }
+            if !waiting {
+                self.domain.note_wait();
+                waiting = true;
+            }
+            let ms = start.elapsed().as_millis();
+            if ms >= 2000 && !warned {
+                warned = true;
+                trip(self.domain, ms);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
 
 /// A data-guard that reports its release to the watchdog (drop-time `note_leave`).
 pub struct WatchedDataGuard<'a, T> {
@@ -143,7 +250,7 @@ fn gettid() -> i64 {
 
 /// Resolves a futex wait address to an instrumented domain name (when the lock is known).
 pub fn domain_for_addr(addr: u64) -> Option<&'static WatchedLock> {
-    for domain in [&OPERATION_SCOPE, &SPAWN_LOCK, &AUCTION_LOCK, &SPAWNER_INNER] {
+    for domain in [&OPERATION_SCOPE, &SPAWN_LOCK, &AUCTION_LOCK, &SPAWNER_INNER, &TEAM_LOCK] {
         let known = domain.addr.load(Ordering::Relaxed);
         if known != 0 && known == addr {
             return Some(domain);
@@ -351,6 +458,18 @@ pub fn now_ns() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reentrant_state_allows_same_thread_reentry() {
+        let state: ReentrantState<u32> = ReentrantState::new(&TEAM_LOCK);
+        let outer = state.lock();
+        let inner = state.lock(); // same thread: must not park
+        assert_eq!(*inner, 0);
+        drop(inner);
+        assert_ne!(TEAM_LOCK.holder.load(Ordering::Relaxed), 0); // outer still held
+        drop(outer);
+        assert_eq!(TEAM_LOCK.holder.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn watched_lock_tracks_holder_waiters_and_trip() {

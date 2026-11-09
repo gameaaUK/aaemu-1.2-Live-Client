@@ -472,14 +472,27 @@ pub fn raid_chat(server: &GameServer, team: &Team) -> crate::managers::chat::Cha
 }
 
 /// `TeamManager`.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct TeamManager {
-    state: Mutex<State>,
+    state: crate::utils::lock_watchdog::ReentrantState<State>,
+}
+
+impl Default for TeamManager {
+    fn default() -> Self {
+        Self {
+            state: crate::utils::lock_watchdog::ReentrantState::new(
+                &crate::utils::lock_watchdog::TEAM_LOCK,
+            ),
+        }
+    }
 }
 
 impl TeamManager {
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().expect("teams poisoned")
+    // Reentrant (C# `lock`/Monitor semantics): `broadcast` -> encode -> `team_of` and
+    // `set_in_party` -> `friend` re-enter this lock on the same thread; a plain Mutex would
+    // self-deadlock (hangs #13/#14). Watchdog-instrumented as `team state lock`.
+    fn lock(&self) -> crate::utils::lock_watchdog::ReentrantStateGuard<'_, State> {
+        self.state.lock()
     }
 
     fn team_id_by_unit(st: &State, unit_id: u32) -> Option<u32> {
