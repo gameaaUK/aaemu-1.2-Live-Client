@@ -54,18 +54,73 @@ impl WatchedLock {
 pub static OPERATION_SCOPE: WatchedLock = WatchedLock::new("economy operation scope");
 pub static SPAWN_LOCK: WatchedLock = WatchedLock::new("npc spawn lock");
 pub static AUCTION_LOCK: WatchedLock = WatchedLock::new("auction operation lock");
+pub static SPAWNER_INNER: WatchedLock = WatchedLock::new("spawner inner lock");
 
-/// A unit lock guard that reports its release to the watchdog (drop-time `note_leave`).
-pub struct WatchedUnitGuard<'a> {
-    pub guard: std::sync::MutexGuard<'a, ()>,
-    pub domain: &'static WatchedLock,
-    pub hash: u64,
+/// A data-guard that reports its release to the watchdog (drop-time `note_leave`).
+pub struct WatchedDataGuard<'a, T> {
+    guard: std::sync::MutexGuard<'a, T>,
+    domain: &'static WatchedLock,
+    hash: u64,
 }
 
-impl Drop for WatchedUnitGuard<'_> {
+impl<T> std::ops::Deref for WatchedDataGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.guard
+    }
+}
+
+impl<T> std::ops::DerefMut for WatchedDataGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.guard
+    }
+}
+
+impl<T> Drop for WatchedDataGuard<'_, T> {
     fn drop(&mut self) {
         self.domain.note_released();
         note_leave(self.hash, self.domain);
+    }
+}
+
+/// Polled acquisition so a cycle through `domain` trips the watchdog instead of parking
+/// invisibly. Same 2 s threshold as the operation scope.
+pub fn watched_acquire<'a, T>(
+    mutex: &'a std::sync::Mutex<T>,
+    domain: &'static WatchedLock,
+) -> WatchedDataGuard<'a, T> {
+    let hash = thread_hash(std::thread::current().id());
+    let start = std::time::Instant::now();
+    let mut warned = false;
+    let mut waiting = false;
+    loop {
+        let acquired = match mutex.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        if let Some(guard) = acquired {
+            if waiting {
+                domain.note_wait_end();
+            }
+            domain.note_acquired(hash);
+            note_enter(hash, domain);
+            return WatchedDataGuard {
+                guard,
+                domain,
+                hash,
+            };
+        }
+        if !waiting {
+            domain.note_wait();
+            waiting = true;
+        }
+        let ms = start.elapsed().as_millis();
+        if ms >= 2000 && !warned {
+            warned = true;
+            trip(domain, ms);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 

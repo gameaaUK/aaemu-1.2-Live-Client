@@ -1063,8 +1063,10 @@ impl SpawnManager {
         }
     }
 
-    fn inner(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().expect("spawn manager poisoned")
+    fn inner(&self) -> crate::utils::lock_watchdog::WatchedDataGuard<'_, Inner> {
+        // Watchdog-instrumented (spawner inner lock): the third domain in the observed
+        // hang cycles; polled acquisition trips instead of parking invisibly.
+        crate::utils::lock_watchdog::watched_acquire(&self.inner, &crate::utils::lock_watchdog::SPAWNER_INNER)
     }
 
     // ----- AddNpcSpawner -----

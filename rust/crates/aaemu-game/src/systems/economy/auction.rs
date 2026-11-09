@@ -844,46 +844,11 @@ impl AuctionManager {
     /// start ItemTxn while this lock is held, so mutating entries acquire the scope first.
     /// Watchdog-instrumented: polled acquisition trips after 2 s, matching
     /// `economy/operation_scope.rs`, so a cycle through this lock names both holders.
-    fn op(&self) -> crate::utils::lock_watchdog::WatchedUnitGuard<'_> {
-        let hash = crate::utils::lock_watchdog::thread_hash(std::thread::current().id());
-        let start = std::time::Instant::now();
-        let mut warned = false;
-        let mut waiting = false;
-        loop {
-            let acquired = match self.op.try_lock() {
-                Ok(guard) => Some(guard),
-                Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
-                Err(std::sync::TryLockError::WouldBlock) => None,
-            };
-            if let Some(guard) = acquired {
-                if waiting {
-                    crate::utils::lock_watchdog::AUCTION_LOCK.note_wait_end();
-                }
-                crate::utils::lock_watchdog::AUCTION_LOCK.note_acquired(hash);
-                crate::utils::lock_watchdog::note_enter(
-                    hash,
-                    &crate::utils::lock_watchdog::AUCTION_LOCK,
-                );
-                return crate::utils::lock_watchdog::WatchedUnitGuard {
-                    guard,
-                    domain: &crate::utils::lock_watchdog::AUCTION_LOCK,
-                    hash,
-                };
-            }
-            if !waiting {
-                crate::utils::lock_watchdog::AUCTION_LOCK.note_wait();
-                waiting = true;
-            }
-            let ms = start.elapsed().as_millis();
-            if ms >= 2000 && !warned {
-                warned = true;
-                crate::utils::lock_watchdog::trip(&crate::utils::lock_watchdog::AUCTION_LOCK, ms);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+    fn op(&self) -> crate::utils::lock_watchdog::WatchedDataGuard<'_, ()> {
+        crate::utils::lock_watchdog::watched_acquire(&self.op, &crate::utils::lock_watchdog::AUCTION_LOCK)
     }
 
-    pub(crate) fn operation_lock(&self) -> crate::utils::lock_watchdog::WatchedUnitGuard<'_> {
+    pub(crate) fn operation_lock(&self) -> crate::utils::lock_watchdog::WatchedDataGuard<'_, ()> {
         self.op()
     }
 

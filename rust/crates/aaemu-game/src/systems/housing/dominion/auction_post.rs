@@ -53,7 +53,7 @@ fn real_at(calendar_boundary: i64, calendar_now: i64, real_now: i64) -> Option<i
 pub fn tick(
     server: &GameServer,
     now: i64,
-    _auction: &crate::utils::lock_watchdog::WatchedUnitGuard<'_>,
+    _auction: &crate::utils::lock_watchdog::WatchedDataGuard<'_, ()>,
 ) {
     if now < 0 {
         return;
