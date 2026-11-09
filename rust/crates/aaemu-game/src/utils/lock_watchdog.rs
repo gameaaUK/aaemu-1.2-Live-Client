@@ -54,15 +54,52 @@ impl WatchedLock {
 pub static OPERATION_SCOPE: WatchedLock = WatchedLock::new("economy operation scope");
 pub static SPAWN_LOCK: WatchedLock = WatchedLock::new("npc spawn lock");
 
+/// Per-thread chain of the instrumented domains currently held. A deadlock cycle shows as one
+/// thread holding two domains; the trip log prints the chain when gdb cannot attach. (Vec rather
+/// than a HashMap: the static must be const-constructible.)
+static CHAINS: std::sync::Mutex<Vec<(u64, Vec<&'static WatchedLock>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Records that `hash` entered `domain` while already holding domains.
+pub fn note_enter(hash: u64, domain: &'static WatchedLock) {
+    let mut chains = CHAINS.lock().unwrap_or_else(|e| e.into_inner());
+    match chains.iter_mut().find(|(h, _)| *h == hash) {
+        Some(entry) => entry.1.push(domain),
+        None => chains.push((hash, vec![domain])),
+    }
+}
+
+pub fn note_leave(hash: u64, domain: &'static WatchedLock) {
+    let mut chains = CHAINS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = chains.iter_mut().find(|(h, _)| *h == hash) {
+        if entry.1.last().map(|d| *d as *const WatchedLock) == Some(domain as *const WatchedLock) {
+            entry.1.pop();
+        }
+        if entry.1.is_empty() {
+            chains.retain(|(h, _)| *h != hash);
+        }
+    }
+}
+
+pub fn chain_text(hash: u64) -> String {
+    let chains = CHAINS.lock().unwrap_or_else(|e| e.into_inner());
+    chains
+        .iter()
+        .find(|(h, _)| *h == hash)
+        .map(|(_, c)| c.iter().map(|d| d.name).collect::<Vec<_>>().join(" -> "))
+        .unwrap_or_default()
+}
+
 /// Warn + (once a minute) a full thread backtrace dump for a lock trip.
 pub fn trip(watched: &WatchedLock, waited_ms: u128) {
     let held_ms = now_ns().saturating_sub(watched.held_since_ns.load(Ordering::Relaxed)) / 1_000_000;
     tracing::warn!(
         "lock watchdog: waited {waited_ms} ms for the {} (holder thread hash {:x}, held {held_ms} ms, \
-         {} waiting); waiter backtrace:\n{}",
+         {} waiting, chain of holder: {}); waiter backtrace:\n{}",
         watched.name,
         watched.holder.load(Ordering::Relaxed),
         watched.waiters.load(Ordering::Relaxed),
+        chain_text(watched.holder.load(Ordering::Relaxed)),
         std::backtrace::Backtrace::force_capture(),
     );
     dump_threads(watched.name);
@@ -117,9 +154,10 @@ pub fn start() {
             let held_ms = (now_ns().saturating_sub(watched.held_since_ns.load(Ordering::Relaxed))) / 1_000_000;
             if held_ms >= 5000 {
                 tracing::warn!(
-                    "lock watchdog: {} held {held_ms} ms by thread hash {holder:x}, {} waiting",
+                    "lock watchdog: {} held {held_ms} ms by thread hash {holder:x}, {} waiting, chain: {}",
                     watched.name,
-                    watched.waiters.load(Ordering::Relaxed)
+                    watched.waiters.load(Ordering::Relaxed),
+                    chain_text(holder)
                 );
                 dump_threads(watched.name);
             }
@@ -169,5 +207,18 @@ mod tests {
         let w = WatchedLock::new("test lock");
         trip(&w, 2000); // must return normally
         std::env::remove_var("AAEMU_LOCK_WATCHDOG_GDB");
+    }
+
+    #[test]
+    fn chain_records_nested_domains() {
+        let hash = thread_hash(std::thread::current().id());
+        note_enter(hash, &SPAWN_LOCK);
+        note_enter(hash, &OPERATION_SCOPE);
+        assert_eq!(chain_text(hash), "npc spawn lock -> economy operation scope");
+        // Leaving the inner domain leaves the outer one.
+        note_leave(hash, &OPERATION_SCOPE);
+        assert_eq!(chain_text(hash), "npc spawn lock");
+        note_leave(hash, &SPAWN_LOCK);
+        assert_eq!(chain_text(hash), "");
     }
 }

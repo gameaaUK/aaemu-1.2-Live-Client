@@ -53,6 +53,7 @@ impl OperationScope {
                 if owner.thread.is_none() || owner.thread == Some(current) {
                     if owner.thread.is_none() {
                         crate::utils::lock_watchdog::OPERATION_SCOPE.note_acquired(hash);
+                        crate::utils::lock_watchdog::note_enter(hash, &crate::utils::lock_watchdog::OPERATION_SCOPE);
                     }
                     if waiting {
                         crate::utils::lock_watchdog::OPERATION_SCOPE.note_wait_end();
@@ -111,6 +112,10 @@ impl Drop for OperationScopeGuard<'_> {
         if owner.depth == 0 {
             owner.thread = None;
             crate::utils::lock_watchdog::OPERATION_SCOPE.note_released();
+            crate::utils::lock_watchdog::note_leave(
+                crate::utils::lock_watchdog::thread_hash(thread::current().id()),
+                &crate::utils::lock_watchdog::OPERATION_SCOPE,
+            );
             self.scope.available.notify_one();
         }
     }

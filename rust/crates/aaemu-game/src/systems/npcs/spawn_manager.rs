@@ -431,6 +431,7 @@ impl ReentrantLock {
                 match st.0 {
                     None => {
                         crate::utils::lock_watchdog::SPAWN_LOCK.note_acquired(hash);
+                        crate::utils::lock_watchdog::note_enter(hash, &crate::utils::lock_watchdog::SPAWN_LOCK);
                         *st = (Some(me), 1);
                         if waiting {
                             crate::utils::lock_watchdog::SPAWN_LOCK.note_wait_end();
@@ -470,6 +471,10 @@ impl Drop for ReentrantGuard<'_> {
         if st.1 == 0 {
             st.0 = None;
             crate::utils::lock_watchdog::SPAWN_LOCK.note_released();
+            crate::utils::lock_watchdog::note_leave(
+                crate::utils::lock_watchdog::thread_hash(std::thread::current().id()),
+                &crate::utils::lock_watchdog::SPAWN_LOCK,
+            );
             self.0.cv.notify_one();
         }
     }
