@@ -329,10 +329,15 @@ impl BaseMail {
     pub fn body_wire(&self, server: &GameServer) -> MailBodyWire {
         let items = (0..MAX_MAIL_ATTACHMENTS)
             .map(|i| {
-                self.body
+                let resolved = self
+                    .body
                     .attachments
                     .get(i)
-                    .and_then(|id| server.items.item_by_id(*id))
+                    .and_then(|id| server.items.item_by_id(*id));
+                if resolved.is_none() && self.body.attachments.get(i).is_some() {
+                    tracing::warn!("mail body wire: attachment slot {i} unresolved (mail {})", self.id);
+                }
+                resolved
             })
             .collect();
         MailBodyWire {

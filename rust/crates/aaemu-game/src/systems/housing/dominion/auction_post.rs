@@ -23,8 +23,6 @@
 //! Posting is idempotent per cycle through the persisted `dominions.auction_posted_cycle`
 //! marker, so a restart inside the auction period posts nothing twice.
 
-use std::sync::MutexGuard;
-
 use chrono::{DateTime, Utc};
 
 use crate::server::GameServer;

@@ -519,7 +519,7 @@ impl CSReadMailPacket {
 
     fn run(self, server: &GameServer, conn: &mut GameConnection) {
         let Some(p) = active(conn) else { return };
-        tracing::debug!("ReadMail, Id: {}, isSent: {}", self.mail_id, self.is_sent);
+        tracing::info!("ReadMail, Id: {}, isSent: {}", self.mail_id, self.is_sent);
         let mut txn = ItemTxn::begin(server);
         mail_character::read_mail(&mut txn, &p, self.is_sent, self.mail_id);
     }
@@ -569,6 +569,11 @@ impl CSTakeAttachmentItemPacket {
 
     fn run(self, server: &GameServer, conn: &mut GameConnection) {
         let Some(p) = active(conn) else { return };
+        tracing::info!(
+            "TakeAttachmentItem, mail {}, item {}",
+            self.mail_id,
+            self.id
+        );
         let mut txn = ItemTxn::begin(server);
         let _ =
             mail_character::get_attached(&mut txn, &p, self.mail_id, false, true, false, self.id);

@@ -86,6 +86,13 @@ pub fn read_mail(txn: &mut ItemTxn<'_>, player: &PlayerRef, is_sent: bool, id: i
     let mut st = mails.state();
     let Some(m) = st.all.get_mut(id) else { return };
     if !is_sent && (!m.is_delivered || m.body.recv_date > mail::now()) {
+        tracing::info!(
+            "read_mail gate: mail {} not delivered (status {}, recv {}, now {})",
+            id,
+            m.header.status,
+            m.body.recv_date,
+            mail::now()
+        );
         return;
     }
     if m.header.status == mail_status::UNREAD && !is_sent {
@@ -97,6 +104,13 @@ pub fn read_mail(txn: &mut ItemTxn<'_>, player: &PlayerRef, is_sent: bool, id: i
     }
     let count = player.data().unread_mail;
     let body = m.body_wire(server);
+    let resolved = body.items.iter().filter(|i| i.is_some()).count();
+    tracing::info!(
+        "read_mail body: mail {}, attachments {}, resolved {}",
+        id,
+        m.header.attachments,
+        resolved
+    );
     let status = m.header.status;
     drop(st);
     let cid = player.character_id;

@@ -36,6 +36,7 @@ cbc.workspace = true
 roxmltree.workspace = true
 rand.workspace = true
 subtle.workspace = true
+libc = "0.2"
 axum.workspace = true
 twilight-gateway.workspace = true
 twilight-http.workspace = true

@@ -104,7 +104,13 @@ impl CashShopMailHooks for Internal {
             &r.purchased_item_title,
         );
         m.finalize_mail(&mut txn);
-        m.send(&mut txn)
+        let ok = m.send(&mut txn);
+        tracing::info!(
+            "commercial mail: receiver {}, title '{}', sent {ok}",
+            r.receiver_name,
+            r.purchased_item_title
+        );
+        ok
     }
 }
 
