@@ -524,33 +524,69 @@ impl TeamManager {
             .map(|t| t.id)
     }
 
-    /// `GetActiveTeamByUnit(unitId)` (a copy).
+    /// `GetActiveTeamByUnit(unitId)` (a copy). Cache-first + `try_lock` only (hang #19 rule):
+    /// callers may hold a character data guard (`flush_achievements` -> `back_credit_values`),
+    /// so this must never park on `TEAM_LOCK`; `None` when the state is busy (documented
+    /// deviation — rare, callers treat `None` as "no team").
     pub fn active_team_by_unit(&self, unit_id: u32) -> Option<Team> {
-        let st = self.lock();
-        let id = Self::team_id_by_unit(&st, unit_id)?;
+        let id = {
+            let c = self.member_team.lock().unwrap_or_else(|e| e.into_inner());
+            c.char_team.get(&unit_id).copied()
+        };
+        let st = match self.state.try_lock() {
+            Some(st) => st,
+            None => return None,
+        };
+        let id = match id {
+            Some(id) => id,
+            None => Self::team_id_by_unit(&st, unit_id)?,
+        };
+        let team = st.teams.get(&id).cloned();
+        if let Some(t) = &team {
+            self.cache_sync(t);
+        }
+        team
+    }
+
+    /// `GetTeamByObjId(objId)` (a copy). Cache-first + `try_lock` only (hang #19 rule).
+    pub fn team_by_obj_id(&self, obj_id: u32) -> Option<Team> {
+        let id = {
+            let c = self.member_team.lock().unwrap_or_else(|e| e.into_inner());
+            c.obj_team.get(&obj_id).copied()
+        };
+        let st = match self.state.try_lock() {
+            Some(st) => st,
+            None => return None,
+        };
+        let id = match id {
+            Some(id) => id,
+            None => st
+                .teams
+                .values()
+                .find(|t| {
+                    t.members
+                        .iter()
+                        .flatten()
+                        .any(|m| m.character.obj_id == obj_id)
+                })
+                .map(|t| t.id)
+                .and_then(|id| {
+                    self.cache_sync(&st.teams[&id]);
+                    Some(id)
+                })?,
+        };
         st.teams.get(&id).cloned()
     }
 
-    /// `GetTeamByObjId(objId)` (a copy).
-    pub fn team_by_obj_id(&self, obj_id: u32) -> Option<Team> {
-        self.lock()
-            .teams
-            .values()
-            .find(|t| {
-                t.members
-                    .iter()
-                    .flatten()
-                    .any(|m| m.character.obj_id == obj_id)
-            })
-            .cloned()
-    }
-
-    /// `GetActiveTeam(teamId)` (a copy; `None` for 0).
+    /// `GetActiveTeam(teamId)` (a copy; `None` for 0). try_lock only (hang #19 rule).
     pub fn active_team(&self, team_id: u32) -> Option<Team> {
         if team_id == 0 {
             return None;
         }
-        self.lock().teams.get(&team_id).cloned()
+        match self.state.try_lock() {
+            Some(st) => st.teams.get(&team_id).cloned(),
+            None => None,
+        }
     }
 
     /// `AreTeamMembers(unit1, unit2)`. Cache-first: the answering path never parks on
@@ -652,9 +688,12 @@ impl TeamManager {
     }
 
     /// The member characters of `unit_id`'s team in slot order (`ExpeditionManager` uses the
-    /// whole list, offline members included).
+    /// whole list, offline members included). try_lock only (hang #19 rule).
     pub fn team_characters_of(&self, unit_id: u32) -> Option<Vec<PlayerRef>> {
-        let st = self.lock();
+        let st = match self.state.try_lock() {
+            Some(st) => st,
+            None => return None,
+        };
         let id = Self::team_id_by_unit(&st, unit_id)?;
         Some(
             st.teams[&id]
