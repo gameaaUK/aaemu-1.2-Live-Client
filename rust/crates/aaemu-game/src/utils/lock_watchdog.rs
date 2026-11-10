@@ -65,12 +65,21 @@ pub static RESPAWNS_LOCK: WatchedLock = WatchedLock::new("respawns lock");
 pub static DESPAWNS_LOCK: WatchedLock = WatchedLock::new("despawns lock");
 pub static LOOT_CONTAINERS_LOCK: WatchedLock = WatchedLock::new("loot containers map lock");
 pub static LOOT_CONTAINER_LOCK: WatchedLock = WatchedLock::new("loot container lock");
+/// Leaf domain: the team membership cache (`systems/social/team.rs`). It never acquires any
+/// other lock, so `are_team_members`/`team_of` calls from paths that already hold a character
+/// data guard (looting hook, chat encode, relation checks) stay safe: hang #19 was `st -> data`
+/// (team path touching `p.data()`) against `data -> st` (looting hook taking the team lock).
+pub static TEAM_CACHE_LOCK: WatchedLock = WatchedLock::new("team cache lock");
 
 /// Reentrant data lock (`ReentrantState`). C# `lock` (Monitor) is reentrant per thread, and
-/// several team paths re-enter the team lock through `team_of` (`broadcast` -> packet encode,
+/// several team paths re-enter the team lock through `team_of` (`broadcast` -> encode -> `team_of`,
 /// `set_in_party` -> `friend`); a plain `std::Mutex` parks the same thread forever (hang #13,
 /// #14). This is the faithful shape: same-thread re-entry is immediate, cross-thread waits are
 /// watched. `TEAM_LOCK` is the watchdog domain; its `addr` is the futex waiters park on.
+/// Order rule (hang #19): `TEAM_LOCK` before a character data guard. The team code may call
+/// `p.data()` under `TEAM_LOCK`; the reverse is forbidden — paths that already hold a character
+/// data guard (looting hook, chat encode, relation checks) must answer team questions through the
+/// `team cache lock` leaf cache, never by acquiring `TEAM_LOCK`.
 #[derive(Debug)]
 pub struct ReentrantState<T> {
     owner: std::sync::Mutex<(Option<std::thread::ThreadId>, usize)>,
@@ -169,6 +178,31 @@ impl<T: Default> ReentrantState<T> {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
+
+    /// Non-blocking acquisition: `None` when another thread holds the state. Used by the team
+    /// membership cache fallback — a path that may already hold a character data guard must not
+    /// park on `TEAM_LOCK` (hang #19); it answers from the cache instead, or gives up.
+    pub fn try_lock(&self) -> Option<ReentrantStateGuard<'_, T>> {
+        let me = std::thread::current().id();
+        let hash = thread_hash(me);
+        let mut owner = self.owner.lock().ok()?;
+        if !(owner.0.is_none() || owner.0 == Some(me)) {
+            return None;
+        }
+        if owner.0.is_none() {
+            self.domain.note_acquired(hash);
+            note_enter(hash, self.domain);
+        }
+        owner.0 = Some(me);
+        owner.1 += 1;
+        let depth = owner.1;
+        drop(owner);
+        Some(ReentrantStateGuard {
+            state: self,
+            hash,
+            depth,
+        })
+    }
 }
 
 /// A data-guard that reports its release to the watchdog (drop-time `note_leave`).
@@ -264,6 +298,7 @@ pub fn domain_for_addr(addr: u64) -> Option<&'static WatchedLock> {
         &DESPAWNS_LOCK,
         &LOOT_CONTAINERS_LOCK,
         &LOOT_CONTAINER_LOCK,
+        &TEAM_CACHE_LOCK,
     ] {
         let known = domain.addr.load(Ordering::Relaxed);
         if known != 0 && known == addr {

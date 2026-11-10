@@ -56,12 +56,9 @@ impl SocialSkillHooks for SocialForSkills {
     }
 
     fn team_of(&self, server: &GameServer, obj_id: u32) -> u32 {
-        server
-            .systems
-            .social
-            .teams
-            .team_by_obj_id(obj_id)
-            .map_or(0, |t| t.id)
+        // Cache-first (`TeamManager::team_of`): the chat encode path (`encode_for_send`) calls
+        // this while holding the character data guard — hang #19.
+        server.systems.social.teams.team_of(obj_id)
     }
 
     fn is_team_obj_member(&self, server: &GameServer, team_id: u32, obj_id: u32) -> bool {

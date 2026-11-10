@@ -116,13 +116,9 @@ pub fn allows(
         p::EXPEDITION => expedition_allows(server, doodad, player),
         p::TEAM => owner == me || server.systems.social.teams.are_team_members(me, owner),
         p::RAID => {
-            owner == me
-                || server
-                    .systems
-                    .social
-                    .teams
-                    .active_team_by_unit(me)
-                    .is_some_and(|team| !team.is_party && team.is_member(owner))
+            // Cache-only (`is_raid_member`): the looting hook calls `use_doodad_permission` while
+            // holding the looted character's data guard — hang #19.
+            owner == me || server.systems.social.teams.is_raid_member(me, owner)
         }
         p::SAME_ACCOUNT => owner == me || same_account(server, player, owner),
         // `FUN_393b3300`'s default arm returns false for unknown values.

@@ -16,7 +16,7 @@
 //! while both are held: they must not start item transactions.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use aaemu_commons::PacketStream;
 

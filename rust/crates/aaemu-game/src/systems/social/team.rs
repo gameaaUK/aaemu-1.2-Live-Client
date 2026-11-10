@@ -8,7 +8,7 @@
 //! the manager while holding a player's data lock.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use crate::packets::world::SCUnitsRemovedPacket;
 use crate::server::GameServer;
@@ -475,14 +475,36 @@ pub fn raid_chat(server: &GameServer, team: &Team) -> crate::managers::chat::Cha
 #[derive(Debug)]
 pub struct TeamManager {
     state: crate::utils::lock_watchdog::ReentrantState<State>,
+    /// Hang #19 guard: `are_team_members` / `team_of` / `is_obj_member` are also called from
+    /// paths that already hold a character data guard (looting hook, chat encode, relation
+    /// checks); blocking on `TEAM_LOCK` there forms the `st -> data` / `data -> st` cycle. This
+    /// leaf cache answers those checks without ever acquiring `TEAM_LOCK`; it is maintained under
+    /// `state` (order: state -> cache, never cache -> state). Watchdog domain: `team cache lock`.
+    member_team: std::sync::Mutex<TeamCache>,
+}
+
+#[derive(Debug, Default)]
+struct TeamCache {
+    /// character id -> team id (the ids `are_team_members` sees)
+    char_team: HashMap<u32, u32>,
+    /// obj id -> team id (`team_of`, `is_obj_member`)
+    obj_team: HashMap<u32, u32>,
+    /// team id -> is_party (`is_raid_member` without `state`)
+    team_party: HashMap<u32, bool>,
 }
 
 impl Default for TeamManager {
     fn default() -> Self {
+        let member_team = std::sync::Mutex::new(TeamCache::default());
+        crate::utils::lock_watchdog::TEAM_CACHE_LOCK.addr.store(
+            &member_team as *const std::sync::Mutex<TeamCache> as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         Self {
             state: crate::utils::lock_watchdog::ReentrantState::new(
                 &crate::utils::lock_watchdog::TEAM_LOCK,
             ),
+            member_team,
         }
     }
 }
@@ -531,12 +553,102 @@ impl TeamManager {
         self.lock().teams.get(&team_id).cloned()
     }
 
-    /// `AreTeamMembers(unit1, unit2)`.
+    /// `AreTeamMembers(unit1, unit2)`. Cache-first: the answering path never parks on
+    /// `TEAM_LOCK` when the state is busy (hang #19) — a cache miss only answers via
+    /// `try_lock`, and returns `false` when that fails (documented deviation).
     pub fn are_team_members(&self, unit1: u32, unit2: u32) -> bool {
-        let st = self.lock();
-        Self::team_id_by_unit(&st, unit1)
-            .and_then(|id| st.teams.get(&id))
-            .is_some_and(|t| t.is_member(unit2))
+        let hash = crate::utils::lock_watchdog::thread_hash(std::thread::current().id());
+        crate::utils::lock_watchdog::note_enter(hash, &crate::utils::lock_watchdog::TEAM_CACHE_LOCK);
+        let hit = {
+            let c = self.member_team.lock().unwrap_or_else(|e| e.into_inner());
+            match (c.char_team.get(&unit1), c.char_team.get(&unit2)) {
+                (Some(a), Some(b)) => Some(a == b),
+                _ => None,
+            }
+        };
+        crate::utils::lock_watchdog::note_leave(hash, &crate::utils::lock_watchdog::TEAM_CACHE_LOCK);
+        if let Some(b) = hit {
+            return b;
+        }
+        match self.state.try_lock() {
+            Some(st) => {
+                let r = Self::team_id_by_unit(&st, unit1)
+                    .and_then(|id| st.teams.get(&id))
+                    .is_some_and(|t| {
+                        self.cache_sync(t);
+                        t.is_member(unit2)
+                    });
+                r
+            }
+            None => false,
+        }
+    }
+
+    /// `GetTeamByObjId(objId)` as a team id, cache-first (same hang #19 rule as
+    /// `are_team_members`).
+    pub fn team_of(&self, obj_id: u32) -> u32 {
+        let hash = crate::utils::lock_watchdog::thread_hash(std::thread::current().id());
+        crate::utils::lock_watchdog::note_enter(hash, &crate::utils::lock_watchdog::TEAM_CACHE_LOCK);
+        let hit = {
+            let c = self.member_team.lock().unwrap_or_else(|e| e.into_inner());
+            c.obj_team.get(&obj_id).copied()
+        };
+        crate::utils::lock_watchdog::note_leave(hash, &crate::utils::lock_watchdog::TEAM_CACHE_LOCK);
+        if let Some(id) = hit {
+            return id;
+        }
+        match self.state.try_lock() {
+            Some(st) => st
+                .teams
+                .values()
+                .find(|t| {
+                    t.members
+                        .iter()
+                        .flatten()
+                        .any(|m| m.character.obj_id == obj_id)
+                })
+                .map_or(0, |t| {
+                    self.cache_sync(t);
+                    t.id
+                }),
+            None => 0,
+        }
+    }
+
+    /// `IsTeamObjMember` for the raid branch of `use_doodad_permission`: the whole check runs on
+    /// the cache, so looting paths holding a character data guard stay off `TEAM_LOCK`.
+    pub fn is_raid_member(&self, unit: u32, other: u32) -> bool {
+        let c = self.member_team.lock().unwrap_or_else(|e| e.into_inner());
+        let team = match c.char_team.get(&unit) {
+            Some(t) if *t != 0 => *t,
+            _ => return false,
+        };
+        c.team_party.get(&team) == Some(&false) && c.char_team.get(&other) == Some(&team)
+    }
+
+    /// Refresh the cache entries of `team` (call under `state`; the cache is a leaf).
+    fn cache_sync(&self, team: &Team) {
+        let c = &mut *self.member_team.lock().unwrap_or_else(|e| e.into_inner());
+        for m in team.members.iter().flatten() {
+            c.char_team.insert(m.character.character_id, team.id);
+            c.obj_team.insert(m.character.obj_id, team.id);
+        }
+        c.team_party.insert(team.id, team.is_party);
+    }
+
+    fn cache_forget(&self, team: &Team) {
+        let c = &mut *self.member_team.lock().unwrap_or_else(|e| e.into_inner());
+        for m in team.members.iter().flatten() {
+            c.char_team.remove(&m.character.character_id);
+            c.obj_team.remove(&m.character.obj_id);
+        }
+        c.team_party.remove(&team.id);
+    }
+
+    fn cache_unmember(&self, char_id: u32, obj_id: u32) {
+        let c = &mut *self.member_team.lock().unwrap_or_else(|e| e.into_inner());
+        c.char_team.remove(&char_id);
+        c.obj_team.remove(&obj_id);
     }
 
     /// The member characters of `unit_id`'s team in slot order (`ExpeditionManager` uses the
@@ -555,14 +667,25 @@ impl TeamManager {
     }
 
     /// `Team.IsObjMember(objId)` for the character obj ids of a team (mates: the skills / mates
-    /// subsystem checks the owner itself).
+    /// subsystem checks the owner itself). Cache-first (hang #19 rule).
     pub fn is_obj_member(&self, team_id: u32, obj_id: u32) -> bool {
-        self.lock().teams.get(&team_id).is_some_and(|t| {
-            t.members
-                .iter()
-                .flatten()
-                .any(|m| m.character.obj_id == obj_id)
-        })
+        let hit = {
+            let c = self.member_team.lock().unwrap_or_else(|e| e.into_inner());
+            c.obj_team.get(&obj_id).copied()
+        };
+        if let Some(t) = hit {
+            return t == team_id;
+        }
+        match self.state.try_lock() {
+            Some(st) => st.teams.get(&team_id).is_some_and(|t| {
+                self.cache_sync(t);
+                t.members
+                    .iter()
+                    .flatten()
+                    .any(|m| m.character.obj_id == obj_id)
+            }),
+            None => false,
+        }
     }
 
     /// Number of active teams.
@@ -974,7 +1097,8 @@ impl TeamManager {
                     return;
                 }
                 if let Some((slot, party)) = team.add_member(target) {
-                    let team = st.teams.get(&team_id).expect("team");
+                    self.cache_sync(team);
+                    let team = st.teams.get(&team_id).expect("added");
                     target.send(joined_team_packet(server, team));
                     set_in_party(server, target, true);
                     target.send(SCTeamPingPosPacket {
@@ -1077,6 +1201,7 @@ impl TeamManager {
         }
         st.teams.insert(id, team);
         let team = &st.teams[&id];
+        self.cache_sync(team);
         inv.owner.send(joined_team_packet(server, team));
         set_in_party(server, &inv.owner, true);
         inv.target.send(joined_team_packet(server, team));
@@ -1219,9 +1344,15 @@ impl TeamManager {
         }
 
         let mut cleared = Vec::new();
+        let removed_obj = team
+            .index_of(target_id)
+            .and_then(|i| team.members[i].as_ref().map(|m| m.character.obj_id));
         if (risky_action == risky_action::LEAVE || risky_action == risky_action::KICK)
             && team.remove_member(target_id)
         {
+            if let Some(obj) = removed_obj {
+                self.cache_unmember(target_id, obj);
+            }
             if target_id == team.owner_id {
                 let new_owner = team.new_owner();
                 if new_owner != 0 {
@@ -1302,6 +1433,7 @@ impl TeamManager {
                 cleared.push(c.character_id);
             }
             remove = true;
+            self.cache_forget(team);
         }
         for id in cleared {
             clear_sync_state(st, id);
@@ -1731,7 +1863,7 @@ impl TeamManager {
         for id in ids {
             let since = st.teams[&id].all_offline_since_ms;
             if since.is_some_and(|s| now_ms - s >= OFFLINE_TEAM_DISBAND_GRACE_MS) {
-                disbanded |= Self::disband_offline_team(server, &mut st, id);
+                disbanded |= self.disband_offline_team(server, &mut st, id);
                 continue;
             }
             let online: Vec<TeamMember> = st.teams[&id]
@@ -1780,7 +1912,7 @@ impl TeamManager {
     }
 
     /// `DisbandOfflineTeam(team)`: returns whether the team was removed.
-    fn disband_offline_team(server: &GameServer, st: &mut State, team_id: u32) -> bool {
+    fn disband_offline_team(&self, server: &GameServer, st: &mut State, team_id: u32) -> bool {
         let team = st.teams.get_mut(&team_id).expect("team");
         if team.members_online_count() > 0 {
             team.all_offline_since_ms = None;
@@ -1792,6 +1924,7 @@ impl TeamManager {
             .flatten()
             .map(|m| m.character.clone())
             .collect();
+        self.cache_forget(team);
         for c in &members {
             set_in_party(server, c, false);
             clear_sync_state(st, c.character_id);
@@ -2022,13 +2155,47 @@ fn refresh_all_team_member_obj_ids(team: &Team) {
 
 #[cfg(test)]
 impl TeamManager {
-    /// Inserts an active team (tests that need membership without the invitation flow).
+    /// Inserts an active team (tests that need membership without the invitation flow). Syncs
+    /// the cache the same way the real mutation paths do.
     pub(crate) fn insert_team_for_test(&self, team: Team) {
-        self.lock().teams.insert(team.id, team);
+        let id = team.id;
+        let mut st = self.lock();
+        st.teams.insert(id, team);
+        self.cache_sync(&st.teams[&id]);
     }
 }
 
 /// `WorldObject` of a player (helpers for other subsystems).
 pub fn as_object(p: &PlayerRef) -> WorldObject {
     WorldObject::from(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn membership_checks_answer_from_the_cache_without_the_state_lock() {
+        let m = TeamManager::default();
+        {
+            let mut c = m.member_team.lock().unwrap();
+            c.char_team.insert(7, 3);
+            c.char_team.insert(8, 3);
+            c.obj_team.insert(11, 3);
+        }
+        // `state` is empty: a state-based lookup would answer false, the cache answers true.
+        assert!(m.are_team_members(7, 8));
+        assert_eq!(m.team_of(11), 3);
+        assert!(m.is_obj_member(3, 11));
+        assert!(!m.is_raid_member(7, 8)); // no party flag mirrored -> not a raid member
+    }
+
+    #[test]
+    fn cache_misses_use_try_lock_and_never_park() {
+        let m = TeamManager::default();
+        let st = m.lock(); // held by this thread: same-thread try_lock re-enters
+        assert!(!m.are_team_members(1, 2)); // empty state, cache miss -> answered via try_lock
+        assert_eq!(m.team_of(5), 0);
+        drop(st);
+    }
 }
