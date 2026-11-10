@@ -570,6 +570,7 @@ fn create_player_doodad_with_labor(
                 d.owner_type = doodad_owner_type::HOUSING;
                 d.parent_obj_id = house.obj_id;
             }
+            crate::systems::housing::manager::mark_client_parent(server, &doodad);
             world.attach_child(&house_object, &WorldObject::from(&doodad));
         }
         None => doodad.data().owner_db_id = 0,
@@ -734,7 +735,7 @@ pub fn handle_create_doodad(server: &GameServer, player: &PlayerRef, p: &CSCreat
         h.skill_consume_labor_power(server, item.use_skill_id)
     });
 
-    let in_public_farm = public_farm::in_public_farm(server, &world.template, pos);
+    let in_public_farm = public_farm::in_public_farm(server, &world, pos);
     let farm_type = if in_public_farm {
         public_farm::get_farm_type(server, &world, pos)
     } else {

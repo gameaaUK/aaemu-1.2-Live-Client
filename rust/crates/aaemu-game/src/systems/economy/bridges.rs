@@ -1810,14 +1810,7 @@ impl ItemSkillHooks for EconomyForSkills {
         source_slot: u32,
         target_item_id: u64,
         target_slot: u32,
-        armor: Option<bool>,
-        npc_template_id: Option<u32>,
     ) -> bool {
-        let kind = match armor {
-            None => super::renew::EnchantKind::Renew,
-            Some(false) => super::renew::EnchantKind::Weapon,
-            Some(true) => super::renew::EnchantKind::Armor,
-        };
         super::renew::renew_equipment(
             server,
             player,
@@ -1826,7 +1819,22 @@ impl ItemSkillHooks for EconomyForSkills {
             source_slot,
             target_item_id,
             target_slot,
-            kind,
+        )
+    }
+
+    fn physical_enchant(
+        &self,
+        server: &GameServer,
+        player: &PlayerRef,
+        item_id: u64,
+        armor: bool,
+        npc_template_id: Option<u32>,
+    ) -> bool {
+        super::renew::physical_enchant(
+            server,
+            player,
+            item_id,
+            armor,
             npc_template_id,
             &mut SharedRandom,
         )
@@ -2561,38 +2569,6 @@ impl crate::systems::npcs::hooks::EconomyBridge for EconomyForNpcs {
         for id in server.systems.economy.loot.npcs_to_make_public(&npcs) {
             super::looting::LootManager::make_loot_public(server, id);
         }
-    }
-
-    fn send_specialty_mail(
-        &self,
-        _server: &GameServer,
-        _player: &PlayerRef,
-        _mail: &crate::systems::npcs::specialty::SpecialtyMail,
-        _for_crafter: bool,
-    ) -> bool {
-        // The specialty sale is the economy's (`store::sell_specialty`), which sends its mails
-        // itself; the npcs copy of the flow is not registered.
-        false
-    }
-
-    fn consume_equipment_item(
-        &self,
-        server: &GameServer,
-        player: &PlayerRef,
-        task: u8,
-        template_id: u32,
-        count: i32,
-        preferred_item_id: u64,
-    ) -> i32 {
-        let mut txn = ItemTxn::begin(server);
-        let result = lock(&Inv::of(player).equipment()).consume_item(
-            task,
-            template_id,
-            count,
-            (preferred_item_id != 0).then_some(preferred_item_id),
-            &mut txn.env,
-        );
-        result
     }
 
     fn is_auto_equip_trade_pack(&self, server: &GameServer, template_id: u32) -> bool {
@@ -4477,7 +4453,7 @@ impl item_effects::ItemEffectHooks for EconomyComposite {
             return false;
         };
         let p = world.world_pos_rot(&me);
-        crate::systems::npcs::public_farm::in_public_farm(server, &world.template, (p.x, p.y, p.z))
+        crate::systems::npcs::public_farm::in_public_farm(server, &world, (p.x, p.y, p.z))
     }
 
     fn house_at(
@@ -4546,6 +4522,7 @@ impl item_effects::ItemEffectHooks for EconomyComposite {
                     d.owner_type = crate::models::doodad::doodad_owner_type::HOUSING;
                     d.parent_obj_id = h.house_obj_id;
                 }
+                crate::systems::housing::manager::mark_client_parent(server, &doodad);
                 // BackpackDoodadSpawn supplies world coordinates. Save stores the local
                 // transform, so convert before parenting just as player crop placement does.
                 crate::systems::npcs::doodad::funcs::world::attach_keeping_world(

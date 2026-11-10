@@ -41,7 +41,7 @@ pub fn use_(
     let server = ctx.server;
     let owner = ctx.obj();
     let pos = ctx.world.world_pos_rot(&owner);
-    if public_farm::in_public_farm(server, &ctx.world.template, (pos.x, pos.y, pos.z)) {
+    if public_farm::in_public_farm(server, &ctx.world, (pos.x, pos.y, pos.z)) {
         let owner_id = ctx.doodad.data().owner_id;
         if public_farm::is_protected_by_public_farm(server, &ctx.doodad, now_ms()) && owner_id != 0
         {
@@ -86,8 +86,24 @@ pub fn use_(
                     );
                 }
                 Some(false) => {
-                    send_error(player, err::INTERACTION_PERMISSION_DENY);
-                    return;
+                    // Siege larceny (ui 3334): the window overrides the house permission for
+                    // farm / garden doodads while the territory's lodestone is held. It grants
+                    // produce, not the uproot (`phase::use_doodad` already refuses that skill).
+                    let larceny = !crate::systems::housing::dominion::larceny::is_removal_skill(
+                        skill_id,
+                    ) && crate::systems::housing::house_by_id(server, owner_db_id)
+                        .is_some_and(|house| {
+                            crate::systems::housing::dominion::larceny::window_allows_house_doodad(
+                                server,
+                                &house,
+                                &ctx.doodad,
+                                player,
+                            )
+                        });
+                    if !larceny {
+                        send_error(player, err::INTERACTION_PERMISSION_DENY);
+                        return;
+                    }
                 }
                 Some(true) => {}
             }

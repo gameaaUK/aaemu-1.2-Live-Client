@@ -52,6 +52,7 @@ dependencies = [
  "dashmap",
  "futures",
  "libc",
+ "miniz_oxide",
  "rand",
  "regex",
  "roxmltree",

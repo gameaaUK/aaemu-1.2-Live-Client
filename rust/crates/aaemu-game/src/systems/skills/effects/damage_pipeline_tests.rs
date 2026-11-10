@@ -14,6 +14,9 @@ use crate::models::doodad::Doodad;
 use crate::models::npc::Npc;
 use crate::models::unit::{Bonus, BonusTemplate, UnitAttribute, UnitModifierType};
 use crate::opcodes::sc;
+use crate::server::GameServer;
+use crate::systems::skills::buffs;
+use crate::systems::skills::data::effects::{DamageEffect, HealEffect};
 use crate::test_support::TestClient;
 use crate::world::{Entity, WorldObject};
 
@@ -679,4 +682,480 @@ async fn damage_pipeline_percent_uses_wide_arithmetic_and_never_emits_negative_d
         assert_eq!(packet(&mut client, player.obj_id, npc.obj_id).0, expected);
         assert_eq!(npc.data().unit.hp, 1000_i32.saturating_sub(expected).max(0));
     }
+}
+
+/// The 2026-11-08 bot run's buff 399 ticks: a level heal (HealEffect 61, `level_md` 2) cast by an
+/// NPC whose native `LevelDps` is -8 (ability level 0) computed a negative value and sent an
+/// `SCUnitHealedPacket` of -1, removing one HP per tick. A heal without positive health must
+/// send nothing and change no HP; a positive heal still takes the normal path.
+#[tokio::test]
+async fn negative_level_heal_sends_no_packet_and_changes_no_hp() {
+    let negative_dps = |mut data: GameData| {
+        data.formulas = crate::systems::vehicles::stats::tests::formulas(
+            &[(1, "100000", 14, 0), (2, "1000", 15, 0), (3, "-8", 12, 0)],
+            &[],
+        );
+        data
+    };
+    let effect = crate::systems::skills::data::effects::HealEffect {
+        id: 61,
+        use_fixed_heal: false,
+        fixed_min: 0,
+        fixed_max: 0,
+        use_level_heal: true,
+        level_md: 2.0,
+        level_va_start: 0,
+        level_va_end: 0,
+        percent: false,
+        use_charged_buff: false,
+        charged_buff_id: 0,
+        charged_mul: 0.0,
+        slave_applicable: false,
+        ignore_heal_aggro: false,
+        dps_multiplier: 1.0,
+        actability_group_id: 0,
+        actability_step: 0,
+        actability_mul: 0.0,
+        actability_add: 0.0,
+    };
+
+    let (server, mut client, player, npc) =
+        skills::cast_validation_tests::fixture(negative_dps(fixture_data()));
+    let a = args((&player).into(), (&npc).into(), 1);
+    let hp_before = npc.data().unit.hp;
+    client.drain();
+    super::heal(&server, &effect, &a, None);
+    assert_eq!(healed_values(&mut client), Vec::<i32>::new());
+    assert_eq!(npc.data().unit.hp, hp_before);
+
+    // Positive `LevelDps` (the character formula, 100 in `fixture_data`) still heals.
+    let (server, mut client, player, npc) = skills::cast_validation_tests::fixture(fixture_data());
+    let a = args((&player).into(), (&npc).into(), 1);
+    npc.data().unit.hp = 500; // room below MaxHp for the heal
+    let hp_before = npc.data().unit.hp;
+    client.drain();
+    super::heal(&server, &effect, &a, None);
+    let values = healed_values(&mut client);
+    assert_eq!(values.len(), 1, "{values:?}");
+    assert!(values[0] > 0, "{values:?}");
+    assert!(npc.data().unit.hp > hp_before);
+}
+
+/// The 2026-11-08 bot run's `RestoreManaEffect 68: min > max` errors: NPC 21787 casting skill
+/// 18501 has the native `LevelDps` -8, and effect 68 (`level_md` 3, `level_va_start/end` 10)
+/// makes the "max" more negative than the "min". Not swapped columns; the caster has no positive
+/// range, so the effect is a no-op logged at debug. A player's positive range still restores.
+#[tokio::test]
+async fn negative_level_restore_mana_is_a_no_op_without_an_error() {
+    let effect = crate::systems::skills::data::effects::RestoreManaEffect {
+        id: 68,
+        use_fixed_value: false,
+        fixed_min: 0,
+        fixed_max: 0,
+        use_level_value: true,
+        level_md: 3.0,
+        level_va_start: 10,
+        level_va_end: 10,
+        percent: false,
+    };
+
+    let mut data = fixture_data();
+    data.formulas = crate::systems::vehicles::stats::tests::formulas(
+        &[(1, "100000", 14, 0), (2, "1000", 15, 0), (3, "-8", 12, 0)],
+        &[],
+    );
+    let (server, mut client, player, npc) = skills::cast_validation_tests::fixture(data);
+    let a = args((&player).into(), (&npc).into(), 1);
+    client.drain();
+    let (_, events) =
+        crate::test_support::capture_events(|| super::restore_mana(&server, &effect, &a));
+    assert_eq!(healed_values(&mut client), Vec::<i32>::new());
+    assert!(
+        events
+            .iter()
+            .all(|(level, message)| *level != tracing::Level::ERROR
+                || !message.contains("RestoreManaEffect")),
+        "{events:?}"
+    );
+
+    // Positive `LevelDps` restores mana normally.
+    let (server, mut client, player, npc) = skills::cast_validation_tests::fixture(fixture_data());
+    let a = args((&player).into(), (&npc).into(), 1);
+    client.drain();
+    super::restore_mana(&server, &effect, &a);
+    let values = healed_values(&mut client);
+    assert_eq!(values.len(), 1, "{values:?}");
+    assert!(values[0] > 0, "{values:?}");
+}
+
+/// The `value` of every `SCUnitHealedPacket` the client received (health or mana).
+fn healed_values(client: &mut TestClient) -> Vec<i32> {
+    client
+        .drain()
+        .into_iter()
+        .filter(|(op, _)| *op == sc::SCUnitHealedPacket)
+        .map(|(_, body)| {
+            // CastAction::Skill (0 + u32 id + u16 tl), unit caster (0 + BC), target BC,
+            // heal type, heal hit type, then the i32 value.
+            i32::from_le_bytes(body[16..20].try_into().expect("heal value"))
+        })
+        .collect()
+}
+
+/// An authored inverted range is a data error even when the computed maximum is <= 0, so the
+/// `min > max` error must not be swallowed by the negative-LevelDps no-op (fixed_min 100,
+/// fixed_max -200: `max <= 0 < min`, and the inversion is in the columns).
+#[tokio::test]
+async fn authored_inverted_restore_range_still_reports_the_error() {
+    let effect = crate::systems::skills::data::effects::RestoreManaEffect {
+        id: 69,
+        use_fixed_value: true,
+        fixed_min: 100,
+        fixed_max: -200,
+        use_level_value: false,
+        level_md: 1.0,
+        level_va_start: 0,
+        level_va_end: 0,
+        percent: false,
+    };
+    let (server, mut client, player, npc) = skills::cast_validation_tests::fixture(fixture_data());
+    let a = args((&player).into(), (&npc).into(), 1);
+    client.drain();
+    let (_, events) =
+        crate::test_support::capture_events(|| super::restore_mana(&server, &effect, &a));
+    assert_eq!(healed_values(&mut client), Vec::<i32>::new());
+    assert!(
+        events
+            .iter()
+            .any(|(level, message)| *level == tracing::Level::ERROR
+                && message.contains("RestoreManaEffect")),
+        "{events:?}"
+    );
+}
+
+/// The guards must work through the real NPC stats path, which produced the 2026-11-08 bug: an
+/// NPC caster's `LevelDps` comes from `npc_stats` (formula 29 evaluated with `ab_level = 0`), not
+/// from the player formula the other tests use.
+#[tokio::test]
+async fn npc_caster_with_negative_level_dps_gets_no_heal_and_no_restore() {
+    use crate::systems::npcs::npc::data::NpcTemplate;
+
+    let mut data = fixture_data();
+    data.formulas = crate::systems::vehicles::stats::tests::formulas(
+        &[
+            (1, "100000", 14, 0),
+            (2, "1000", 15, 0),
+            (3, "100", 12, 0),
+            (
+                29,
+                "( floor( ( ab_level + 2 ) / 3 ) * 24 - 8 ) * ( npc_template * npc_kind * npc_grade )",
+                12,
+                1,
+            ),
+        ],
+        &[(29, 2, 1, 1.0), (29, 3, 1, 1.0), (29, 4, 1, 1.0)],
+    );
+    data.systems.npcs.npc.templates.insert(
+        1,
+        NpcTemplate {
+            id: 1,
+            npc_template_id: 1,
+            npc_kind_id: 1,
+            npc_grade_id: 1,
+            ..Default::default()
+        },
+    );
+    let (server, mut client, player, npc) = skills::cast_validation_tests::fixture(data);
+    crate::systems::npcs::install_hooks(&server);
+    let npc_obj = WorldObject::from(&npc);
+    assert_eq!(
+        crate::systems::skills::stats::stat(
+            &server,
+            &npc_obj,
+            crate::systems::skills::stats::StatKind::LevelDps
+        ),
+        -8.0
+    );
+
+    let a = args(npc_obj, (&player).into(), 1);
+    let heal = crate::systems::skills::data::effects::HealEffect {
+        id: 61,
+        use_fixed_heal: false,
+        fixed_min: 0,
+        fixed_max: 0,
+        use_level_heal: true,
+        level_md: 2.0,
+        level_va_start: 0,
+        level_va_end: 0,
+        percent: false,
+        use_charged_buff: false,
+        charged_buff_id: 0,
+        charged_mul: 0.0,
+        slave_applicable: false,
+        ignore_heal_aggro: false,
+        dps_multiplier: 1.0,
+        actability_group_id: 0,
+        actability_step: 0,
+        actability_mul: 0.0,
+        actability_add: 0.0,
+    };
+    let player_hp = player.data().unit.hp;
+    client.drain();
+    super::heal(&server, &heal, &a, None);
+    assert_eq!(healed_values(&mut client), Vec::<i32>::new());
+    assert_eq!(player.data().unit.hp, player_hp);
+
+    let restore = crate::systems::skills::data::effects::RestoreManaEffect {
+        id: 68,
+        use_fixed_value: false,
+        fixed_min: 0,
+        fixed_max: 0,
+        use_level_value: true,
+        level_md: 3.0,
+        level_va_start: 10,
+        level_va_end: 10,
+        percent: false,
+    };
+    let (_, events) =
+        crate::test_support::capture_events(|| super::restore_mana(&server, &restore, &a));
+    assert_eq!(healed_values(&mut client), Vec::<i32>::new());
+    assert!(
+        events
+            .iter()
+            .all(|(level, message)| *level != tracing::Level::ERROR
+                || !message.contains("RestoreManaEffect")),
+        "{events:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fixed-damage DoT ticks.
+
+const DOT_BUFF: u32 = 9_100;
+const DOT_EFFECT: u32 = 9_101;
+const HEAL_DOT_BUFF: u32 = 9_102;
+const HEAL_DOT_EFFECT: u32 = 9_103;
+
+fn dot_data(effect: DamageEffect, duration: i32, tick: f64) -> GameData {
+    let mut data = fixture_data();
+    let skills = &mut data.systems.skills;
+    skills.add_effect(
+        skills::data::EffectKind::DamageEffect,
+        skills::data::EffectTemplate::Damage(Box::new(effect)),
+        DOT_EFFECT,
+    );
+    skills.add_buff(skills::data::BuffTemplate {
+        id: DOT_BUFF,
+        duration,
+        tick,
+        tick_effects: vec![skills::data::TickEffect {
+            effect_id: DOT_EFFECT,
+            target_buff_tag_id: 0,
+            target_no_buff_tag_id: 0,
+        }],
+        ..Default::default()
+    });
+    data
+}
+
+fn fixed_dot_data(total: i32) -> GameData {
+    dot_data(
+        skills::tests::damage_effect(DOT_EFFECT, total),
+        11_000,
+        1_000.0,
+    )
+}
+
+fn percent_dot_data() -> GameData {
+    let mut effect = skills::tests::damage_effect(DOT_EFFECT, 0);
+    effect.use_fixed_damage = false;
+    effect.use_percent_damage = true;
+    effect.percent_min = 10;
+    effect.percent_max = 10;
+    dot_data(effect, 10_000, 1_000.0)
+}
+
+fn fixed_heal_dot_data(total: i32) -> GameData {
+    let mut data = fixture_data();
+    let skills = &mut data.systems.skills;
+    skills.add_effect(
+        skills::data::EffectKind::HealEffect,
+        skills::data::EffectTemplate::Heal(HealEffect {
+            id: HEAL_DOT_EFFECT,
+            use_fixed_heal: true,
+            fixed_min: total,
+            fixed_max: total,
+            use_level_heal: false,
+            level_md: 0.0,
+            level_va_start: 0,
+            level_va_end: 0,
+            percent: false,
+            use_charged_buff: false,
+            charged_buff_id: 0,
+            charged_mul: 0.0,
+            slave_applicable: false,
+            ignore_heal_aggro: false,
+            dps_multiplier: 0.0,
+            actability_group_id: 0,
+            actability_step: 0,
+            actability_mul: 0.0,
+            actability_add: 0.0,
+        }),
+        HEAL_DOT_EFFECT,
+    );
+    skills.add_buff(skills::data::BuffTemplate {
+        id: HEAL_DOT_BUFF,
+        duration: 11_000,
+        tick: 1_000.0,
+        tick_effects: vec![skills::data::TickEffect {
+            effect_id: HEAL_DOT_EFFECT,
+            target_buff_tag_id: 0,
+            target_no_buff_tag_id: 0,
+        }],
+        ..Default::default()
+    });
+    data
+}
+
+/// Drive the real buff path: `apply_template` schedules the CREATED buff, and each
+/// `schedule_effect` reaches `time_to_time_apply` -> the effect. Returns the buff index.
+fn apply_tick_buff(
+    server: &GameServer,
+    caster: &WorldObject,
+    target: &WorldObject,
+    buff_id: u32,
+) -> u32 {
+    buffs::apply_template(
+        server,
+        server.game_data.systems.skills.buff(buff_id).unwrap(),
+        Some(caster),
+        &SkillCaster::Unit(caster.obj_id()),
+        target,
+        None,
+    );
+    target
+        .with_base_unit(|b| {
+            b.buffs()
+                .effects
+                .iter()
+                .find(|e| e.template.id == buff_id && !e.is_ended())
+                .map(|e| e.index)
+        })
+        .expect("buff applied")
+}
+
+fn tick_damage(server: &GameServer, target: &WorldObject, index: u32) -> i32 {
+    let before = target.with_unit(|u| u.unit().hp).unwrap();
+    buffs::schedule_effect(server, target, index, false);
+    before - target.with_unit(|u| u.unit().hp).unwrap()
+}
+
+fn tick_heal(server: &GameServer, target: &WorldObject, index: u32) -> i32 {
+    let before = target.with_unit(|u| u.unit().hp).unwrap();
+    buffs::schedule_effect(server, target, index, false);
+    target.with_unit(|u| u.unit().hp).unwrap() - before
+}
+
+/// 1.2 DamageEffect `fixed_min`/`fixed_max` are the **total** over the buff duration
+/// (client macro sub_398CFD40/sub_398CFFC0: `total_min_damage` is the fixed term,
+/// `min_damage` is that term / (duration / tick)). Buff 3910 ("Metal Poisoning",
+/// 11000 ms, 1000 ms tick, DamageEffect 3427 1800-2200) must therefore tick
+/// 1800-2200 x 1000/11000 = 164-200, not the whole range per tick.
+#[tokio::test]
+async fn damage_pipeline_fixed_dot_spreads_its_total_over_the_ticks() {
+    let (server, mut client, player, npc) =
+        skills::cast_validation_tests::fixture(fixed_dot_data(1_100));
+    {
+        let mut n = npc.data();
+        n.unit.hp = 5_000;
+        n.unit.max_hp = 5_000;
+    }
+    let caster = WorldObject::from(&player);
+    let target = WorldObject::from(&npc);
+    let index = apply_tick_buff(&server, &caster, &target, DOT_BUFF);
+    client.drain();
+    let ticks: Vec<i32> = (0..11)
+        .map(|_| tick_damage(&server, &target, index))
+        .collect();
+    assert_eq!(
+        ticks,
+        vec![100; 11],
+        "a fixed DoT tick is the total spread over the duration, not the full total"
+    );
+    assert_eq!(npc.data().unit.hp, 5_000 - 1_100);
+}
+
+/// The same tick scaling that the current non-fixed path applies must stay in place.
+#[tokio::test]
+async fn damage_pipeline_percent_dot_tick_keeps_the_existing_scale() {
+    let (server, mut client, player, npc) =
+        skills::cast_validation_tests::fixture(percent_dot_data());
+    let caster = WorldObject::from(&player);
+    let target = WorldObject::from(&npc);
+    let index = apply_tick_buff(&server, &caster, &target, DOT_BUFF);
+    client.drain();
+    let ticks: Vec<i32> = (0..10)
+        .map(|_| tick_damage(&server, &target, index))
+        .collect();
+    assert_eq!(ticks, vec![10; 10]);
+    assert_eq!(npc.data().unit.hp, 1_000 - 100);
+}
+
+/// The heal path applies the buff tick modifier after the fixed heal override
+/// (`HealEffect.Apply`); a fixed-damage DoT tick must produce the same share of its total.
+#[tokio::test]
+async fn damage_pipeline_fixed_dot_tick_matches_the_fixed_heal_tick() {
+    let (server, mut client, player, npc) =
+        skills::cast_validation_tests::fixture(fixed_heal_dot_data(1_100));
+    {
+        let mut n = npc.data();
+        n.unit.hp = 3_000;
+        n.unit.max_hp = 5_000;
+    }
+    let caster = WorldObject::from(&player);
+    let target = WorldObject::from(&npc);
+    let index = apply_tick_buff(&server, &caster, &target, HEAL_DOT_BUFF);
+    client.drain();
+    let ticks: Vec<i32> = (0..11)
+        .map(|_| tick_heal(&server, &target, index))
+        .collect();
+    assert_eq!(ticks, vec![100; 11]);
+    assert_eq!(npc.data().unit.hp, 3_000 + 1_100);
+}
+
+/// A buff trigger is a one-shot event, not one tick of the buff: its standalone fixed damage
+/// keeps the authored value even when the source buff carries tick effects (the previous
+/// fixed-override order had the same result). Only periodic buff ticks spread the total.
+#[tokio::test]
+async fn damage_pipeline_fixed_trigger_keeps_its_full_value() {
+    let (server, mut client, player, npc) =
+        skills::cast_validation_tests::fixture(fixed_dot_data(500));
+    let caster = WorldObject::from(&player);
+    let target = WorldObject::from(&npc);
+    let buff = server
+        .game_data
+        .systems
+        .skills
+        .buff(DOT_BUFF)
+        .unwrap()
+        .clone();
+    let mut source = EffectSource::from_buff(buff);
+    source.is_trigger = true;
+    let args = EffectArgs {
+        caster: Some(caster.clone()),
+        caster_caster: SkillCaster::Unit(player.obj_id),
+        target: Target::Obj(target.clone()),
+        target_caster: skills::types::SkillCastTarget::Unit(npc.obj_id),
+        cast: CastAction::Buff {
+            buff_id: DOT_BUFF,
+            owner_obj_id: npc.obj_id,
+            index: 0,
+        },
+        source,
+        skill_object: &skills::types::SkillObject::None,
+    };
+    let effect = skills::tests::damage_effect(DOT_EFFECT, 500);
+    client.drain();
+    damage(&server, &effect, &args, None);
+    assert_eq!(npc.data().unit.hp, 1_000 - 500);
 }

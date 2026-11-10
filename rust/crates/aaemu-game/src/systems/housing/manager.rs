@@ -32,6 +32,8 @@ pub const COPPER_PER_CERTIFICATE: f64 = 1_000_000.0;
 pub const BUFF_UNTOUCHABLE: u32 = 545;
 /// `BuffConstants.RemovalDebuff`.
 pub const BUFF_REMOVAL_DEBUFF: u32 = 2250;
+/// Unused 1.2 buff "Burning House" (30 fixed damage per second), applied with the removal debuff.
+pub const BUFF_BURNING_HOUSE: u32 = 39;
 /// `FactionsEnum.Monstrosity`.
 pub const FACTION_MONSTROSITY: u32 = 115;
 /// `Item.TaxCertificate` / `BoundTaxCertificate` / `AppraisalCertificate` (the appraisal item id
@@ -376,6 +378,34 @@ fn faction_or_null(server: &GameServer, faction_id: u32) -> u32 {
 // Create / CurrentStep / AddBuildAction
 // ---------------------------------------------------------------------------------------------
 
+/// The two castle "Defense Tower" designs of the 1.2 `housings` table: 119 "Nuian Defense Tower"
+/// and its Harani counterpart 169 (`housings.category_id = 2`, `hp = 600000`). The ids are data,
+/// not policy: the era profile only changes their max HP.
+pub const DEFENSE_TOWER_TEMPLATES: [u32; 2] = [119, 169];
+
+/// The effective max HP of a castle structure: the era profile's value when it has one,
+/// otherwise the template's `housings.hp`.
+///
+/// The Archeum Lodestone is the house with a `guard_tower_setting_id` (the 12 `housings` rows
+/// 139 and 184-192, 271, 272). `ServerProfile::lodestone_max_hp` and
+/// `ServerProfile::defense_tower_max_hp` carry the Trion Auroria-era values that are not in the
+/// `r208022` data (`HousingConfig` keys override them). Ordinary houses always keep their
+/// template value.
+pub fn structure_max_hp(server: &GameServer, template: &HousingTemplate) -> i32 {
+    let profile = server.config.world.profile;
+    let era = if template.guard_tower_setting_id != 0 {
+        server.config.housing.effective_lodestone_max_hp(profile)
+    } else if DEFENSE_TOWER_TEMPLATES.contains(&template.id) {
+        server
+            .config
+            .housing
+            .effective_defense_tower_max_hp(profile)
+    } else {
+        None
+    };
+    era.unwrap_or(template.hp)
+}
+
 /// `HousingManager.Create(templateId, factionId, worldInstance, objectId, tlId)`: a new house
 /// with the untouchable buff (not spawned, not registered). `None` for an unknown template.
 pub fn create(
@@ -418,8 +448,9 @@ pub fn create(
     h.all_action = template.all_actions();
     h.build_step_count = template.build_steps.len() as i32;
     h.tax = template.tax_or_zero() as i32;
-    h.unit.max_hp = template.hp;
-    h.unit.hp = template.hp;
+    let max_hp = structure_max_hp(server, template);
+    h.unit.max_hp = max_hp;
+    h.unit.hp = max_hp;
     h.unit.model_id = template.main_model_id;
     // Force public on always public properties on create
     if template.always_public {
@@ -439,6 +470,74 @@ pub fn discard_created_house(server: &GameServer, house: &HouseRef) {
         .ids
         .housing_tl
         .release_id(u32::from(house.data().unit.tl_id));
+}
+
+/// HP after the effective maximum moved from `old_max` to `new_max` (a construction step).
+pub fn construction_hp_after_step(hp: i32, old_max: i32, new_max: i32, max_hp: i32) -> i32 {
+    let hp = i64::from(hp) + i64::from(new_max) - i64::from(old_max);
+    hp.clamp(0, i64::from(max_hp.max(0))) as i32
+}
+
+/// Every effective maximum a house has while under construction (`house_collision_max_hp`
+/// for each step), computed with the same integer formula.
+fn construction_step_maxima(max_hp: i32, all_action: i32, step_count: i32) -> Vec<i32> {
+    if all_action <= 0 {
+        return Vec::new();
+    }
+    let denominator = i64::from(all_action) + 1;
+    (1..=step_count)
+        .map(|back| {
+            (i64::from(max_hp) / denominator * (denominator - i64::from(back)))
+                .clamp(0, i64::from(i32::MAX)) as i32
+        })
+        .collect()
+}
+
+/// Stored HP of an era-scaled structure (a lodestone or a defense tower whose effective maximum
+/// moved from the stored basis to the era value). `basis` is the max HP the row's `hp` was saved
+/// against (`housings.hp_basis`, or the template `housings.hp` for pre-era rows): scale by
+/// effective/basis so a full tower stays full, a damaged one keeps its fraction, and an
+/// already-scaled row (`basis == max_hp`) is left untouched. Leaves non-positive values alone.
+pub(crate) fn scale_loaded_structure_hp(stored: i32, basis: i32, max_hp: i32) -> i32 {
+    if stored <= 0 || basis <= 0 || max_hp <= 0 || basis == max_hp {
+        return stored;
+    }
+    (i64::from(stored) * i64::from(max_hp) / i64::from(basis)).clamp(0, i64::from(max_hp)) as i32
+}
+
+/// HP a house loads with. An unfinished, owned, ordinary house loads at its step maximum
+/// (a dead one stays at 0); a finished house
+/// keeps its stored HP (clamped to the maximum) unless the stored value is exactly a
+/// construction-step maximum of an owned, ordinary house: an older build clamped the HP to the
+/// step maximum on load and never raised it on completion. The flag is set when repaired.
+/// `template_hp` is the authored `housings.hp`: when the effective maximum differs (an
+/// era-scaled structure) the stored value is already proportionally scaled and the old-build
+/// construction-step repair does not apply.
+fn loaded_house_hp(
+    h: &crate::models::house::House,
+    stored: Option<i32>,
+    repairable: bool,
+    template_hp: i32,
+) -> (i32, bool) {
+    if h.current_step != -1 {
+        let step_max = crate::systems::ai::collision::objects::house_collision_max_hp(h).max(0);
+        return match stored {
+            // A dead house stays dead (resume_dead_houses finishes its removal), and ownerless
+            // or tower/fort houses keep the persisted value (their HP has its own authority).
+            Some(hp) if hp <= 0 || !repairable => (hp.clamp(0, step_max), false),
+            _ => (step_max, false),
+        };
+    }
+    let max_hp = h.unit.max_hp.max(0);
+    let hp = stored.unwrap_or(max_hp).clamp(0, max_hp);
+    if repairable
+        && h.unit.max_hp == template_hp
+        && hp < max_hp
+        && construction_step_maxima(h.unit.max_hp, h.all_action, h.build_step_count).contains(&hp)
+    {
+        return (max_hp, true);
+    }
+    (hp, false)
 }
 
 /// The `CurrentStep` setter: model, bound doodads (finished house) or their removal, and
@@ -464,9 +563,14 @@ pub fn set_current_step(server: &GameServer, house: &HouseRef, value: i32, loadi
     let changed = {
         let mut h = house.data();
         let changed = h.current_step != value;
+        let old_max = crate::systems::ai::collision::objects::house_collision_max_hp(&h);
         h.current_step = value;
         h.is_dirty = true;
         h.unit.model_id = model;
+        // The effective maximum grows with every construction step; HP follows by the same
+        // delta so a finished house is at full HP while real damage is kept.
+        let new_max = crate::systems::ai::collision::objects::house_collision_max_hp(&h);
+        h.unit.hp = construction_hp_after_step(h.unit.hp, old_max, new_max, h.unit.max_hp);
         changed
     };
     let manager = &server.systems.housing.manager;
@@ -829,6 +933,26 @@ fn set_house_buff(server: &GameServer, house: &HouseRef, buff_id: u32, on: bool,
             crate::world::now_ms(),
         );
         crate::systems::skills::buffs::add_buff(server, &obj, b, 0, 0);
+        if buff_id == BUFF_BURNING_HOUSE {
+            // Buff 39's 1.2 duration (99,999,999 ms) is a placeholder for an unused buff. The
+            // shared fixed-DoT rule reads the fixed 30 as the total over the buff duration
+            // (client macro sub_398CFD40), so the authored duration would spread it over 27.8 h
+            // and the house would never burn down. The abandoned-house deviation keeps the
+            // documented 30 HP/s by running the buff as a permanent (duration 0) ticker, like
+            // the removal debuff it follows; `remove_buff` still ends it with that buff.
+            obj.with_base_unit(|u| {
+                if let Some(e) = u
+                    .buffs_mut()
+                    .effects
+                    .iter_mut()
+                    .find(|e| e.template.id == BUFF_BURNING_HOUSE && !e.is_ended())
+                {
+                    e.permanent = true;
+                    e.duration = 0;
+                    e.count = -1;
+                }
+            });
+        }
     } else if has {
         crate::systems::skills::buffs::remove_buff(server, &obj, buff_id);
     }
@@ -839,9 +963,11 @@ pub fn set_untouchable(server: &GameServer, house: &HouseRef, on: bool) {
     set_house_buff(server, house, BUFF_UNTOUCHABLE, on, "Untouchable buff");
 }
 
-/// `SetRemovalDebuff(house, isDeteriorating)`.
+/// `SetRemovalDebuff(house, isDeteriorating)`. Deviation: the unused 1.2 "Burning House" buff
+/// follows the removal debuff so an abandoned house visibly burns down (see `PORTING.md`).
 pub fn set_removal_debuff(server: &GameServer, house: &HouseRef, on: bool) {
     set_house_buff(server, house, BUFF_REMOVAL_DEBUFF, on, "Removal Debuff");
+    set_house_buff(server, house, BUFF_BURNING_HOUSE, on, "Burning House");
 }
 
 /// `UpdateHouseFaction(house, factionId)`.
@@ -1236,6 +1362,10 @@ pub struct HouseRow {
     pub allow_recover: bool,
     /// None is a pre-health-persistence row; restore the authored construction maximum.
     pub hp: Option<i32>,
+    /// The maximum HP `hp` is relative to. `None`/`0` is a pre-era row saved against the
+    /// template `housings.hp`; the loader rescales only when this differs from the effective
+    /// maximum, then the next save writes the new basis.
+    pub hp_basis: Option<i32>,
 }
 
 /// The per-row part of `LoadPlayerHousing`: creates and registers the house (not spawned).
@@ -1265,7 +1395,7 @@ pub fn load_house_row(
             .transform
             .set_position(r.x, r.y, r.z, r.roll, r.pitch, r.yaw);
         h.unit.transform.instance_id = world.id;
-        h.unit.transform.zone_id = world.template.zone_id_at(r.x, r.y);
+        h.unit.transform.zone_id = world.zone_id_at(r.x, r.y);
     }
     let loading = server.config.world.use_persistent_house_doodads;
     set_current_step(server, &house, r.current_step, loading);
@@ -1278,8 +1408,40 @@ pub fn load_house_row(
         h.sell_to_player_id = r.sell_to;
         h.sell_price = r.sell_price;
         h.allow_recover = r.allow_recover;
-        let max_hp = crate::systems::ai::collision::objects::house_collision_max_hp(&h).max(0);
-        h.unit.hp = r.hp.unwrap_or(max_hp).clamp(0, max_hp);
+        let repairable = h.unit.owner_id != 0
+            && template.is_some_and(|t| t.hp > 0 && t.guard_tower_setting_id == 0);
+        let template_hp = template.map_or(h.unit.max_hp, |t| t.hp);
+        // The basis the saved HP is relative to; NULL/0 is a pre-era row (template value).
+        let basis = r.hp_basis.filter(|b| *b > 0).unwrap_or(template_hp);
+        let stored =
+            r.hp.map(|hp| scale_loaded_structure_hp(hp, basis, h.unit.max_hp));
+        let rescaled = basis != h.unit.max_hp;
+        let (hp, repaired) = loaded_house_hp(&h, stored, repairable, template_hp);
+        h.unit.hp = hp;
+        if repaired {
+            h.is_dirty = true;
+            tracing::info!(
+                "House {} (template {}): restored construction-time HP {:?} to {}",
+                r.id,
+                r.template_id,
+                r.hp,
+                hp
+            );
+        }
+        if rescaled {
+            h.pending_hp_basis = Some(basis);
+            // Persist the era-scaled value, so switching profiles does not rescale it again.
+            h.is_dirty = true;
+            tracing::info!(
+                "House {} (template {}): scaled stored HP {:?} from basis {} to {} for the era maximum {}",
+                r.id,
+                r.template_id,
+                r.hp,
+                basis,
+                hp,
+                h.unit.max_hp
+            );
+        }
     }
     if !server.systems.housing.manager.insert(&house) {
         tracing::error!(
@@ -1342,6 +1504,7 @@ pub fn attach_loaded_doodad(
         return false;
     };
     doodad.data().parent_obj_id = house.obj_id;
+    mark_client_parent(server, doodad);
     world.attach_child(&WorldObject::from(&house), &WorldObject::from(doodad));
     if server.config.world.use_persistent_house_doodads {
         let (template_id, attach_point) = {
@@ -1362,6 +1525,32 @@ pub fn attach_loaded_doodad(
         }
     }
     true
+}
+
+/// Whether `doodad` (owned by a house) is furniture: exactly what `decorate_house` counts and
+/// the 1.2 client's house decoration limit applies to.
+pub fn is_house_furniture(server: &GameServer, doodad: &DoodadRef) -> bool {
+    let (owner_type, template_id, item_template_id) = {
+        let d = doodad.data();
+        (d.owner_type, d.template_id, d.item_template_id)
+    };
+    owner_type == crate::models::doodad::doodad_owner_type::HOUSING
+        && server
+            .game_data
+            .systems
+            .housing
+            .decoration_for_item(template_id, item_template_id)
+            .is_some()
+}
+
+/// Sets `Doodad::client_unparented` for a doodad just parented to a house: crops, dropped
+/// backpacks and other non-furniture must not count toward the client's furniture limit
+/// (`HandleDoodadCreated` 0x390382D0 adds every house child to the decoration map that
+/// `CanDecorateHouse` 0x39327C50 limits). Bound doodads (attach point set) keep their parent.
+pub fn mark_client_parent(server: &GameServer, doodad: &DoodadRef) {
+    let unparent = doodad.data().attach_point == crate::models::unit::attach_point::NONE
+        && !is_house_furniture(server, doodad);
+    doodad.data().client_unparented = unparent;
 }
 
 /// `ReconcileBoundDoodads()`: spawns + saves missing bound doodads of finished houses and
@@ -1688,6 +1877,7 @@ fn row_from_house(h: &House, allow_infrastructure: bool) -> Option<HouseRow> {
         sell_price: h.sell_price,
         allow_recover: h.allow_recover,
         hp: Some(h.unit.hp.max(0)),
+        hp_basis: Some(h.unit.max_hp.max(0)),
     })
 }
 

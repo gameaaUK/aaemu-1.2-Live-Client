@@ -97,6 +97,9 @@ pub struct AppConfig {
     /// `Loot` (`Configurations/Loot.json`: party loot announcements).
     #[serde(rename = "loot")]
     pub loot: crate::systems::economy::config::LootAnnounceConfig,
+    /// `Mail` retention (`Configurations/Mail.json`; the 1.2 `mail_guide` windows).
+    #[serde(rename = "mail")]
+    pub mail: crate::systems::economy::config::MailConfig,
     /// `Quest` (Rust only: quest reward scaling, default off).
     #[serde(rename = "quest")]
     pub quest: crate::systems::quests::config::QuestConfig,
@@ -148,6 +151,9 @@ pub struct AppConfig {
     /// `Interaction` (`systems::npcs::config`: NPC interaction reach).
     #[serde(rename = "interaction")]
     pub interaction: crate::systems::npcs::config::InteractionConfig,
+    /// `Ai` (`systems::ai::config`, Rust only: NPC target selection / pull aggro).
+    #[serde(rename = "ai")]
+    pub ai: crate::systems::ai::config::AiConfig,
     /// `HeightMapsEnable` (C# default false; the shipped Config.json sets it to true).
     #[serde(rename = "heightmapsenable", deserialize_with = "lenient")]
     pub heightmaps_enable: bool,
@@ -186,6 +192,7 @@ impl Default for AppConfig {
             housing: Default::default(),
             crafting: Default::default(),
             loot: Default::default(),
+            mail: Default::default(),
             quest: Default::default(),
             music: Default::default(),
             client_data: ClientDataConfig::default(),
@@ -204,6 +211,7 @@ impl Default for AppConfig {
             social: Default::default(),
             dungeons: Default::default(),
             interaction: Default::default(),
+            ai: Default::default(),
             heightmaps_enable: false,
             physics: Default::default(),
             feature_set: Default::default(),
@@ -559,6 +567,35 @@ impl ServerProfile {
     pub fn sieges(self) -> bool {
         !matches!(self, Self::EuLaunch)
     }
+
+    /// The Archeum Lodestone max HP of the era, over the `r208022` `housings.hp` value
+    /// (1,000,000); `None` keeps the template value.
+    ///
+    /// `EuAuroria` is the NA Nov 2014 siege HUD's 4,100,000/4,100,000 bar
+    /// (`D:/aaemu-audits/video-evidence/siege-2014-11-30-ollo.md` §2.6, grade C; the same
+    /// Nov 2014 change is described in the period r/archeage thread "Wall HP went from 400k
+    /// to 1.2M and the lodestone went from 1M to 4M HP"). The value is a Trion Auroria
+    /// server balance change and is **not** in the `r208022` client data; the launch era had
+    /// no sieges, and `Kr12` keeps the template value.
+    pub fn lodestone_max_hp(self) -> Option<i32> {
+        match self {
+            Self::EuAuroria => Some(4_100_000),
+            Self::EuLaunch | Self::Kr12 => None,
+        }
+    }
+
+    /// The castle Defense Tower max HP of the era, over the `r208022` `housings.hp` value
+    /// (600,000); `None` keeps the template value.
+    ///
+    /// `EuAuroria` is the NA Nov 2014 target frame "Nuian Defense Tower" 1,500,000 HP
+    /// (`siege-2014-11-30-ollo.md` §1/§2.6, grade C). Like [`Self::lodestone_max_hp`] this is
+    /// a Trion Auroria server balance value, not a `r208022` data value.
+    pub fn defense_tower_max_hp(self) -> Option<i32> {
+        match self {
+            Self::EuAuroria => Some(1_500_000),
+            Self::EuLaunch | Self::Kr12 => None,
+        }
+    }
 }
 
 impl_config_enum!(ServerProfile {
@@ -680,6 +717,25 @@ pub struct WorldConfig {
     /// over independent NPC AI updates and relax strict ordering.
     #[serde(rename = "aiworkerthreads", deserialize_with = "lenient")]
     pub ai_worker_threads: u32,
+    /// `NpcSpawnScatterTrigger`: a spawning NPC that would land within this distance (m, 3D) of
+    /// another live NPC is scattered instead (see `systems::npcs::stacked_npcs`).
+    #[serde(rename = "npcspawnscattertrigger", deserialize_with = "lenient")]
+    pub npc_spawn_scatter_trigger: f32,
+    /// `NpcSpawnScatterMin`: inner radius (m) of the scatter ring.
+    #[serde(rename = "npcspawnscattermin", deserialize_with = "lenient")]
+    pub npc_spawn_scatter_min: f32,
+    /// `NpcSpawnScatterMax`: outer radius (m) of the scatter ring; `0` disables scattering.
+    #[serde(rename = "npcspawnscattermax", deserialize_with = "lenient")]
+    pub npc_spawn_scatter_max: f32,
+    /// `StackedNpcCheckSeconds`: interval of the stacked-NPC check; `0` disables it.
+    #[serde(rename = "stackednpccheckseconds", deserialize_with = "lenient")]
+    pub stacked_npc_check_seconds: u64,
+    /// `StackedNpcRadius`: NPCs closer than this (m, 3D) count as stacked.
+    #[serde(rename = "stackednpcradius", deserialize_with = "lenient")]
+    pub stacked_npc_radius: f32,
+    /// `StackedNpcMinSeconds`: how long a stack must persist before it is logged.
+    #[serde(rename = "stackednpcminseconds", deserialize_with = "lenient")]
+    pub stacked_npc_min_seconds: u64,
 }
 
 impl Default for WorldConfig {
@@ -723,6 +779,12 @@ impl Default for WorldConfig {
             npc_warm_retention_seconds: 60,
             npc_resident_service_npcs: true,
             ai_worker_threads: 1,
+            npc_spawn_scatter_trigger: 1.0,
+            npc_spawn_scatter_min: 1.5,
+            npc_spawn_scatter_max: 3.0,
+            stacked_npc_check_seconds: 60,
+            stacked_npc_radius: 0.5,
+            stacked_npc_min_seconds: 120,
         }
     }
 }
@@ -744,6 +806,8 @@ pub struct SpecialtyConfig {
     #[serde(rename = "ratioregentickminutes", deserialize_with = "lenient")]
     pub ratio_regen_tick_minutes: f64,
     #[serde(rename = "tradepackmaildelayinminutes", deserialize_with = "lenient")]
+    /// Delay of the trade-pack sale mail. The 1.2 client says the price plus 5 % interest
+    /// arrives after 22 hours (`ui_texts` 4743 / 6195); the C# default was 480 minutes.
     pub trade_pack_mail_delay_in_minutes: f64,
     /// `SpecialtyManager` negotiation ("bargaining") bonus, percent of the pre-interest sale
     /// price. The 1.2 client shows the bonus (`ui_texts` `sell_backpack_body2`,
@@ -768,7 +832,9 @@ impl Default for SpecialtyConfig {
             ratio_increase_per_tick: 5.0,
             ratio_decrease_tick_minutes: 1.0,
             ratio_regen_tick_minutes: 60.0,
-            trade_pack_mail_delay_in_minutes: 480.0,
+            // The 1.2 client says the trade-pack price, with 5 % interest, arrives by
+            // mail after 22 hours (`ui_texts` 4743 / 6195); the C# used 480 minutes.
+            trade_pack_mail_delay_in_minutes: 22.0 * 60.0,
             negotiation_bonus_percent: 0.0,
             scale_sale_labor_by_commerce: false,
         }
@@ -918,6 +984,15 @@ pub struct CurrencyValuesConfig {
     pub tick_amount: i32,
     #[serde(rename = "tickamountpremium", deserialize_with = "lenient")]
     pub tick_amount_premium: i32,
+    /// Loyalty only: tokens per full `hourly_minutes` of in-world play (0 = off).
+    #[serde(rename = "hourlyamount", deserialize_with = "lenient")]
+    pub hourly_amount: i32,
+    /// Loyalty only: minutes of in-world play per hourly grant (0 = off).
+    #[serde(rename = "hourlyminutes", deserialize_with = "lenient")]
+    pub hourly_minutes: i32,
+    /// Loyalty only: most hourly tokens an account may receive in one UTC day (0 = off).
+    #[serde(rename = "hourlydailymax", deserialize_with = "lenient")]
+    pub hourly_daily_max: i32,
 }
 
 impl CurrencyValuesConfig {
@@ -939,6 +1014,9 @@ impl Default for CurrencyValuesConfig {
             tick_minutes: 5,
             tick_amount: 0,
             tick_amount_premium: 0,
+            hourly_amount: 0,
+            hourly_minutes: 0,
+            hourly_daily_max: 0,
         }
     }
 }
@@ -1779,8 +1857,15 @@ mod tests {
                 id: 1
             }]
         );
+        // Mail.json: the 1.2 client's `mail_guide` windows.
+        assert_eq!(cfg.mail.read_retention_days, 5);
+        assert_eq!(cfg.mail.unread_retention_days, 30);
+        assert_eq!(cfg.mail.system_read_retention_days, 5);
+        assert_eq!(cfg.mail.system_unread_retention_days, 90);
+        assert!(!cfg.mail.delete_system_mail_with_attachments);
+        assert_eq!(cfg.mail.retention_grace_start_unix, 0);
         // Specialty.json, AccessLevels.json, CharacterSettings.json
-        assert_eq!(cfg.specialty.trade_pack_mail_delay_in_minutes, 480.0);
+        assert_eq!(cfg.specialty.trade_pack_mail_delay_in_minutes, 22.0 * 60.0);
         assert_eq!(cfg.access_level_of("help"), Some(0));
         assert_eq!(cfg.access_level_of("fly"), Some(50));
         assert_eq!(cfg.access_level_of("teleport"), Some(50));
@@ -1945,6 +2030,8 @@ mod tests {
         assert!(cfg.siege_calendar_enabled());
         assert!(cfg.auroria_claims_enabled());
         assert_eq!(format!("{}", cfg.world.profile), "EuAuroria");
+        assert_eq!(cfg.world.profile.lodestone_max_hp(), Some(4_100_000));
+        assert_eq!(cfg.world.profile.defense_tower_max_hp(), Some(1_500_000));
 
         let cfg = AppConfig::from_value(json!({ "World": { "Profile": "EuLaunch" } })).unwrap();
         assert_eq!(cfg.world.profile, ServerProfile::EuLaunch);
@@ -1952,6 +2039,8 @@ mod tests {
         assert!(!cfg.player_nations_enabled());
         assert!(!cfg.siege_calendar_enabled());
         assert!(!cfg.auroria_claims_enabled());
+        assert_eq!(cfg.world.profile.lodestone_max_hp(), None);
+        assert_eq!(cfg.world.profile.defense_tower_max_hp(), None);
 
         let cfg = AppConfig::from_value(json!({ "World": { "Profile": "Kr12" } })).unwrap();
         assert_eq!(cfg.world.profile, ServerProfile::Kr12);
@@ -1959,6 +2048,8 @@ mod tests {
         assert!(cfg.player_nations_enabled());
         assert!(cfg.siege_calendar_enabled());
         assert!(cfg.auroria_claims_enabled());
+        assert_eq!(cfg.world.profile.lodestone_max_hp(), None);
+        assert_eq!(cfg.world.profile.defense_tower_max_hp(), None);
 
         // An explicit flag wins over the profile in both directions.
         let cfg = AppConfig::from_value(json!({
@@ -2064,6 +2155,12 @@ mod tests {
         assert_eq!(cfg.world.npc_warm_retention_seconds, 60);
         assert!(cfg.world.npc_resident_service_npcs);
         assert_eq!(cfg.world.ai_worker_threads, 1);
+        assert_eq!(cfg.world.npc_spawn_scatter_trigger, 1.0);
+        assert_eq!(cfg.world.npc_spawn_scatter_min, 1.5);
+        assert_eq!(cfg.world.npc_spawn_scatter_max, 3.0);
+        assert_eq!(cfg.world.stacked_npc_check_seconds, 60);
+        assert_eq!(cfg.world.stacked_npc_radius, 0.5);
+        assert_eq!(cfg.world.stacked_npc_min_seconds, 120);
         // Binding is case-insensitive and accepts string values.
         let cfg = AppConfig::from_value(json!({
             "world": {
@@ -2072,7 +2169,13 @@ mod tests {
                 "NpcSpawnsPerTick": 8,
                 "npcwarmretentionseconds": "300",
                 "NpcResidentServiceNpcs": "False",
-                "AIWorkerThreads": "4"
+                "AIWorkerThreads": "4",
+                "NpcSpawnScatterTrigger": "2",
+                "npcspawnscattermin": 2.5,
+                "NpcSpawnScatterMax": "0",
+                "StackedNpcCheckSeconds": "30",
+                "StackedNpcRadius": 0.25,
+                "StackedNpcMinSeconds": "10"
             }
         }))
         .unwrap();
@@ -2082,6 +2185,12 @@ mod tests {
         assert_eq!(cfg.world.npc_warm_retention_seconds, 300);
         assert!(!cfg.world.npc_resident_service_npcs);
         assert_eq!(cfg.world.ai_worker_threads, 4);
+        assert_eq!(cfg.world.npc_spawn_scatter_trigger, 2.0);
+        assert_eq!(cfg.world.npc_spawn_scatter_min, 2.5);
+        assert_eq!(cfg.world.npc_spawn_scatter_max, 0.0);
+        assert_eq!(cfg.world.stacked_npc_check_seconds, 30);
+        assert_eq!(cfg.world.stacked_npc_radius, 0.25);
+        assert_eq!(cfg.world.stacked_npc_min_seconds, 10);
     }
 
     #[test]

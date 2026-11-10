@@ -53,6 +53,8 @@ pub mod water;
 #[cfg(test)]
 mod action_event_tests;
 #[cfg(test)]
+mod arc_lightning_tests;
+#[cfg(test)]
 mod buff_tests;
 #[cfg(test)]
 mod cast_validation_tests;
@@ -79,6 +81,8 @@ mod lizard_stun_flow_tests;
 #[cfg(test)]
 mod mana_regen_manager_tests;
 #[cfg(test)]
+mod player_skill_audit_tests;
+#[cfg(test)]
 mod quest_item_start_tests;
 #[cfg(test)]
 mod quest_machine_flow_tests;
@@ -88,6 +92,8 @@ mod reflect_tests;
 mod resurrect_tests;
 #[cfg(test)]
 mod resurrection_buff_tests;
+#[cfg(test)]
+mod resurrection_target_tests;
 #[cfg(test)]
 mod sc_unit_impulse_packet_tests;
 #[cfg(test)]

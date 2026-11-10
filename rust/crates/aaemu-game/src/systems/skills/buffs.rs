@@ -822,7 +822,7 @@ fn on_refreshed(server: &GameServer, owner: &WorldObject, b: &Buff, previous_cas
     combat::on_taunt_buff_refreshed(server, owner, b, previous_caster_obj_id);
     let now = now_ms();
     let Some(gen) = set_buff(owner, b.index, |e| {
-        if e.duration == 0 {
+        if e.duration == 0 && !e.permanent {
             e.duration = template.get_duration(e.ab_level);
         }
         e.tick = template.tick;
@@ -937,7 +937,7 @@ pub fn schedule_effect(server: &GameServer, owner: &WorldObject, index: u32, rep
             });
             start(server, owner, index);
             let Some((gen, delay)) = set_buff(owner, index, |e| {
-                if e.duration == 0 {
+                if e.duration == 0 && !e.permanent {
                     e.duration = template.get_duration(e.ab_level);
                 }
                 e.tick = template.tick;
@@ -1504,13 +1504,15 @@ fn time_to_time_apply(
             continue;
         };
         let skill_object = SkillObject::None;
+        let mut source = EffectSource::from_buff(template.clone());
+        source.buff_permanent = b.permanent || (b.duration == 0 && b.count == -1);
         let args = EffectArgs {
             caster: caster.cloned(),
             caster_caster: buff_skill_caster(b),
             target: Target::Obj(owner.clone()),
             target_caster: SkillCastTarget::Unit(owner.obj_id()),
             cast,
-            source: EffectSource::from_buff(template.clone()),
+            source,
             skill_object: &skill_object,
         };
         effects::apply(server, kind, eff, &args, None);
@@ -1518,7 +1520,7 @@ fn time_to_time_apply(
 }
 
 /// `BuffTemplate.DoAreaTick`.
-fn do_area_tick(
+pub(crate) fn do_area_tick(
     server: &GameServer,
     template: &Arc<BuffTemplate>,
     caster: Option<&WorldObject>,
@@ -1546,14 +1548,13 @@ fn do_area_tick(
         );
         return;
     };
-    let relation = SkillTargetRelation::from_raw(i64::from(template.tick_area_relation_id))
-        .unwrap_or(SkillTargetRelation::Any);
-    let units = super::relation::filter_with_relation(
-        server,
-        relation,
-        &Target::Obj(caster.clone()),
-        units,
-    );
+    let units = if template.tick_area_relation_id == super::relation::TICK_AREA_HOLDER_ALLIES {
+        super::relation::filter_holder_allies(server, owner, caster, units)
+    } else {
+        let relation = SkillTargetRelation::from_raw(i64::from(template.tick_area_relation_id))
+            .unwrap_or(SkillTargetRelation::Any);
+        super::relation::filter_with_relation(server, relation, &Target::Obj(caster.clone()), units)
+    };
     let data = &server.game_data.systems.skills;
     let cast = CastAction::Buff {
         buff_id: template.id,
@@ -1582,13 +1583,15 @@ fn do_area_tick(
                 continue;
             };
             let skill_object = SkillObject::None;
+            let mut source = EffectSource::from_buff(template.clone());
+            source.buff_permanent = b.permanent || (b.duration == 0 && b.count == -1);
             let args = EffectArgs {
                 caster: Some(caster.clone()),
                 caster_caster: buff_skill_caster(b),
                 target: Target::Obj(trg.clone()),
                 target_caster: SkillCastTarget::Unit(trg.obj_id()),
                 cast,
-                source: EffectSource::from_buff(template.clone()),
+                source,
                 skill_object: &skill_object,
             };
             effects::apply(server, kind, eff, &args, None);
@@ -2279,6 +2282,7 @@ fn execute_trigger(
                 buff: Some(template.clone()),
                 amount,
                 is_trigger: true,
+                buff_permanent: false,
                 use_damage_amount: t.use_damage_amount,
                 always_hit: false,
                 source_item: None,
@@ -2293,6 +2297,7 @@ fn execute_trigger(
                 buff: None,
                 amount: 0,
                 is_trigger: false,
+                buff_permanent: false,
                 use_damage_amount: t.use_damage_amount,
                 always_hit: false,
                 source_item: None,

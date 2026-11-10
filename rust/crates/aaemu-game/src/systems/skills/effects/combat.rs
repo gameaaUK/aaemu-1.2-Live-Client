@@ -447,11 +447,17 @@ pub(super) fn damage_with_aoe(
             ) as f32;
         });
     }
+    // 1.2 DamageEffect fixed_min/fixed_max are the total over the buff duration, not one
+    // tick: the client macro for `total_min_damage`/`total_max_damage` returns the fixed
+    // term undivided (10.x sub_398CFD40/sub_398CFE10), and `min_damage`/`max_damage`
+    // divide it by duration/tick (sub_398CFFC0/sub_398D00C0). The scale is therefore
+    // applied after the standalone fixed override below, exactly like HealEffect above
+    // (HealEffect.cs: fixed -> * tick_modifier) and like the pre-bd90e0b73 C# order.
+    let mut tick_modifier = 1.0f32;
     if let Some(b) = &args.source.buff {
         if !b.tick_effects.is_empty() {
-            if b.duration != 0 {
-                min = (f64::from(min) * (b.tick / f64::from(b.duration))) as f32;
-                max = (f64::from(max) * (b.tick / f64::from(b.duration))) as f32;
+            if b.duration != 0 && !args.source.buff_permanent {
+                tick_modifier = (b.tick / f64::from(b.duration)) as f32;
             }
             buffs::trigger_remove_on(server, &caster, BuffRemoveOn::DamageEtcDot, 0);
             buffs::trigger_remove_on(server, &trg, BuffRemoveOn::DamagedEtcDot, 0);
@@ -486,9 +492,16 @@ pub(super) fn damage_with_aoe(
     }
     // Preserve the existing standalone fixed-damage override. Combined fixed/percent
     // descriptors (4821, 4944, 6198, ...) contribute both terms to the base above.
-    if e.use_fixed_damage && !e.use_percent_damage {
+    let standalone_fixed = e.use_fixed_damage && !e.use_percent_damage;
+    if standalone_fixed {
         min = e.fixed_min as f32;
         max = e.fixed_max as f32;
+    }
+    // A buff trigger is a one-shot event, not a periodic tick, so its standalone fixed value
+    // stays whole; HealEffect likewise special-cases `IsTrigger` instead of the tick share.
+    if !(standalone_fixed && args.source.is_trigger) {
+        min *= tick_modifier;
+        max *= tick_modifier;
     }
     // Native 1.2 sub_3941B030 / sub_39354450: a buff source
     // uses BuffAttribute::Damage (3), including fixed damage; it is not a skill modifier.
@@ -550,12 +563,16 @@ pub(super) fn damage_with_aoe(
     // multiplies the already integer damage, truncates, then enforces minimum 1.
     // The final floor is unconditional in this landed-hit diagnostic, including
     // multiplier 1. Misses and immunity returned above; only opted-in plots scale.
-    let value = aoe_multiplier
+    let landed = aoe_multiplier
         .map_or(value, |multiplier| (value as f32 * multiplier) as i32)
         .max(1);
+    // Server policy: hits on an abandoned house remove a fixed share of its maximum HP. Applied
+    // before the packet, reflection and `reduce_current_hp` so the client sees the real damage.
+    // Life/mana steal keep using the unscaled hit, so striking an abandoned house is no heal.
+    let value = crate::systems::housing::abandoned_house_hit_damage(server, &trg, &caster, landed);
     let absorbed = ((final_damage * (1.0 - reduction_mul)) as i32).max(0);
-    let health_stolen = ((value as f32 * (e.health_steal_ratio as f32 / 100.0)) as i32).max(0);
-    let mana_stolen = ((value as f32 * (e.mana_steal_ratio as f32 / 100.0)) as i32).max(0);
+    let health_stolen = ((landed as f32 * (e.health_steal_ratio as f32 / 100.0)) as i32).max(0);
+    let mana_stolen = ((landed as f32 * (e.mana_steal_ratio as f32 / 100.0)) as i32).max(0);
     let caster_t = Target::Obj(caster.clone());
     let trg_t = Target::Obj(trg.clone());
     let test_drive = matches!(args.cast, CastAction::Buff { buff_id: 6151, .. });
@@ -614,7 +631,18 @@ pub(super) fn damage_with_aoe(
             );
         }
     }
-    if e.check_crime && relation_to(server, &caster_t, &trg_t) == RelationState::Friendly {
+    // Hitting yourself or your own mount / slave is never a crime (no Retribution, no evidence).
+    let own_unit = match (
+        owner_character(server, &caster),
+        owner_character(server, &trg),
+    ) {
+        (Some(c), Some(t)) => c.obj_id == t.obj_id,
+        _ => false,
+    };
+    if e.check_crime
+        && !own_unit
+        && relation_to(server, &caster_t, &trg_t) == RelationState::Friendly
+    {
         if !trg.with_base_unit(|b| b.buffs().check_buff(buff_constants::RETRIBUTION)) {
             unit_combat::set_criminal_state(server, &caster, true, &trg);
         }
@@ -807,7 +835,7 @@ pub fn heal(
     max = variable + level_max;
     let mut tick_modifier = 1.0f32;
     if let Some(b) = &args.source.buff {
-        if !b.tick_effects.is_empty() && b.duration != 0 {
+        if !b.tick_effects.is_empty() && b.duration != 0 && !args.source.buff_permanent {
             tick_modifier = (b.tick / f64::from(b.duration)) as f32;
         }
     }
@@ -887,6 +915,19 @@ pub fn heal(
     if e.percent && !args.source.is_trigger {
         let maximum = trg.with_unit(|u| u.unit().max_hp).unwrap_or(0).max(0);
         value = (i64::from(value) * i64::from(maximum) / 1000).clamp(0, i64::from(i32::MAX)) as i32;
+    }
+    // A heal that computes no positive health restores nothing: send no heal/points packet and
+    // leave the HP unchanged. The 2026-11-08 bot run's buff 399 ticks (HealEffect 61, level heal
+    // with the native NPC `LevelDps` of -8 at ability level 0) produced `SCUnitHealedPacket`
+    // values of -1 and *removed* one HP per tick.
+    if value <= 0 {
+        tracing::debug!(
+            effect = e.id,
+            target = trg.obj_id(),
+            value,
+            "HealEffect: no positive heal"
+        );
+        return;
     }
     let hit = if critical {
         HealHitType::CriticalHealHit
@@ -1062,6 +1103,33 @@ pub fn restore_mana(server: &GameServer, e: &RestoreManaEffect, args: &EffectArg
             * level_md
             + 0.5) as i32;
     }
+    // An authored inversion (`fixed_min > fixed_max` or `level_va_start > level_va_end`) is a
+    // data error and must still be reported even when the level term drives `max` to zero or
+    // below. Checked before the non-positive no-op, which only covers the mirrored C# NPC
+    // LevelDps bug (`ab_level` always 0 => -8, see systems/npcs/npc/stats.rs:167-168).
+    let authored_inverted = (e.use_fixed_value && e.fixed_min > e.fixed_max)
+        || (e.use_level_value && e.level_va_start > e.level_va_end);
+    if min > max && authored_inverted {
+        tracing::error!(
+            "RestoreManaEffect {}: min > max (ArgumentOutOfRangeException)",
+            e.id
+        );
+        return;
+    }
+    // A mana restore cannot produce a negative amount. RestoreManaEffect 68's
+    // `level_va_start/end` 10 makes the mirrored negative NPC LevelDps produce a "max" smaller
+    // than the "min" (2026-11-08 bot run: NPC 21787 casting skill 18501, 32 errors); this caster
+    // has no positive range, so the effect is a no-op (logged at debug, not error).
+    if max <= 0 {
+        tracing::debug!(
+            effect = e.id,
+            min,
+            max,
+            "RestoreManaEffect: no positive mana restore"
+        );
+        return;
+    }
+    min = min.max(0);
     let Some(mut value) = rand_int(min, max) else {
         tracing::error!(
             "RestoreManaEffect {}: min > max (ArgumentOutOfRangeException)",
@@ -1129,7 +1197,7 @@ pub fn mana_burn(server: &GameServer, e: &ManaBurnEffect, args: &EffectArgs<'_>)
     min += a;
     max += b;
     if let Some(bt) = &args.source.buff {
-        if !bt.tick_effects.is_empty() && bt.duration != 0 {
+        if !bt.tick_effects.is_empty() && bt.duration != 0 && !args.source.buff_permanent {
             min = (f64::from(min) * (bt.tick / f64::from(bt.duration))) as f32;
             max = (f64::from(max) * (bt.tick / f64::from(bt.duration))) as f32;
         }
