@@ -1121,12 +1121,12 @@ impl TeamManager {
             }
         }
         // An area invitation is answered like a named one; the invitation carries the team.
-        match owner_team {
-            None => {
-                // `inv.team_id == 0` here: the inviter had no team when the invitation was
-                // issued and still has none.
-                self.create_new_team(server, &mut st, &inv);
-            }
+        // Hang audit (#17): pure map work under the lock, everything that touches `data()`
+        // or `region()` after the guard is dropped.
+        let pending: Option<(Team, PlayerRef, usize, bool)> = match owner_team {
+            None => self
+                .create_new_team(server, &mut st, &inv)
+                .map(|t| (t, inv.target.clone(), 0, true)),
             Some(team_id) => {
                 let team = st.teams.get_mut(&team_id).expect("team");
                 if team.is_full() {
@@ -1135,36 +1135,50 @@ impl TeamManager {
                     st.invitations.remove(&inv.target.character_id);
                     return;
                 }
-                if let Some((slot, party)) = team.add_member(target) {
+                if let Some((slot, _party)) = team.add_member(target) {
                     self.cache_sync(team);
-                    let team = st.teams.get(&team_id).expect("added");
-                    target.send(joined_team_packet(server, team));
-                    set_in_party(server, target, true);
-                    target.send(SCTeamPingPosPacket {
-                        has_ping: true,
-                        position: team.ping_position,
-                        ins_id: 0,
-                    });
-                    let member = team.members[slot].as_ref().expect("added");
-                    team.broadcast(
-                        &SCTeamMemberJoinedPacket {
-                            team_id: team.id,
-                            member: member_info(server, member),
-                            party: party as i32,
-                        },
-                        target.character_id,
-                    );
-                    // Deviation (C#: the new member never joined the party / raid chat, so it
-                    // could talk into the channel but not hear it until its next login).
-                    if !team.is_party {
-                        raid_chat(server, team).join(target);
-                    }
-                    party_chat(server, team, target.character_id).join(target);
-                    refresh_team_member_obj_ids(team, target, false);
+                    Some((st.teams.get(&team_id).expect("added").clone(), target.clone(), slot, false))
+                } else {
+                    None
                 }
             }
-        }
+        };
         st.invitations.remove(&inv.target.character_id);
+        drop(st);
+        if let Some((pend, new_member, slot, is_new_team)) = pending {
+            if is_new_team {
+                self.finalize_new_team(server, &pend);
+            } else {
+                self.finalize_joined(server, &pend, &new_member, slot);
+            }
+        }
+    }
+
+    /// Post-lock finalize for a member added to an existing team (the original inline order).
+    fn finalize_joined(&self, server: &GameServer, pend: &Team, new_member: &PlayerRef, slot: usize) {
+        new_member.send(joined_team_packet(server, pend));
+        set_in_party(server, new_member, true);
+        new_member.send(SCTeamPingPosPacket {
+            has_ping: true,
+            position: pend.ping_position,
+            ins_id: 0,
+        });
+        let member = pend.members[slot].as_ref().expect("added");
+        pend.broadcast(
+            &SCTeamMemberJoinedPacket {
+                team_id: pend.id,
+                member: member_info(server, member),
+                party: Team::party_of(slot) as i32,
+            },
+            new_member.character_id,
+        );
+        // Deviation (C#: the new member never joined the party / raid chat, so it
+        // could talk into the channel but not hear it until its next login).
+        if !pend.is_party {
+            raid_chat(server, pend).join(new_member);
+        }
+        party_chat(server, pend, new_member.character_id).join(new_member);
+        refresh_team_member_obj_ids(pend, new_member, false);
     }
 
     /// Drops the invitations nobody answered within [`INVITATION_TIMEOUT_MS`] (the 500 ms tick
@@ -1215,7 +1229,7 @@ impl TeamManager {
     }
 
     /// `CreateNewTeam(activeInvitation)` (the caller checked both members under the same lock).
-    fn create_new_team(&self, server: &GameServer, st: &mut State, inv: &Invitation) {
+    fn create_new_team(&self, server: &GameServer, st: &mut State, inv: &Invitation) -> Option<Team> {
         if Self::team_id_by_unit(st, inv.owner.character_id).is_some()
             || Self::team_id_by_unit(st, inv.target.character_id).is_some()
         {
@@ -1225,28 +1239,37 @@ impl TeamManager {
                 inv.owner.character_id,
                 inv.target.character_id
             );
-            return;
+            return None;
         }
         let id = match server.ids.team.get_next_id() {
             Ok(id) => id,
             Err(e) => {
                 tracing::error!("{e}");
-                return;
+                return None;
             }
         };
         let mut team = Team::new(id, inv.owner.character_id, inv.is_party);
         if team.add_member(&inv.owner).is_none() || team.add_member(&inv.target).is_none() {
-            return;
+            return None;
         }
         st.teams.insert(id, team);
         let team = &st.teams[&id];
         self.cache_sync(team);
-        inv.owner.send(joined_team_packet(server, team));
-        set_in_party(server, &inv.owner, true);
-        inv.target.send(joined_team_packet(server, team));
-        set_in_party(server, &inv.target, true);
-        let ping = inv.owner.data().local_ping_position;
-        team.broadcast(
+        // Hang audit (#17): only pure map work stays under the team lock. The snapshot is
+        // returned and finalized by `reply_to_join_team` after the guard is dropped.
+        Some(team.clone())
+    }
+
+    /// Post-lock finalize for a freshly created team (the original inline order).
+    fn finalize_new_team(&self, server: &GameServer, pend: &Team) {
+        let owner = pend.members[0].as_ref().expect("member");
+        let target = pend.members[1].as_ref().expect("member");
+        owner.character.send(joined_team_packet(server, pend));
+        set_in_party(server, &owner.character, true);
+        target.character.send(joined_team_packet(server, pend));
+        set_in_party(server, &target.character, true);
+        let ping = owner.character.data().local_ping_position;
+        pend.broadcast(
             &SCTeamPingPosPacket {
                 has_ping: true,
                 position: ping,
@@ -1254,16 +1277,16 @@ impl TeamManager {
             },
             0,
         );
-        if !team.is_party {
-            raid_chat(server, team).join(&inv.owner);
-            raid_chat(server, team).join(&inv.target);
+        if !pend.is_party {
+            raid_chat(server, pend).join(&owner.character);
+            raid_chat(server, pend).join(&target.character);
         }
-        party_chat(server, team, inv.owner.character_id).join(&inv.owner);
-        party_chat(server, team, inv.target.character_id).join(&inv.target);
+        party_chat(server, pend, owner.character.character_id).join(&owner.character);
+        party_chat(server, pend, target.character.character_id).join(&target.character);
         // Trigger events (systems::instances dungeons).
-        crate::systems::instances::events::on_team_join(server, &inv.owner, team);
-        crate::systems::instances::events::on_team_join(server, &inv.target, team);
-        refresh_team_member_obj_ids(team, &inv.target, false);
+        crate::systems::instances::events::on_team_join(server, &owner.character, pend);
+        crate::systems::instances::events::on_team_join(server, &target.character, pend);
+        refresh_team_member_obj_ids(pend, &target.character, false);
     }
 
     /// `CreateSoloTeam(character, asParty)` (GM command `soloparty`).
@@ -1285,11 +1308,13 @@ impl TeamManager {
             return;
         }
         st.teams.insert(id, team);
-        let team = &st.teams[&id];
-        p.send(joined_team_packet(server, team));
+        // Hang audit (#17): finalize after the guard is dropped.
+        let pend = st.teams[&id].clone();
+        drop(st);
+        p.send(joined_team_packet(server, &pend));
         set_in_party(server, p, as_party);
         let ping = p.data().local_ping_position;
-        team.broadcast(
+        pend.broadcast(
             &SCTeamPingPosPacket {
                 has_ping: true,
                 position: ping,
@@ -1297,12 +1322,12 @@ impl TeamManager {
             },
             0,
         );
-        if !team.is_party {
-            raid_chat(server, team).join(p);
+        if !pend.is_party {
+            raid_chat(server, &pend).join(p);
         }
-        party_chat(server, team, p.character_id).join(p);
+        party_chat(server, &pend, p.character_id).join(p);
         // Trigger events (systems::instances dungeons).
-        crate::systems::instances::events::on_team_join(server, p, team);
+        crate::systems::instances::events::on_team_join(server, p, &pend);
     }
 
     /// `AskRiskyTeam(unit, teamId, targetId, riskyAction)`: leave, kick or dismiss.
@@ -1850,10 +1875,13 @@ impl TeamManager {
         // Cancel the zombie-team disband timer.
         team.all_offline_since_ms = None;
         team.change_status(unit);
-        let team = &st.teams[&team_id];
-        unit.send(joined_team_packet(server, team));
+        // Hang audit (#17): pure map work under the lock; finalize after the guard is dropped.
+        let pend = st.teams[&team_id].clone();
+        let slot = pend.index_of(unit.character_id);
+        drop(st);
+        unit.send(joined_team_packet(server, &pend));
         set_in_party(server, unit, true);
-        let others: Vec<TeamMemberInfo> = team
+        let others: Vec<TeamMemberInfo> = pend
             .members
             .iter()
             .flatten()
@@ -1863,29 +1891,29 @@ impl TeamManager {
         if !others.is_empty() {
             unit.send(SCTeamRemoteMembersExPacket { members: others });
         }
-        if let Some(idx) = team.index_of(unit.character_id) {
-            let member = team.members[idx].as_ref().expect("member");
+        if let Some(idx) = slot {
+            let member = pend.members[idx].as_ref().expect("member");
             let info = member_info(server, member);
-            team.broadcast(
+            pend.broadcast(
                 &SCTeamMemberJoinedPacket {
-                    team_id: team.id,
+                    team_id: pend.id,
                     member: info.clone(),
                     party: Team::party_of(idx) as i32,
                 },
                 unit.character_id,
             );
-            team.broadcast(
+            pend.broadcast(
                 &SCTeamRemoteMembersExPacket {
                     members: vec![info],
                 },
                 unit.character_id,
             );
         }
-        refresh_team_member_obj_ids(team, unit, true);
-        if !team.is_party {
-            raid_chat(server, team).join(unit);
+        refresh_team_member_obj_ids(&pend, unit, true);
+        if !pend.is_party {
+            raid_chat(server, &pend).join(unit);
         }
-        party_chat(server, team, unit.character_id).join(unit);
+        party_chat(server, &pend, unit.character_id).join(unit);
     }
 
     /// `UpdateAllTeams` (the 500 ms tick): zombie-team disband, then the remote-member sync
