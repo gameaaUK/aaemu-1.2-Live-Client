@@ -239,6 +239,7 @@ Each subsystem records its status here, in its own section only (see `CONTRIBUTI
 | Cannon fire aim: `BallisticPos` / `ArtilleryPos` targets, `vehicle_models` turret limits | `systems/skills/{skill,validation}.rs`, `systems/vehicles/data.rs` (`VehicleModel::clamp_turret_angles`) | deviation | **Deviation:** the C# `Skill.GetInitialTarget` mapped every `Pos` / `BallisticPos` / `ArtilleryPos` cast target through `SetInitialTarget`, whose non-position arm kept the caster's own position, and it never checked the target cone. The Rust refuses a Unit / Doodad target on `BallisticPos` / `ArtilleryPos` with `NO_TARGET` 0x9 (the 1.2 client's result for a missing target; the Lua bar, path B, sends a Unit target for cannons); a Position target is then held only to the skill's own `target_angle` cone, measured from the cannon's composed world facing (parent ship yaw + attach point). It does **not** refuse on `skills.pitch_angle` or the `vehicle_models` pitch / yaw limits: the client evaluates `CanUse` on the aim before it clamps the turret to those model limits (`FUN_394322f0` steps 7 then 8 -> `FUN_39425490`), and the spliced `CanUse` body shows no `pitch_angle` reader, so the model limits cannot block a shot (the aim preview's ballistic solve also starts at the `item_hand_r` muzzle, which the server does not reproduce). The model limits clamp the stored / relayed `CSTurretState` posture instead (see the `CSTurretStatePacket` row). A refused mount cast now keeps its own result even when a rider / operator skill is linked (the rider only runs after a successful mount skill). |
 | `Skill.EndChanneling` target buff (`ChannelingTargetBuffId`) | `systems/skills/{skill,buffs}.rs` (`end_channeling`, `finish_effect_by_skill`) | deviation | **Deviation:** the C# `Buffs.RemoveEffect(templateId, skillId)` raised the buff's `OnTimeout` triggers on every removal; the Rust removal skips them for explicit removals (dispels, a stopped channel; see the FISH escape in `buff_removal_tests.rs`). Quest item grants hang on that trigger (GainItem on buff 3896 of skill 18449 'Extract Earth Crystal', 4 s channel under a 6 s buff, and the other channeling-target-buff quest skills of the item triage), so a channel that **runs to its end** now ends the target buff the way its own timer would (ACTING -> FINISHED, Timeout triggers, removal). The data pairs a channel with a target buff of the very same length in 18 skills with a Timeout trigger (e.g. 14054 'Insert Anima Into Stopped Machine', buff 1728, 5 s each), so the buff's own timer and the end of the channel reach the Timeout together; taking the buff from ACTING is an atomic claim (`finish_effect_by_skill`, `schedule_effect`), the loser leaves the buff alone, and the Timeout runs once (before, a second `GainItem` or `NpcControlEffect` followed in about one channel in ten: `integration_tests::channel_and_target_buff_ending_together_fire_the_timeout_trigger_once`). A stopped / cancelled channel fires nothing (the C# granted the item then too). The caster-side `ChannelingBuffId` and buffs applied by skill effects (buff 1963 of 'Capture Crayfish') are unchanged: the latter expire on their own timer and fire Timeout already. |
 | `Skill.ApplyEffects` area selection for `target_selection` 2 (Target) | `systems/skills/skill.rs` (`apply_effects`) | deviation (C# bug fixed) | The C# built an area skill's targets from `GetUnitsAroundRadius`, which excludes its origin, and re-added the primary target only for selection 1 (Source), so Target-selected area skills with `application_method` 1 effects (Archery 'Concussive Arrow' 11933: "damage to all enemies within 6 m", selection 2, relation Hostile, radius 6) hit nothing without a bystander. The Rust adds the primary target to the area units when it is a unit, before the relation filter; Source and position targets are unchanged. Test: `target_selected_area_skill_hits_the_primary_target` (modifier_flow_tests.rs). |
+| `Skill.ApplyEffects` position-cast caster fallback ("Add origin in case of no targets and using a target position cast") | `systems/skills/skill.rs` (`apply_effects`) | deviation (C# bug fixed) | The C# added the caster to an area's target list whenever a position cast found no unit, without checking the template's `target_relation`. A Hostile area therefore took its own caster, and an effect with both `friendly` and `non_friendly` set (neither per-target effect gate skips it) landed on it. Owner report (2026-11-11): the Berserk Red Dragon Roar staff (item 28905, `use_skill_id` 27005 "Red Dragon's Meteor Strike": `target_type_id` 6 Pos, `target_selection_id` 2 Target, `target_relation_id` 4 Hostile, `target_area_radius` 3, `skill_effects` row 31667 = BuffEffect 12883, buff 8327 "Meteor Impact": stun and knock down) tripped its caster. The 1.2 tooltip says "Magic Damage to all enemies in a target area ... Also Trips all enemies hit" (`localized_texts`, `skills`/`desc` idx 27005), and `BaseUnit.CanAttack` returns false for a unit against itself. The Rust now checks `SkillTargetingUtil.IsRelationValid` for the caster before the fallback: Hostile and Others drop it; Any / Party / Friendly / Raid keep it, so a Friendly position heal with nothing in its radius still reaches the caster. 76 no-plot Hostile position skills (target types 6 / 11 / 13 / 14 / 15, radius > 0) carry both-flag effects; 68 of them can reach the fallback (selection Target / Location; the 8 Source-selection ones always keep the position itself as a target), among them the class skills Meteor Strike 10664 and Gods' Whip 23593 (their tooltips also say "enemies"). **Consequence:** on an empty Hostile area the effects that used the caster as a stand-in (SummonDoodad / SpawnDoodad / RemoveDoodad effects of about 21 skills, e.g. Meteor Strike's Stargrave 888, Throw Mining Bomb 12713, the seven cannon skills) no longer run; they never ran at the aimed point, only at the caster's feet. A consumable cast item (Mining Bomb 15242) is not consumed when nothing was hit. Skill chains and Source / SourceOnce effects are unchanged. **Inferred (no 1.2 server evidence):** that the 1.2 server applies nothing to a Hostile area's caster (the evidence is the 1.2 tooltip text and the C# `CanAttack` semantics). Tests: `systems/skills/self_hit_tests.rs` (unit cast, item cast through `CSStartSkill`, a hostile NPC in the radius hit while the caster is not, the Friendly fallback heal, the relation helper); the two hostile casts fail without the gate. |
 
 #### Raw attribute bounds and permanent pStats (2026-10-25)
 
@@ -1310,7 +1311,7 @@ Economy hooks (`server.systems.housing.hooks`): installed by `economy::bridges::
 | `SphereQuestManager`, `SphereQuest*`, `SphereGameData` (spheres, sphere_quests, `IsInsideAreaSphere`, `GetSphereIdFromQuest`) | `spheres.rs`, `data.rs` | done | `quest_sign_sphere.g` of `main_world`; one manager per server (500 ms tick). Other `sphere_*` tables not loaded (unused by quests). |
 | `AreaSphere` unit requirement (kind 35) of skills and quest components | `spheres.rs` (`inside_requirement_sphere`), `bridges.rs`, `engine.rs` (`EnvView`) | added | The C# `IsInsideAreaSphere` only tests the client sign spheres of the sphere's `sphere_quests` quest. 147 skill rows use kind 35; when that quest has no sign sphere at the requirement's place the skill can never be used. Tester report: quest 2273 "March of Respect" could not place its Ritual Offering Bundle (item 18638, skill 15204, `or_unit_reqs`: sphere 1152 OR doodad 3339 within `value2` / 1000 = 0.001 m): sphere 1152 ("Q2273...") links to quest 2907 (`sphere_quests` 660), which has no sign sphere at Prince Reander's Monument. The requirement now also passes inside the sphere's own `sphere_area_fill.json` area (1152: radius 6 m around the altar), for `SphereQuest` spheres only; the areas are not world-filtered (the callers have a position only; sphere ids are unique). Abandoning the quest destroying the bundle is the data (supply act 1822: `destroy_when_drop`). Test: `quests::tests::requirement_sphere_falls_back_to_the_shipped_area`. |
 | Imported quest sign spheres (`quest_sign_sphere_fill.json`) | `spheres.rs` (`load_sign_sphere_fill`), `mod.rs` (start), `app/Data/Worlds/*/quest_sign_sphere_fill.json`; converter `rust/tools/quest_sign_sphere_import/` | added | The 19 quests of `Docs/wiki/Quest-Audit.md` whose objective sphere has no 1.2 client sign sphere (1012, 1024, 1033, 1039, 1372, 1392, 1398, 1400, 1650, 1897, 5272, 5439, 5716, 5898, 5979, 6039, 6050, 6213, 6216). One offline converter reads the 10.x `world_server/quest_area_sphere.g` (`stype` = `spheres.id`) and the 10.x client `client/quest_sign_sphere.g` (`qtype` / `ctype`), both zone-local in the source, and writes **8 spheres in 7 quests** in world coordinates (`source_zone_origin * 1024 + local`, z as is; the loader uses fill rows as world and adds no origin): 1650 (main_world 142), 5716 (main_world 186), 5979 (instance_training_camp 198, two areas), 6039 / 6050 (instance_prologue 300), 6213 (main_world 144), 6216 (main_world 158). The other 12 quests are dropped with a reason: 1012 / 1024 / 1033 / 1039 because the 10.x `spheres` row was reused for another quest (`sphere_mapping_mismatch`; e.g. 10.x sphere 945 -> quest 5804 while 1.2 uses it for 1033), 1400 because its 10.x component id differs (7021/36416 vs the 1.2 7020), and 1372 / 1392 / 1398 / 1897 / 5272 / 5439 / 5898 because their sphere ids have no block in the 10.x files at all. 5716's second block is dropped because it lies in zone 159 while the quest is authored in zone 186; 6039 / 6050's second files are dropped because zone 348 does not exist in 1.2. Guards: the 10.x and 1.2 `spheres` / `sphere_quests` rows must name the same detail and quest, the 1.2 component must have a `QuestActObjSphere` / `QuestActCheckSphere` act for the same `sphere_id`, the zone must belong to the named 1.2 world and be open (`zones.closed = 'f'`), a 1.2 client sphere for the same (quest, component) is never overridden, and a 1.2 `mission_mission0.xml` `AreaSphere` with the same `value1` within 1.5 m must agree on the radius. The loader repeats the runtime guards, loads the file after the client spheres and rejects duplicates; the quest sphere triggers compare the sphere's `world_id` with the player's world (a main_world area no longer fires inside an instance). The 10.x client sign sphere file contributed no kept entry (its only matching old quests are in zones closed in 1.2), and the 10 contexts without components are untouched. Location note: the active manager/loader is `systems/quests/spheres.rs`; the world-side copy `systems/npcs/sphere_quest.rs` is not started (`start` is a no-op), so the fill is wired into the active path. |
-| Imported area spheres (`SCAreaChatBubble` 0x153, `SCAreaTeamMessage` 0x155, `SphereDoodadInteract`) | `spheres.rs` (`SphereArea`, `load_sphere_areas`, `tick_area_spheres`, `dispatch_doodad_interact`), `packets.rs` | added / INFERRED | Enter / leave of a `sphere_area_fill.json` area in the same 500 ms tick as the quest spheres (run first, the quest sphere code is unchanged): a `SphereBubble` row sends `SCAreaChatBubble(enter, player unit, sphere_detail_id)` and any row with a non-blank `team_msg` sends `SCAreaTeamMessage(enter, sphere id)` to that player; leave only when `enter_or_leave` is set. **INFERRED trigger and audience** (CAP-UI-7 / CAP-UI-6): the 1.2 client has the readers and handlers (`FUN_397b6330` / `FUN_391dc340`, `FUN_397b63b0` / `FUN_391dc460`) but no captured sender; `is_personal_msg` is true for all 67 shipped `team_msg` rows and the Rust sends to the player only (the non-personal audience is UNKNOWN). `SphereDoodadInteract` runs the enter `DoodadFuncAreaTrigger` row of the doodads inside the area / skill range (Sharpwind's Derelict Bridge; CAP-DOODAD-1). `SphereSkill` / `SphereSound` / `SphereBuff` areas load but have no effect (a separate content decision). A missing JSON file is an empty table; ids are re-guarded against the loaded `spheres` table. |
+| Imported area spheres (`SCAreaChatBubble` 0x153, `SCAreaTeamMessage` 0x155) | `spheres.rs` (`SphereArea`, `load_sphere_areas`, `tick_area_spheres`), `packets.rs` | added / INFERRED | Enter / leave of a `sphere_area_fill.json` area in the same 500 ms tick as the quest spheres (run first, the quest sphere code is unchanged): a `SphereBubble` row sends `SCAreaChatBubble(enter, player unit, sphere_detail_id)` and any row with a non-blank `team_msg` sends `SCAreaTeamMessage(enter, sphere id)` to that player; leave only when `enter_or_leave` is set. **INFERRED trigger and audience** (CAP-UI-7 / CAP-UI-6): the 1.2 client has the readers and handlers (`FUN_397b6330` / `FUN_391dc340`, `FUN_397b63b0` / `FUN_391dc460`) but no captured sender; `is_personal_msg` is true for all 67 shipped `team_msg` rows and the Rust sends to the player only (the non-personal audience is UNKNOWN). `SphereSkill` / `SphereSound` / `SphereDoodadInteract` / `SphereBuff` areas load but have no effect (a separate content decision). A missing JSON file is an empty table; ids are re-guarded against the loaded `spheres` table. |
 | `QuestActObjZoneKill.OnZoneKill` level window | `systems/quests/acts.rs` (`level_in_range`) | deviation | **Deviation:** a level bound of 0 is "unset". The 1.2 data has `lv_min_npc` / `lv_max_npc` = 0 / 0 on 103 of the 110 NPC-kill acts (`lv_min` / `lv_max` are the questor's window and differ from the NPC bounds on the 7 acts that set both), and the C# rejected every real victim against the raw 0..0 range, so those quests could never complete. The player-kill window uses the same rule. |
 | `QuestActObjZoneKill` team share | `systems/quests/acts.rs`, `events.rs` (`run_deferred`) | deviation | **Deviation:** only the original killer shares the kill (the `ObjTalk` / `ObjInteraction` guard). The C# re-delegated `OnZoneKill` from every receiver ("to avoid loops") and bounced between members holding the same quest without end. NPC deaths raise the event for each eligible party member, who all share it again, so in the C# a member counted the kill once directly and once per sharing member. **Deviation:** each member now counts a kill once per act. `Npc.DoDie` (`npcs/npc/death.rs`) notes the victim in the `direct_kill_credits` of everyone it hands a direct event (eligible players, the fallback killer, Tag Share contributors) before the first event is raised, and a team-shared `ObjZoneKill` ignores a victim in that list and counts a shared victim once per (quest, act) (`CharacterSkillState::claim_shared_kill_credit`, 30 s memory because object ids are reused). Team members out of range, who get no direct event, still receive the share (once). |
 | `QuestActObjZoneKill` PvP kills | `systems/skills/combat.rs` (`raise_pvp_zone_kill`, from `character_death_tail`) | deviation | **Deviation:** the C# only raised `OnZoneKill` from `Npc.DoDie` (`DoOnMonsterHuntEvents`), so the 16 `count_player_kill > 0` acts (e.g. quests 5982-5991) never progressed. A player killed by another player's hand (hostile relation, the same branch that awards PvP honor) now raises `ZoneKill` (zone group of the victim, killer and victim as `KillUnit`s) for the killer only; `team_share` acts hand it to the killer's team through the usual `TeamEvent`. Friendly-fire kills and mate / slave kills raise nothing. |
@@ -1476,7 +1477,7 @@ live acceptance remain pending.
 | `SusManager` | `systems/services/sus.rs` | done | `audit_char_sus` log + speed analysis. All 12 C# `LogActivity` sites are wired: crime / trial / coffer through `social::crime::sus_log`, `CSDestroyItem` (negative count) through `SusManager::log_activity_player_deferred` (`porting-md#10`). The 5 s `FinalizeTransform` caller runs from the move handler (see deviations). |
 | `GameData/Framework` (`GameDataManager`, `IGameDataLoader`, `GameDataAttribute`) | `data/mod.rs`, `systems::SystemsData::load` | done (by design) | The reflection-driven loader list is the explicit `GameData::load` + per-subsystem `Data::load`; `Load` / `PostLoad` order is the call order there. |
 | `Models/Tasks/SaveTask/SaveTickStartTask` | `managers/save.rs` | done (by design) | The periodic save is a Tokio interval instead of a `TaskManager` task (not counted in `GetQueueCount`). |
-| `Utils/{MathUtil, NumericExtensions, Converters/*, DB/HoldablesSchemaCheck}` | `utils/` | done | `Utils/DB/SQLite*` = `data::sqlite`, `Utils/IdManager` = `managers::id`. `SphereCommandUtil` / `QuestCommandUtil`: `services::commands::scripts::{sphere, quest_cmd}`. `utils/lock_watchdog` is Rust-only (the C# has nothing): condvar lock domains (`economy::operation_scope`, `npcs::spawn_lock`) poll instead of parking so a >= 2 s wait warns, a background thread flags a domain held >= 5 s with a waiter, and a trip dumps every thread's backtrace through a `gdb` child process (`AAEMU_LOCK_WATCHDOG_GDB`, `PR_SET_PTRACER_ANY` set at startup so yama `ptrace_scope = 1` allows the attach; throttled to one dump per minute). |
+| `Utils/{MathUtil, NumericExtensions, Converters/*, DB/HoldablesSchemaCheck}` | `utils/` | done | `Utils/DB/SQLite*` = `data::sqlite`, `Utils/IdManager` = `managers::id`. `SphereCommandUtil` / `QuestCommandUtil`: `services::commands::scripts::{sphere, quest_cmd}`. |
 
 #### Character rename (`SCCharacterRenamed` 0x05a, WP-AC2)
 
@@ -3461,27 +3462,11 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
     `record+1 != 0`) selects `revive_indun` / "Revive at the entrance" (ui_texts 3843/3844) vs
     the ordinary `revive` between `has_graveyard = t/f`; the exact `'f'` destination is
     **INFERRED** (no capture). `Dungeons.NoGraveyardUseReturnPortal` (default `true`) restores
-    the C# priestess-only path. Tests:
+    the C# priestess-only path; `has_graveyard = 't'` keeps the C# behaviour. Tests:
     `resurrect::tests::{no_graveyard_instance_uses_the_return_portal,
+    graveyard_instance_keeps_the_priestess_only_behaviour,
     no_graveyard_without_a_return_portal_uses_the_entry_position,
     config_off_keeps_the_priestess_behaviour_for_no_graveyard_instances}`.
-  * `has_graveyard = 't'` (every ordinary dungeon): **deviation from the C#**, which teleported
-    the corpse to the first Temple Priestess (template 502) plus a random 1-2 m offset and put
-    the character inside the statue. The 1.2 "Revive at the entrance" returns the character to
-    the instance's **arrival point** - the same `world_spawns.json` zone spawn the
-    enter-dungeon teleport uses (`worlds::zone_spawn_position`, no NPC lookup). No spawn row
-    falls back to an in-place revive with a warning, never to an NPC. Owner evidence (cloud
-    server, main `7b25bb833`): after release the character stood at the Priestess of Nui
-    (718.7 / 329.9 / 168.3), clipped into her model, while a retail 1.2 video shows the party
-    landing in the pool under the green portal with the priestess at its edge. Tests:
-    `resurrect::tests::{graveyard_instance_resurrects_at_the_zone_arrival_point,
-    graveyard_instance_without_an_arrival_point_revives_in_place}`.
-  * Sharpwind Mines' `world_spawns.json` row was moved from the end-of-run exit
-    (796.3 / 325.386 / 249.54; doodad 5723 at 804.1 / 327.7 / 248.1) to the start pool's green
-    portal (739.4 / 326.7 / 166.2; the other doodad 5723, inside the pond sound area
-    `cuttingwind_sound_Shape_262_dance1990_2`, x 722-759 / y 311-342). The enter teleport used
-    the exit, 80 m above the start. Test:
-    `data::world_templates::tests::shipped_sharpwind_arrival_point_is_the_start_pool`.
 * systems::skills: skill controllers and NPC displacements snap to the ground through the npcs
   heightmaps (`geo_data_height`); the wandering (fear) speed is the 7 m/s fallback (actor model
   stances not loaded); `Npc.StopMovement` writes the C# default stance / alertness; `OnMovement`
@@ -3574,7 +3559,6 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
 * systems::instances (2026-10-21, `CSInstanceLoaded` re-file): the reference 1.2 C# had the same gap - `LeaveDungeonInstance` / `LeaveSystemInstance` changed the transform and sent `SCLoadInstancePacket`, but `CSInstanceLoadedPacket` only sent `SCUnitStatePacket` and the time of day, so the client's emptied world stayed bare until the next move ran `Transform.FinalizeTransform` -> `AddVisibleObject`. Rust's `worlds::instance_loaded` now leaves the old instance's region grid (keeping the stale removal of its objects) and adds the character to the arrival instance's visibility grid, which sends the units / doodads / players in view and shows the character to them at once. A later C# commit (`ef0d41982`) fixed the same gap with `Transform.FinalizeTransform()` plus `ResendVisibleObjectsToCharacter(me, clientDroppedVisibility: true)`; that unconditional repaint could resend states, so Rust re-files through `add_visible_object`, which does nothing when the character is already filed in that region (a repeated `CSInstanceLoaded` or the next move sends nothing new). Tested by `instances::flow_tests::instance_return_refiles_character_and_sends_main_world_objects_without_movement`.
 * systems::instances (2026-11-10, same-instance zone load): a main-world `Return` gate cast in the main world (Brimblaze Tower's "To Upper / Lower Brimblaze Tower" circles 3404 / 3405, gates 306 / 307; Hadir Farm's Escape Magic Circle 3516, gate 316), and every other `SCLoadInstance` into the instance the character already stands in, empties the client's world too, but the character stays filed in the grid, so `add_visible_object` only sent the regions new to its 5x5 neighbourhood. Tester report: most mobs invisible after those portals until a relog; the tower top's return circle and Kimrei's Potion pickups (doodad 3363) sit in the arrival region, so "the return portal does not work" and "the quest item is not on the tower" were the same gap. `instance_loaded` now repaints (`resend_owner_mates_spawned` + `resend_visible_objects_to_character`, as after a cut scene) when a load was pending (`disabled_set_position`) and the character was already filed in the arrival instance; a cross-instance arrival and a repeated `CSInstanceLoaded` still send nothing twice. Test: `instances::flow_tests::return_to_a_nearby_main_world_gate_repaints_the_shared_neighbourhood`.
 * systems::instances (racing packets, 2026-11-05): `SCRaceCond` 0x1f6, `SCRacing` 0x1f7 and `SCRacingResult` 0x1f8 are defined from the 1.2 client readers (`FUN_397b88d0`: u8 rc, u32 type, u32 after; `FUN_397b8950`: u8 rc, u32 record, i32 v1; `FUN_397b0340`: i32 count, then `min(count, 10)` x {u32 type, u32 record} through `FUN_397a8870`), byte-exact tested. Nothing sends them yet: no 1.2 CS racing packet or join/leave Lua call exists, `race_track_shapes` carries no coordinates, and the meaning of `after` / `v1` / `record` is INFERRED only, so the race manager (WP-R2) and rank board (WP-R3) stay capture-pending (CAP-RACE-1). `SCRacingResultPacket` truncates to the 10 rows the client reads and warns. The C# had only the three opcode constants, no packet classes. The types stay in the opcode-coverage never-sent baseline until a sender lands.
-* systems::instances (entry rules for the EU 1.2 profile, 2026-11-10): the C# `IndunManager.CheckEntryAttemptCount` cap (3 entries per 4 hours, hard-coded) is now `Dungeons.EntryLimit` (`Enabled`, `Count` default 3, `WindowSeconds` default 14400). The owner's recollection of 2026-11-10 is that EU 1.2 had **no** dungeon entry limit (the "5 per dungeon" cap came later), so `Enabled` missing follows `World.Profile`: off for `EuAuroria`, on for `EuLaunch` / `Kr12`; the data's `EnterCount` 1000 rows (zone group 49 and the channel dungeons) stay unlimited. `Dungeons.RequireEntryItems` (default `true`) = `false` neither requires nor consumes `indun_zones.item_id`. `indun_zones.restore_item_time` (3600 s for zone groups 55, 62, 64, 66 and 76, which has no item; 0 elsewhere) now starts when a character leaves (exit door, kick / destroy, disconnect, closed-zone transport) a run that consumed the ticket; one re-entry of the same zone group within that window is free, and leaving that free return ends the ticket's grace (the next run charges). A run destroyed / aborted before the player arrives releases the charged ticket into the restore window instead of losing it. Memory only (a restart forgets it); the reading of the column is medium confidence (the 1.2 client never reads it and 10.x stores it unused - owner recollection, 2026-11-10). **Inferred (no 1.2 server evidence):** all of these rules: that EU 1.2 had no entry cap, that `restore_item_time` is a one-hour free re-entry window, that it is granted once per ticket, that leaving the free return ends the grace and that an aborted entry releases the ticket (owner recollection plus the data column; the 1.2 client never reads it and no 1.2 server code is available). **Behaviour change:** with none of the new keys set the default `EuAuroria` profile loses the 3 / 4 h cap, and the free return applies on every profile with no switch of its own (`RequireEntryItems: false` removes the ticket cost altogether). The fresh-entry check, the charge and the admission mark now sit in one function; on main they were already serialized by the dungeon's operations lock, so this is a restructure, not a race fix. Tested by `instances::flow_tests::{eu_auroria_profile_admits_a_fourth_entry_within_four_hours, eu_launch_profile_keeps_the_csharp_entry_limit, require_entry_items_false_needs_no_ticket, reentry_within_restore_item_time_does_not_consume_another_ticket, after_restore_item_time_a_new_ticket_is_consumed, one_ticket_covers_at_most_one_free_return, a_run_destroyed_before_arrival_does_not_swallow_the_ticket}` and `instances::tests::{entry_attempts_are_limited_within_four_hours, eu_auroria_has_no_dungeon_entry_limit_but_keeps_the_history, the_enter_count_1000_rows_stay_unlimited}`.
 
 * systems::vehicles: supersedes the phase-2 `CSMoveUnit` and `LeaveWorldTask` bullets above:
   slave / vehicle / mate moves, riding, standing on objects, the mate / slave logout handling
@@ -4647,50 +4631,6 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
   argument and the third `body(…)` argument, nothing else touched, idempotent) and marks them
   dirty so the next save persists the fix.
 
-* systems::npcs (instance trash respawn / `save_indun`, 2026-11-11): the C# loaded
-  `npc_spawners.save_indun` and never read it, so every dead dungeon NPC came back on its
-  `SpawnDelayMin/Max` (10 s on the Sharpwind rows) and the periodic refill also replaced it.
-  In 1.2 a run's trash stays dead. A death now freezes the whole placement for its run's
-  lifetime when the row is `save_indun = 't'` (366 authored dungeon spawners, e.g.
-  "11361: 칼바람폐광 슬라임" / spawner 12593) **or** when the spawner is a spawn-file placement
-  (`NpcSpawner::is_placement`, set by `SpawnManager::AddNpcSpawner`; not an event / tower /
-  summon spawner) inside a **per-run dungeon**: a live `Dungeon` with `is_system = false` and
-  `indun_zone.client_driven = false`. That covers the `save_indun = 'f'` rows such as the
-  Blackbeard assassin 11572 and named bosses, which a live check showed respawning 10 s after
-  death in a run. System / persistent instances (Mirage Isle, the Library wings, channels),
-  the client-driven prologue, battlefields (no `Dungeon`) and housing keep their respawn
-  rules - their `parent_world` only matters through the live `Dungeon` lookup
-  (`server.systems.instances.dungeon_of_world`), not the instance id alone.
-  `do_despawn` schedules no respawn, `despawn_with_respawn` and the `enable_respawn` group
-  partial timer are refused, and `do_spawn` / the activation tick do not refill
-  (`NpcSpawnerShared::saved_death`). A fresh dungeon creates new spawners, so the next run is
-  repopulated; scripted `do_event_spawn` still works. Owner evidence (cloud server): the
-  killed Sharpwind slimes kept respawning; a retail 1.2 video shows a fixed group around the
-  geysers that stays dead. Deviation from the C# (which respawned them). Tests:
-  `npcs::spawn_tests::{save_indun_spawner_does_not_respawn_a_dead_member,
-  instance_placement_without_save_indun_stays_dead,
-  system_instance_placement_still_respawns,
-  client_driven_instance_placement_still_respawns}`.
-* systems::quests / systems::npcs (Sharpwind opening chain, 2026-11-11): the C#
-  `DoodadFuncAreaTrigger.Use` only logged, and the sphere tick only handled bubbles /
-  team messages / accept-quest, so the Derelict Bridge never gave way. The 10.x
-  `DoodadAreaTriggerRuntime` shows the mechanism: the zone sends area edges (kind 21 =
-  `SphereDoodadInteract`, `value1` = `spheres.id`) and the world runs the doodad's
-  `DoodadFuncAreaTrigger` row and changes the phase. Rust now does the same from
-  `sphere_area_fill.json`: on entering a `SphereDoodadInteract` area it runs the enter row of
-  each doodad inside the area and within the authored skill's `max_range` (skill 11284 has
-  4 m), then `DoChangePhase`. Sharpwind sphere 1552 ("bridge collapse area", r 5 at the
-  bridge) contains only doodad 5058, whose row 11162 (`next_phase` 13148) swaps the rail
-  model for `rail_a_broken`. **INFERRED / capture-pending CAP-DOODAD-1:** the shipped
-  `sphere_doodad_interacts.doodad_family_id` (50000) cannot be resolved because the 1.2
-  compact `doodad_families` table is empty; the skill range and the sphere area bound the
-  candidates instead (a guess only if several doodads share the area). Tests:
-  `doodad::funcs::tests::area_trigger_func_advances_the_bridge_phase_for_a_player`,
-  `quests::sphere_doodad_tests::{crossing_the_bridge_sphere_advances_the_bridge_to_its_broken_phase,
-  a_player_outside_the_sphere_does_not_collapse_the_bridge}`. The geyser water level itself is
-  a client-side phase model (`water_switch1` -> `water_switch2`); the authored logic network
-  around it references doodads 5068 / 5071 / 5073 that no shipped spawn file places, so the
-  "water rises" transition remains a data gap (see the run report), not a code stub.
 * systems::npcs (doodad phase packet, 2026-11-03): the C# `CSChangeDoodadPhasePacket` only
   logged a warning, so a `DoodadFuncBubble` / `DoodadFuncOpenPaper` never advanced the phase. The
   1.2 client sends the packet itself once its own bubble / paper UI finishes, with body
@@ -5425,8 +5365,8 @@ and in NPC wandering / buff remaining times.
   `dominion_auction_post_marker_round_trips_through_its_row` (MySQL).
   The rest of the dominion / siege work from the round-2 research (`siege-social-2.md`) is
   open: the offense ticket purchase WP-SD5 (CAPTURE-BLOCKED:
-  `doodad_func_purchase_siege_tickets` has no rows). Siege hostility (WP-SD7) is implemented
-  from the 10.x relationship engine; see the siege-hostility bullet below. The siege-shop period / side
+  `doodad_func_purchase_siege_tickets` has no rows) and siege hostility WP-SD7 (decision-blocked:
+  no evidence shows how retail made the two sides attackable). The siege-shop period / side
   gate WP-SD4a is implemented behind `Housing.SiegeShopGate` (default off; the rule is
   INFERRED from the pack names, capture-pending).
   Known, not fixed:
@@ -5648,127 +5588,6 @@ and in NPC wandering / buff remaining times.
   `siege_shop_gate_refuses_non_participants_during_the_siege`,
   `siege_shop_gate_off_keeps_both_packs_selling_at_any_time_to_anyone` and the config binder.
   Live capture of the restriction and side rule is still pending.
-* systems::housing / systems::skills (siege hostility, 2026-11-10): the two siege sides are
-  hostile inside a running siege's area. Rule: the 10.x common relationship engine's siege
-  branch (`verify-claims-10x.md` claim 2: dispatcher `sub_39CC17B0`, `Z:2790654-2790950`;
-  `sub_390E19B0` -> `sub_39CC3BF0` -> `sub_39CC3110`, `Z:362920-362975` / `Z:2792862-2792880`)
-  runs only while the siege period is active and both units lie inside the siege area; each
-  unit is mapped to a party by its owner character's expedition (defender expedition /
-  attacker expedition), yielding same party friendly, two different attacker parties neutral,
-  otherwise hostile, and either unit in no party falls through to the normal faction / zone
-  rules. The 10.x enum numbers the running siege 3 and the 1.2 client numbers it 4
-  (`siege.md` 1.2); the Rust keys on the active window, so the period gate is the same. The
-  per-attack check reads a small per-zone `SiegeAreaCache` (rebuilt once a second by
-  `seals::reconcile`) instead of cloning a `DominionState`, does the party mapping before any
-  world lookup, and picks its clock like `DominionManager::tick_dual` (the calendar / GM test
-  clock for a calendar materialisation, the real clock for a GM schedule; a GM-clock test
-  pins it). The 1.2 siege record carries one attacker expedition, so the neutral branch is
-  reachable only through the pure `classify` helper (`hostility.rs`); it is kept and tested
-  because it is part of the evidenced rule. The area is the lodestone's
-  `guard_tower_settings.radius_siege` circle or the bound offense HQ's `radius_offense_hq`
-  circle (`siege_area.rs`; `sub_39695460`'s two circles). The check sits in
-  `skills::relation::can_attack` after the Peace, no-PvP and own-mount refusals, so it can
-  never weaken those protections (a Peace/no-PvP test pins the order). NPCs, position targets
-  and non-participants are unchanged. Deviation from `siege.md` WP-S9's earlier "no evidence"
-  note: the rule is now implemented from the 10.x engine and the owner's flow source; no 1.2
-  zone binary exists to confirm the mechanism in 1.2 (capture-pending). Tests:
-  `hostility_tests::{attackers_and_defenders_are_hostile_inside_the_running_siege_only,
-  the_same_party_is_friendly_inside_and_the_circle_gate_preserves_faction_rules,
-  a_second_attacker_party_would_be_neutral,
-  the_calendar_clock_arms_the_siege_relation,
-  peace_and_no_pvp_protections_still_refuse_the_siege_attack,
-  a_non_participant_is_not_made_hostile_by_the_siege}`; the first two were mutation-checked
-  against the removed call site and the calendar-clock test against the real-clock-only
-  fallback.
-* systems::housing (siege participant seals, 2026-11-10): an accepted roster entry is handed
-  the side's seal item from `siege_zones` (`defense_ticket_id` / `offense_ticket_id`; items
-  21313-21320 / 28170-28173, category 120, not sellable, `price`/`honor_price` 0, 240-minute
-  absolute lifetime) and loses it when the siege ends or the entry leaves. The flow source is
-  the same period source as the hostility row (IGN 2014-09-26 "Castles" and Total ArcheAge
-  2014-11-20, grade C): the game "selects from the eligible participants for Attackers and
-  Defenders up to the allotted limits"; the 1.2 client has no siege-participation CS
-  (`siege.md` 0), so the roster acceptance is the selection point. Grant: both roster-join
-  paths (`/joinsiege` and `/dominion register`) and a sweep at the Scheduled -> Active
-  transition (`tick_once`); a character that already holds the item (the defence
-  reinforcement skill 16975 grants the same defence seal) gets no duplicate and stays
-  untracked. `seals::reconcile` in the 1-second participant tick then (a) re-grants a missing
-  seal to every online roster member of an unfinished siege (offline at registration or at
-  the start, a GM registration of an offline character, a full bag whose first grant failed,
-  or the 240-minute expiry during the siege; `holds` keeps the sweep idempotent) and (b) takes
-  one seal back once the siege record is finished (an end or a cancel) or the character left
-  its roster entry; a warmup / still-scheduled record keeps it (the first live run caught the
-  earlier active-only check taking the seal back a second after the join, and the fix has its
-  own test). A seal-action lock serialises the grant with the removal, and the removal
-  re-reads the current roster and the held item under it, so a leave and rejoin cannot race
-  the take into removing the rejoined seal. An offline character keeps the item for its
-  authored lifetime (the backstop), and the runtime grant set is deliberately not persisted
-  (after a restart the lifetime is the only cleanup). Grant uses
-  item task 42 (`SkillEffectGainItem`, the existing verified ticket-grant task in
-  `skills/effects/special/items.rs`); the removal uses the ordinary consume path. The retail
-  grant/removal trigger and packet are UNKNOWN (no 1.2 capture); this is the owner's
-  participant-list rule. Tests:
-  `seals_tests::{a_selected_participant_receives_the_side_seal_once,
-  the_roster_sweep_hands_the_seal_to_every_online_member,
-  the_seal_is_taken_back_after_the_siege_ends_or_the_member_leaves,
-  a_scheduled_roster_keeps_the_seal_until_the_siege_ends,
-  reconcile_hands_a_missing_seal_back_to_an_online_member,
-  reconcile_grants_to_a_member_who_was_offline_at_registration,
-  a_rejoin_before_the_removal_keeps_the_seal,
-  an_already_held_reinforcement_seal_is_not_duplicated_or_revoked,
-  an_offline_member_keeps_the_item_for_its_authored_lifetime_backstop,
-  the_grant_is_client_visible_as_an_item_task}` and the command flow test
-  `joining_hands_the_side_seal_and_the_end_of_the_siege_takes_it_back`; the grant and the
-  reconcile removal were mutation-checked.
-* systems::housing (siege non-participant eviction, 2026-11-10): while a siege runs, a
-  character inside the siege area that is not on its roster is moved out. Evidence is the
-  owner's flow source (IGN 2014-09-26 "Castles"; Total ArcheAge 2014-11-20, grade C): "only
-  designated participants can enter" the perimeter and "those who do not qualify ... are
-  transported out of the siege perimeter when it begins". The 1.2 client texts contain no
-  separate warning before the removal (checked `ui_texts` for the siege keys), so the forced
-  `SCTeleportUnitPacket` carries the error in its error-message field: 446
-  `SIEGE_NOT_PARTICIPANT` (ui_texts 2505, the id the owner quote calls "Not a siege
-  participant"). Destination: the existing `PortalManager.GetClosestReturnPortal`
-  (`npcs::portal::closest_return_portal`), then the character's saved `main_world_position`,
-  and only when the destination is outside the area; no safe point leaves the character in
-  place with a warning. The sweep runs once a second in the participant tick (never under the
-  housing operation lock), reads the same per-zone `SiegeAreaCache` and clock as the hostility
-  rule, skips dead characters and a character with a teleport already pending. Before the
-  teleport it runs `Character.ForceDismount` (`vehicles::force_dismount`, the
-  `PrefabChanged` call the move guard / jail move / GM teleport use), so a rider, driver or
-  transfer passenger is not moved while attached to the mount or vehicle. **Policy,
-  capture-pending:** GMs are not exempt (the rule is applied literally), and the exact retail
-  destination/teleport reason (`TeleportReason.MoveToLocation` 14) is chosen from the
-  server's existing forced-teleport paths. Tests:
-  `siege_area_tests::{a_non_participant_inside_the_circle_is_moved_to_the_return_point,
-  a_non_participant_outside_the_circle_or_outside_the_running_siege_is_kept,
-  an_unregistered_defender_expedition_member_is_still_evicted,
-  a_pending_teleport_or_a_dead_character_is_not_moved_again,
-  the_calendar_clock_moves_the_siege_area_window,
-  a_mounted_non_participant_is_dismounted_before_the_move,
-  the_area_rule_matches_the_hostility_gate}`; the participant-keep assertion and the area
-  gate were mutation-checked.
-* systems::housing (siege flow audit, 2026-11-10, owner's source vs the code): the owner's
-  flow points were checked against the implementation and the 1.2 data. Auction scroll: the
-  automatic camp-lot posting (WP-SD1c, `auction_post.rs`) matches "every 3 weeks, starting bid
-  500 gold" - the lot is the zone's `declare_item_id`, the start bid is the item `price`
-  5,000,000 copper = 500 gold, the cycle is the three-week pair rotation, one lot per
-  castle in its week (`round6-siege.md` 1, the WP-SD1c bullet above). Placed scroll: the camp
-  use (WP-SD2b, `declare.rs`) spawns the authored camp 4307, binds it as the offense HQ
-  (WP-SD2c) and the respawn path uses that HQ (`headquarters::respawn_portal`); the camp's
-  phase funcs carry the `DoodadFuncClout` safe zone (`npcs/doodad/phase_funcs.rs`), so the
-  attackers' respawn / safe area is implemented. Numbers: 70 attackers vs 50 defenders and
-  the +20 reinforcement wave are implemented from `siege_settings` and
-  `siege_zones.reinforce_defense_delay_mins` = 20 (`reinforce.rs`); the owner's 1.2 flow
-  source says 30 minutes and a later forum note about an hour, but the shipped data and the
-  2014-11-30 siege video (`D:/aaemu-audits/video-evidence/siege-2014-11-30-ollo.md`) show the
-  20-minute wave, so the data is kept. Wall breach: castle walls/gates are destructible
-  fortification houses (WP-SD3 fort work, `fort.rs` + `can_attack_tower`); there is no
-  separate "at least one wall breached" gate. **Missing:** the inner "crystal"/"sword pillar"
-  object (no such 1.2 data row is identified) and the respawn-point flip between the two
-  teams after it is destroyed; the current respawn always uses the character's own side's HQ.
-  Tower channel: the destroyed lodestone becomes engravable and the 5-minute uninterrupted
-  channel captures the territory (`ENGRAVING_MIN_DURATION_MS`, `runtime.rs`). The two missing
-  flow points have no evidence in the 1.2 data yet and are recorded here instead of invented.
 * systems::housing (siege result achievements, WP-SD6a, 2026-11-05): a finished siege credits
   `char_records` kinds 57/59 to the attacking roster and 58/60 to the defenders with
   `value1 = zone_group_id` (mapping EVIDENCED from the authored records and the Korean
@@ -8160,36 +7979,8 @@ changed; each one is a real behaviour difference, not a deliberate deviation.
   exchange (0 rows) and buy-fish model rows (prefab strings), `gem_visual_effect_id` (the
   client loads the effect), mate `SpawnEffect` rows (the 4 unreachable rows above), slave
   customizing styles (`slave_customizings` is client-loaded; one customizable slave), radar
-  shipyards (no 1.2 shipyard list wire format) and glider tuning (`gliding_*`, `ag_stance`).
-* **Gimmick collision skills are server-detected contact hits (2026-11-10).** The owner
-  decision of 2026-11-06 (leave them) is reversed: in the 50 ms gimmick tick a gimmick whose
-  template has `collision_skill_id` and whose speed reaches `collision_min_speed` fires that
-  skill (`systems/npcs/gimmick/manager.rs::collision_tick`). The 1.2 client has no gimmick
-  packet (only SC 0x13c-0x141), so the server detects the touch, as retail's zone process did
-  (`ZWGimmickCollided`). One touch fires one skill, not one per touched unit: the collision
-  skills are area skills (18717 r20, 14649 r30, ...), so a tick casts once (from the first
-  newly touched unit; position-targeted skills center on the gimmick) and latches every unit
-  the firing covers (the skill's area radius around the gimmick plus every touched unit) so a
-  unit already hit by a firing never triggers another. A `disappear_by_collision` gimmick fires
-  once in total and despawns (22 of the 30 contact templates; the other 8 keep rolling). The
-  `gimmicks` table has no size / radius column and a gimmick has no actor `model_id`, so the
-  contact radius is the documented 1.5 m constant plus the touched unit's actor radius.
-  `disappear_by_collision` and `collision_unit_only` are read from their shipped `'t'`/`'f'`
-  text form (`GetBoolean(fromString: true)`); the C# `GetBoolean` read both as false and never
-  used them. Terrain contact is not simulated (the motion has no gravity / ground), so only
-  unit touches trigger the skill or despawn and `collision_unit_only` changes nothing.
-  `SpawnGimmickEffect` velocity / angular velocity are authored in the caster's local frame
-  (forward +Y, up +Z) and are rotated by the caster's yaw at spawn; all nonzero shipped rows
-  use coordinate type 2. Authored motion stops after 30 s or 200 m and an effect/doodad gimmick
-  that leaves the world grid despawns; a stationary gimmick sends no movement packets and a
-  spin-only one is limited to 5 Hz (the client queues and interpolates `SCGimmickMovement`).
-  The gimmick's faction is copied from the casting unit at spawn (the doodad spawn path keeps
-  its authored `faction_id`), so friendly/hostile collision effects land on the right side.
-  Delayed skills (`skill_id` / `skill_delay`) and `Gimmick.StopMovement` cast from the gimmick
-  at its current position with the gimmick as source; the C# used the spawner unit, which
-  refused moved gimmicks by the range check and never fired for doodad-spawned ones. The C#
-  `GimmickSpawner` constructor stored `Velocity*` / `AngVel*` but never applied them, so
-  effect-spawned gimmicks never moved.
+  shipyards (no 1.2 shipyard list wire format) and glider tuning (`gliding_*`, `ag_stance`,
+  gimmick collision: capture-pending / design-blocked).
 * **`conflict_zones.peace_protected_faction_id` / `peace_tower_def_id` are placeholders.**
   All 16 rows carry faction id 5 and a NULL `peace_tower_def_id`; faction 5 does not exist in
   `system_factions` (ids 1, 2, 3 and 101-179) and neither column is ever read
@@ -8323,9 +8114,7 @@ the code rows above were added by the lanes that landed them.
   (no reader in `x2game.dll.c`; `indun-events-2026-11-07.md` 2.1). The best reading — a re-entry
   grace window before another entry item is consumed — is grade D: it comes from 3.0 / 10.0 data,
   and 10.x stores the field without a consumer (`round6-interaction-quest-indun.md` 3). The
-  server ignored it until the owner decided the 1.2 entry rules (2026-11-10, medium confidence, still capture-pending C5);
-  the implementation is the `systems::instances (entry rules for the EU 1.2 profile, 2026-11-10)`
-  row above.
+  server stays correct to ignore it until capture C5; no default-off guess is added.
 * **Bot arrest / bot trial (owner decision, 2026-11-08).** NOT implemented, now or in future.
   The 1.2 data would support most of it (`buff_triggers` 3163 applies buff 4868 "Prisoner" for
   10 h on the 4894 timeout; `buff_skills` 229 / 296 grant arrest / instant judgment; buff 4759
