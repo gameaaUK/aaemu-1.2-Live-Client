@@ -13,6 +13,8 @@ use rand::Rng;
 
 use crate::models::movement::{GameStanceType, MoveTypeAlertness};
 use crate::packets::world::SCUnitPointsPacket;
+use crate::server::GameServer;
+use crate::systems::npcs::npc::data::NpcTemplate;
 use crate::systems::npcs::npc::packets::{
     SCAggroTargetChangedPacket, SCNpcChatMessagePacket, SCUnitModelPostureChangedPacket,
 };
@@ -106,8 +108,8 @@ pub fn tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_ms: i64) {
         B::Despawning | B::DoNothing | B::Dummy => {}
         B::FollowPath => follow_path_tick(c, k, delta_ms),
         B::FollowUnit => follow_unit_tick(c, k, delta_ms),
-        B::HoldPosition => hold_position_tick(c, k),
-        B::Idle => idle_tick(c, k),
+        B::HoldPosition => hold_position_tick(c, k, delta_ms),
+        B::Idle => idle_tick(c, k, delta_ms),
         B::ReturnState => return_state_tick(c, k, delta_ms),
         B::Roaming => roaming_tick(c, k, delta_ms),
         B::RunCommandSet => run_command_set_tick(c, delta_ms),
@@ -604,17 +606,245 @@ fn report_npc_without_ai(obj_id: u32) -> bool {
     reported.insert(obj_id)
 }
 
+/// 10.x candidate scan radius of the aggro-link help (`sub_39325250(..., 50.0, ...)`,
+/// Z:823753). The guard help of a player / mate / slave victim scans the same radius around the
+/// victim; the candidate's own `aggro_link_help_dist` (or its sight check) still applies.
+const GUARD_HELP_SCAN_RADIUS: f32 = 50.0;
+
+/// The player-victim guard scan runs at most once per second per `(victim, abuser)` pair:
+/// DoT ticks and multi-hit skills would otherwise repeat the 50 m query for the same fight.
+const GUARD_HELP_SCAN_INTERVAL_MS: i64 = 1_000;
+
+/// Upper bound of the per-pair scan stamps; old entries are pruned at the cap.
+const GUARD_HELP_SCAN_MAX_ENTRIES: usize = 4_096;
+
+/// Rate limit of the player-victim guard scan (`server.systems.ai.guard_help_scans`): true when
+/// this `(victim, abuser)` pair may scan now, and records the scan otherwise.
+fn guard_help_scan_due(server: &GameServer, victim: u32, abuser: u32) -> bool {
+    let now = now_ms();
+    let mut scans = server
+        .systems
+        .ai
+        .guard_help_scans
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if scans.len() >= GUARD_HELP_SCAN_MAX_ENTRIES {
+        scans.retain(|_, at| now - *at < GUARD_HELP_SCAN_INTERVAL_MS);
+        if scans.len() >= GUARD_HELP_SCAN_MAX_ENTRIES {
+            scans.clear();
+        }
+    }
+    match scans.get(&(victim, abuser)) {
+        Some(at) if now - *at < GUARD_HELP_SCAN_INTERVAL_MS => false,
+        _ => {
+            scans.insert((victim, abuser), now);
+            true
+        }
+    }
+}
+
+/// The `aggro_link_special_rule_id` switch of the 10.x help scan (Z:823790-823816) against the
+/// victim: 1 = same faction, 2 = friendly, 3 = neutral, 4 = everyone.
+fn guard_rule_helps(
+    server: &GameServer,
+    helper: &WorldObject,
+    victim: &WorldObject,
+    helper_faction: u32,
+    victim_faction: u32,
+    template: &NpcTemplate,
+) -> bool {
+    use crate::systems::skills::types::RelationState as R;
+    match template.aggro_link_special_rule_id {
+        1 => helper_faction == victim_faction,
+        2 => {
+            crate::systems::skills::relation::relation_to(
+                server,
+                &crate::systems::skills::geometry::Target::Obj(helper.clone()),
+                &crate::systems::skills::geometry::Target::Obj(victim.clone()),
+            ) == R::Friendly
+        }
+        3 => {
+            crate::systems::skills::relation::relation_to(
+                server,
+                &crate::systems::skills::geometry::Target::Obj(helper.clone()),
+                &crate::systems::skills::geometry::Target::Obj(victim.clone()),
+            ) == R::Neutral
+        }
+        4 => true,
+        _ => false,
+    }
+}
+
+/// The guard branch of the 10.x aggro-link help (Z:823880-823909) on top of the rule switch:
+/// a `aggro_link_special_guard` answers a victim whose faction has `system_factions.guard_help`,
+/// never a duel between the victim and the attacker (`sub_39322ED0`), never an NPC attacker when
+/// its template carries `aggro_link_special_ignore_npc_attacker` (0x40, so guards ignore monster
+/// attackers), never another `aggro_link_special_guard` (0x20), and only an attacker the guard
+/// may attack (`CanAttack`). The 10.x flag bits of the NPC template: 0x2 `accept_aggro_link`,
+/// 0x10 `aggro_link_sight_check`, 0x20 `aggro_link_special_guard`,
+/// 0x40 `aggro_link_special_ignore_npc_attacker` (inferred from the loader column order,
+/// Z:2426767). The 10.x `guard_npc_no_help_zone` relation reason has no 1.2 zone column.
+fn guard_may_help(
+    server: &GameServer,
+    victim: &WorldObject,
+    abuser: &WorldObject,
+    helper: &WorldObject,
+    template: &NpcTemplate,
+    victim_faction: u32,
+) -> bool {
+    if !server
+        .game_data
+        .factions
+        .get(victim_faction)
+        .is_some_and(|f| f.guard_help)
+    {
+        return false;
+    }
+    if let Some(abuser_npc) = abuser.as_npc() {
+        if template.aggro_link_special_ignore_npc_attacker {
+            return false;
+        }
+        if npc::template(server, abuser_npc).is_some_and(|t| t.aggro_link_special_guard) {
+            return false;
+        }
+    }
+    // An accepted duel is not helped, including when the attacker or the victim is the
+    // duellist's pet or slave (the 10.x check compares the units' relations, and
+    // `owner_character` resolves a mate / slave to its owner). `is_dueling_with`, not
+    // `is_in_duel_with`: an unanswered challenge (it lives up to 30 s) is no duel yet, so a
+    // hostile player cannot silence the guards by sending a duel request before the attack.
+    if let (Some(v), Some(a)) = (
+        crate::systems::skills::relation::owner_character(server, victim),
+        crate::systems::skills::relation::owner_character(server, abuser),
+    ) {
+        if server
+            .systems
+            .social
+            .duels
+            .is_dueling_with(v.character_id, a.character_id)
+        {
+            return false;
+        }
+    }
+    can_attack(server, helper, abuser)
+}
+
+/// 10.x aggro-link guard help for a victim without an NPC AI (player, mate, slave): the damage
+/// path calls it when a unit is attacked, so special guards within
+/// [`GUARD_HELP_SCAN_RADIUS`] of the victim join the fight against `abuser` (Z:823528-823950).
+/// NPC victims keep the C# `UpdateAggroHelp` path (`update_aggro_help`) unchanged, so guards
+/// still answer a fellow guard / group NPC attacked by a monster.
+pub fn update_guard_help(server: &GameServer, victim: &WorldObject, abuser: &WorldObject) {
+    if victim.same(abuser) || !abuser.is_unit() {
+        return;
+    }
+    let Some(victim_faction) = victim.with_unit(|u| u.unit().faction_id) else {
+        return;
+    };
+    // `system_factions.guard_help` is a property of the victim's faction; skip the scan when it
+    // is off (monster factions, ...), so the cost is only paid near a protected victim.
+    if !server
+        .game_data
+        .factions
+        .get(victim_faction)
+        .is_some_and(|f| f.guard_help)
+    {
+        return;
+    }
+    // An NPC attacker can only pull guards whose template does not carry the 0x40
+    // `aggro_link_special_ignore_npc_attacker` flag; when no loaded guard template lacks it,
+    // the scan is pointless (cheap data-level check before the 50 m query).
+    if abuser.as_npc().is_some()
+        && !server
+            .game_data
+            .systems
+            .npcs
+            .npc
+            .special_guards_allow_npc_attacker
+    {
+        return;
+    }
+    // DoT ticks and repeated hits of the same fight reuse the first scan for one second.
+    if !guard_help_scan_due(server, victim.obj_id(), abuser.obj_id()) {
+        return;
+    }
+    let candidates: Vec<WorldObject> = npc::around(server, victim, GUARD_HELP_SCAN_RADIUS, false)
+        .into_iter()
+        .filter(|o| o.as_npc().is_some())
+        .collect();
+    for other in candidates {
+        let Some(other_npc) = other.as_npc().cloned() else {
+            continue;
+        };
+        let Some(ot) = npc::template(server, &other_npc) else {
+            continue;
+        };
+        if !ot.aggro_link_special_guard || !ot.accept_aggro_link {
+            continue;
+        }
+        if other.same(victim) || other.same(abuser) || npc::is_dead(&other) {
+            continue;
+        }
+        let (in_battle, helper_faction) = {
+            let d = other_npc.data();
+            (d.unit.is_in_battle, d.unit.faction_id)
+        };
+        if in_battle {
+            continue;
+        }
+        let distance = npc::distance_to(server, &other, victim, false);
+        if distance > GUARD_HELP_SCAN_RADIUS {
+            continue;
+        }
+        // 10.x: with `aggro_link_sight_check` the guard must see the victim and the per-template
+        // help distance does not gate it; without it, `aggro_link_help_dist` does (Z:823780-790).
+        let in_range = if ot.aggro_link_sight_check {
+            npc::can_see_target(server, &other, victim)
+        } else {
+            distance <= ot.aggro_link_help_dist
+        };
+        if !in_range
+            || !guard_rule_helps(server, &other, victim, helper_faction, victim_faction, ot)
+            || !guard_may_help(server, victim, abuser, &other, ot, victim_faction)
+        {
+            continue;
+        }
+        if !super::manager::has_ai(server, other_npc.obj_id) {
+            continue;
+        }
+        add_unit_aggro(server, &other, AggroKind::Damage, abuser, 1);
+        super::manager::post(server, other_npc.obj_id, |o| o.on_aggro_target_changed());
+        tracing::debug!(
+            guard = other_npc.obj_id,
+            victim = victim.obj_id(),
+            abuser = abuser.obj_id(),
+            "guard help: joined the fight"
+        );
+    }
+}
+
 /// `Behavior.UpdateAggroHelp(abuser, radius)`.
 pub fn update_aggro_help(c: &mut AiCtx<'_>, abuser: &WorldObject, radius: f32) {
+    // `npc_groups.aggro_rule_id == 2` mirrors the aggro table; rule 1 members answer the help
+    // call through the group-link path below (10.x `NpcAggroTable::CollectSharedAggroMembers`
+    // and the link-help group-instance relation bypass).
+    super::group::share_aggro_with_group(c, abuser);
     let t = template_scalars(c);
-    let my_template_id = c.npc.data().unit.template_id;
+    let (my_template_id, my_group_instance, my_group_rule, my_faction) = {
+        let d = c.npc.data();
+        (
+            d.unit.template_id,
+            d.npc_group_instance,
+            d.npc_group_aggro_rule_id,
+            d.unit.faction_id,
+        )
+    };
     let link_data = &c.server.game_data.systems.npcs.npc.aggro_links;
     let npcs: Vec<WorldObject> =
         npc::around(c.server, &c.obj, t.attack_start_range_scale * radius, false)
             .into_iter()
             .filter(|o| o.as_npc().is_some())
             .collect();
-    let my_faction = c.npc.data().unit.faction_id;
     for other in npcs {
         let Some(other_npc) = other.as_npc().cloned() else {
             continue;
@@ -622,10 +852,21 @@ pub fn update_aggro_help(c: &mut AiCtx<'_>, abuser: &WorldObject, radius: f32) {
         let Some(ot) = npc::template(c.server, &other_npc) else {
             continue;
         };
-        let (in_battle, faction) = {
+        let (in_battle, faction, other_group_instance) = {
             let d = other_npc.data();
-            (d.unit.is_in_battle, d.unit.faction_id)
+            (d.unit.is_in_battle, d.unit.faction_id, d.npc_group_instance)
         };
+        // 10.x link help with `npc_groups.aggro_rule_id == 1` (Z:823640-823646 /
+        // 823849-823851): a candidate of the same spawned batch is accepted even when its own
+        // template relation test fails, so the group mates answer the help call together. The
+        // scan still requires the candidate's `accept_aggro_link` (Z:823774), so a template that
+        // declines aggro links keeps declining (43 of the 376 rule-1 member rows). The batch's
+        // rule 2 members are already on the table (mirrored above); rule 0 neither mirrors nor
+        // answers by group.
+        let group_link = my_group_instance != 0
+            && my_group_rule == 1
+            && other_group_instance == my_group_instance
+            && ot.accept_aggro_link;
         // 1.2 data: the members of an `aggro_links` group help each other even when their own
         // template (`accept_aggro_link`, `aggression` / `aggro_link_special_rule_id`) would
         // decline. No consumer was found in the 10.x decompile, so this rule is data-inferred
@@ -634,14 +875,32 @@ pub fn update_aggro_help(c: &mut AiCtx<'_>, abuser: &WorldObject, radius: f32) {
         if in_battle || (!ot.accept_aggro_link && !same_group) {
             continue;
         }
-        if npc::distance_to(c.server, &other, &c.obj, false) > ot.aggro_link_help_dist {
+        // Rule-1 batch mates answer out to their own aggression radius as a fallback: the 1.2
+        // `aggro_link_help_dist` is 6 m for 91 of the 101 rule-1 groups (376 member rows:
+        // median 6, max 50, none 0), too short once the batch spreads beyond its 2-3 m
+        // formation offsets. The 10.x link-help scan collects candidates within 50 m
+        // (`sub_39325250(..., 50.0, ...)`, Z:823753) and then applies the per-template
+        // distance, so a group-link mate uses `max(aggro_link_help_dist,
+        // attack_start_range_scale * 10)` (the `check_aggression` scan radius).
+        let help_dist = if group_link {
+            ot.aggro_link_help_dist
+                .max(ot.attack_start_range_scale * 10.0)
+        } else {
+            ot.aggro_link_help_dist
+        };
+        if npc::distance_to(c.server, &other, &c.obj, false) > help_dist {
             continue;
         }
         // The template path is the C# `UpdateAggroHelp` (Behavior.cs, `a2ab80abd^`): the
         // special-rule branch requires `aggro_link_sight_check` to be enabled AND the abuser
         // visible; a template with sight check off never helps through rules 1..4.
         let template_helps = if ot.aggression && ot.aggro_link_special_rule_id == 0 {
-            true
+            // Deviation from the C# (which helped unconditionally here): a helper of another
+            // faction joins only a fight it could start itself. The system-neutral Gossiper
+            // Banshees (faction 2) of the Requiem Cape fort stood among faction-115 Bloodhands,
+            // took their attackers into the aggro table, could not attack them and stayed in
+            // combat until the player relogged. Same-faction packs still help each other.
+            faction == my_faction || can_attack(c.server, &other, abuser)
         } else {
             if !(ot.aggro_link_sight_check && npc::can_see_target(c.server, &other, abuser)) {
                 false
@@ -666,7 +925,12 @@ pub fn update_aggro_help(c: &mut AiCtx<'_>, abuser: &WorldObject, radius: f32) {
         // Link path (AGGROLINK-1): the sight check applies only when the helper enables it.
         let link_helps = same_group
             && (!ot.aggro_link_sight_check || npc::can_see_target(c.server, &other, abuser));
-        if !template_helps && !link_helps {
+        // Rule-1 group mates that accept aggro links answer the help call (the relation test
+        // above is bypassed); the helper's own sight check still applies, as in the 10.x
+        // candidate scan.
+        let group_link_helps = group_link
+            && (!ot.aggro_link_sight_check || npc::can_see_target(c.server, &other, abuser));
+        if !template_helps && !link_helps && !group_link_helps {
             continue;
         }
         // npc.Ai.Owner.AddUnitAggro(...) + npc.Ai.OnAggroTargetChanged(): an NPC without an
@@ -688,7 +952,7 @@ pub fn update_aggro_help(c: &mut AiCtx<'_>, abuser: &WorldObject, radius: f32) {
             .aggro_table
             .contains_key(&abuser.obj_id());
         add_unit_aggro(c.server, &other, AggroKind::Damage, abuser, 1);
-        if link_helps && !template_helps && !was_engaged {
+        if (link_helps || group_link_helps) && !template_helps && !was_engaged {
             let engaged = other_npc
                 .data()
                 .unit
@@ -700,6 +964,7 @@ pub fn update_aggro_help(c: &mut AiCtx<'_>, abuser: &WorldObject, radius: f32) {
                     helper = other_npc.obj_id,
                     leader = c.npc.obj_id,
                     abuser = abuser.obj_id(),
+                    group_link = group_link_helps,
                     "aggro link: group member joined the fight"
                 );
             }
@@ -787,32 +1052,35 @@ fn can_use_skill(c: &mut AiCtx<'_>, k: BehaviorKind) -> bool {
 }
 
 /// `BaseCombatBehavior.ShouldReturn`.
+///
+/// Deviation: the C# returned only while the NPC was within `absolute_return_distance` of its
+/// idle position ("if it's greater, then we need a teleport to the spawn point", never written),
+/// so a mob pulled past it never returned and could be dragged anywhere (the Sealstone Guardian
+/// 8945 has return 50 m = absolute 50 m: no leash at all). Past `return_distance` it now always
+/// returns; [`return_state_enter`] teleports it home when it is past the absolute distance.
 fn should_return(c: &AiCtx<'_>) -> bool {
     // Never trigger return while a SkillController is actively driving the NPC.
     if npc::skill_controller_running(&c.obj) {
         return false;
     }
-    let t = template_scalars(c);
-    let mut return_distance = 50.0f32;
-    let mut absolute_return_distance = 200.0f32;
-    if t.return_distance > 0.0 {
-        return_distance = t.return_distance;
-    }
-    if t.absolute_return_distance > 0.0 {
-        absolute_return_distance = t.absolute_return_distance;
-    }
+    let (return_distance, _) = return_distances(c);
     let Some(target) = current_target(c) else {
         return true; // no target, returning
     };
     let me = owner_pos(c);
     let distance_to_target = calculate_distance(me, npc::world_pos(c.server, &target), true);
     let distance_to_idle = calculate_distance(me, c.ai.idle_position, true);
-    let mut res = distance_to_target > return_distance || distance_to_idle > return_distance;
-    if res {
-        // if it's greater, then we need a teleport to the spawn point
-        res = distance_to_idle <= absolute_return_distance;
-    }
-    res
+    distance_to_target > return_distance || distance_to_idle > return_distance
+}
+
+/// The template's `(return_distance, absolute_return_distance)`, defaulting to 50 m / 200 m.
+fn return_distances(c: &AiCtx<'_>) -> (f32, f32) {
+    let t = template_scalars(c);
+    let positive_or = |v: f32, default: f32| if v > 0.0 { v } else { default };
+    (
+        positive_or(t.return_distance, 50.0),
+        positive_or(t.absolute_return_distance, 200.0),
+    )
 }
 
 fn geo_data_mode(c: &AiCtx<'_>) -> bool {
@@ -1067,6 +1335,15 @@ fn repath_reason(
 }
 
 /// `BaseCombatBehavior.CheckPipeName()`.
+///
+/// `phase_dragon_ground` / phase 1 grounds the owner. The C# used `GeoData.GetHeight` (the
+/// navigation mesh) for every NPC; the 1.2 navmesh is a walking-surface graph that lies above
+/// the terrain (measured navmesh minus raw heightmap: 2.8 m at the Dewstone Nui statue, 4.9 m
+/// south of Vedisa, 4.5-5.7 m at the Cloaked Forest flesh-golem camp), so grounding a walker
+/// on it hovered it: `AlertBehavior.Enter` runs this and then `StopMovement`, which broadcasts
+/// the lifted Z. A ground walker therefore uses the same floor as its movement steps
+/// (`reference_height_in`: collision floor, then the navmesh / heightmap fallback); flying and
+/// swimming NPCs keep the authored navigation height.
 fn check_pipe_name(c: &mut AiCtx<'_>, k: BehaviorKind) {
     let (pipe, phase) = {
         let s = c.st(k);
@@ -1075,7 +1352,32 @@ fn check_pipe_name(c: &mut AiCtx<'_>, k: BehaviorKind) {
     if pipe == "phase_dragon_ground" || phase == 1 {
         // try to find Z first in GeoData, and then in HeightMaps, if not found, leave Z as it is
         let pos = owner_pos(c);
-        let z = super::geodata::geo_data_height(c.server, &c.obj, pos);
+        let z = if moves_freely(c) {
+            super::geodata::geo_data_height(c.server, &c.obj, pos)
+        } else {
+            let (instance_id, zone_id, spawner_z) = {
+                let n = c.npc.data();
+                (
+                    n.unit.transform.instance_id,
+                    n.unit.transform.zone_id,
+                    n.spawner_z,
+                )
+            };
+            npc::reference_height_in(
+                c.server,
+                instance_id,
+                Some(crate::systems::npcs::heightmap::ReferenceHeightAi {
+                    can_fly: false,
+                    hold_or_idle: false,
+                    spawner_z,
+                    world_z: pos.z,
+                }),
+                pos.x,
+                pos.y,
+                pos.z,
+                zone_id,
+            )
+        };
         c.obj.with_transform(|t| t.set_height(z));
     } else if pipe == "phase_dragon_fly_hovering" || phase == 2 {
         c.obj.with_transform(|t| t.z += 15.0);
@@ -1710,7 +2012,7 @@ fn hold_position_enter(c: &mut AiCtx<'_>, k: BehaviorKind) {
     s.initialized = true;
 }
 
-fn hold_position_tick(c: &mut AiCtx<'_>, k: BehaviorKind) {
+fn hold_position_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_ms: i64) {
     if !c.st(k).initialized {
         tracing::warn!(
             "HoldPositionBehavior.Tick called before initialization for unit {}",
@@ -1730,7 +2032,11 @@ fn hold_position_tick(c: &mut AiCtx<'_>, k: BehaviorKind) {
         c.st(k).following_npc = false;
         return;
     }
-    // 2. Try to use idle self-skills (1 s between tries)
+    // 2. A group follower's `formation_GoToOnPoint` movement replaces the hold-position walk;
+    // its idle activity (self-skills, follow-default, talk) still runs below (1.2
+    // `hold_position.UpdateHoldPosition`).
+    super::group::follower_tick(c, delta_ms);
+    // 3. Try to use idle self-skills (1 s between tries)
     let now = now_ms();
     if now - c.st(k).last_skill_check >= 1000 {
         c.st(k).last_skill_check = now;
@@ -1740,11 +2046,11 @@ fn hold_position_tick(c: &mut AiCtx<'_>, k: BehaviorKind) {
             pick_skill_and_use_it(c, k, SkillUseConditionKind::InIdle, &me, dist);
         }
     }
-    // 3. Optional follow default NPC
+    // 4. Optional follow default NPC
     if !c.st(k).following_npc && c.do_follow_default_nearest_npc() {
         c.st(k).following_npc = true;
     }
-    // 4. Talk has low priority
+    // 5. Talk has low priority
     check_for_talk(c, k);
 }
 
@@ -1767,7 +2073,7 @@ fn idle_enter(c: &mut AiCtx<'_>, k: BehaviorKind) {
     c.st(k).initialized = true;
 }
 
-fn idle_tick(c: &mut AiCtx<'_>, k: BehaviorKind) {
+fn idle_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_ms: i64) {
     if !c.st(k).initialized {
         tracing::warn!(
             "IdleBehavior.Tick called before initialization for unit {}",
@@ -1792,6 +2098,9 @@ fn idle_tick(c: &mut AiCtx<'_>, k: BehaviorKind) {
     } else if check_follow_path(c) {
         c.go_to_follow_path();
     } else {
+        // A group follower's movement is the formation follow (1.2 `idle.UpdateIdle`); its idle
+        // activity still runs.
+        super::group::follower_tick(c, delta_ms);
         // Try to follow the nearest NPC, otherwise go to default behavior
         if c.do_follow_default_nearest_npc() {
             return;
@@ -1803,6 +2112,12 @@ fn idle_tick(c: &mut AiCtx<'_>, k: BehaviorKind) {
 }
 
 fn return_state_enter(c: &mut AiCtx<'_>, k: BehaviorKind) {
+    // Ending a fight (the abuser died, left or was cleared) must let a later fight against the
+    // same object share with the group again.
+    c.npc.data().npc_group_last_share_abuser = 0;
+    // A group follower returns to its formation point, not its own spawn (1.2
+    // `idle` / `hold_position` re-anchor a member's idle position on the leader).
+    super::group::sync_return_to_formation(c);
     if !c.npc.data().unit.skill_state.aggro_table.is_empty() {
         combat::npc_clear_all_aggro(c);
     }
@@ -1843,10 +2158,16 @@ fn return_state_enter(c: &mut AiCtx<'_>, k: BehaviorKind) {
             },
         );
     }
-    if c.ai
-        .param
-        .as_ref()
-        .is_some_and(|p| p.always_teleport_on_return)
+    // Past `absolute_return_distance` the NPC is teleported to its idle position (the C#
+    // `ShouldReturn` note "we need a teleport to the spawn point"; see `should_return`).
+    let (_, absolute_return_distance) = return_distances(c);
+    let beyond_absolute =
+        calculate_distance(owner_pos(c), c.ai.idle_position, true) > absolute_return_distance;
+    if beyond_absolute
+        || c.ai
+            .param
+            .as_ref()
+            .is_some_and(|p| p.always_teleport_on_return)
     {
         on_completed_return(c);
         return;
@@ -1887,6 +2208,9 @@ fn return_state_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_ms: i64) {
     if !c.st(k).enter {
         return;
     }
+    // The leader may have moved since the fight ended: recompute the formation point from its
+    // current position every tick instead of freezing the spot chosen at ReturnState entry.
+    super::group::sync_return_to_formation(c);
     let mut move_speed = npc::real_movement_speed(&c.obj, f64::from(base_move_speed(c)));
     let move_flags = npc::real_movement_flags(move_speed);
     move_speed *= delta_seconds(delta_ms);
@@ -1949,6 +2273,16 @@ fn roaming_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_ms: i64) {
     }
     if !check_aggression(c, k) {
         check_alert(c, k);
+    }
+    // A group follower that already left Roaming (combat / alert) must not move here; ordinary
+    // NPCs keep the original control flow (no early return outside the feature).
+    if crate::systems::npcs::npc::group::is_follower(&c.npc) && c.ai.current_behavior() != Some(k) {
+        return;
+    }
+    // A group follower never roams on its own: it follows its move leader's formation point
+    // (1.2 `roaming.UpdateRoaming`).
+    if super::group::follower_tick(c, delta_ms) {
+        return;
     }
     let zero = |v: Vec3| v.x == 0.0 && v.y == 0.0 && v.z == 0.0;
     if zero(c.st(k).roam_target) && now_ms() > c.st(k).next_roaming {
@@ -3446,6 +3780,112 @@ mod tests {
         );
     }
 
+    /// Rule 0 (aggressive, no special rule) help needs a reason to fight: the helper shares the
+    /// attacked NPC's faction or can attack the abuser itself. A system-neutral (faction 2)
+    /// Gossiper Banshee next to a hostile faction-115 mob must not take the mob's attacker into
+    /// its aggro table (it cannot attack a player, so it stayed in combat); a faction-115 helper
+    /// still joins, and the banshee still helps a neutral NPC of its own faction.
+    #[tokio::test]
+    async fn rule_zero_help_needs_the_same_faction_or_a_hostile_abuser() {
+        use super::super::framework::{AiKind, NpcAi};
+        use crate::data::world_data::{FactionRelation, SystemFaction};
+        use crate::data::GameData;
+        use crate::models::npc::Npc;
+        use crate::systems::skills::types::RelationState;
+        use crate::test_support::{spawn_player, test_character, test_server_with, TestClient};
+        use crate::world::Entity;
+
+        const LEADER: u32 = 0x360;
+        const BANSHEE: u32 = 0x361;
+        const KOBOLD: u32 = 0x362;
+        const NEUTRAL_LEADER: u32 = 0x363;
+        const ABUSER: u32 = 0x364;
+
+        let mut data = GameData::empty();
+        for (id, mother_id) in [(2, 0), (109, 149), (115, 0), (149, 0)] {
+            data.factions.add(SystemFaction {
+                id,
+                mother_id,
+                ..SystemFaction::default()
+            });
+        }
+        data.factions.relations.push(FactionRelation {
+            id: 149,
+            id2: 115,
+            state: RelationState::Hostile as u8,
+            exp_time: 0,
+        });
+        for id in [7400, 7401, 7402] {
+            data.systems
+                .npcs
+                .npc
+                .templates
+                .insert(id, link_only_template(id, true, true, 30.0));
+        }
+        let server = Arc::new(test_server_with(data));
+        server.set_self();
+        crate::systems::skills::bind(&server);
+        let client = TestClient::new(&server, 1, 1001);
+        let player = spawn_player(
+            &server,
+            &client,
+            test_character(1, "Tank", 98.0, 100.0),
+            ABUSER,
+        );
+        player.data().unit.faction_id = 109;
+
+        let spawn_leader = |obj_id: u32, faction: u32| {
+            let mut leader = Npc::new(7400);
+            leader.unit.transform.set_xyz(100.0, 100.0, 100.0);
+            leader.unit.faction_id = faction;
+            let leader = Entity::new(obj_id, leader);
+            server
+                .world
+                .world(0)
+                .unwrap()
+                .spawn(&leader, &server.view_ctx());
+            leader
+        };
+        let leader = spawn_leader(LEADER, 115);
+        let banshee = spawn_link_npc(&server, BANSHEE, 7401, 105.0);
+        banshee.data().unit.faction_id = 2;
+        let kobold = spawn_link_npc(&server, KOBOLD, 7402, 110.0);
+        kobold.data().unit.faction_id = 115;
+
+        let abuser = WorldObject::from(&player);
+        let help = |leader: &crate::world::NpcRef| {
+            let mut ai = NpcAi::new(AiKind::AlmightyNpc, leader);
+            let mut context = AiCtx {
+                server: &server,
+                npc: leader.clone(),
+                obj: WorldObject::from(leader),
+                ai: &mut ai,
+            };
+            update_aggro_help(&mut context, &abuser, 200.0);
+        };
+        let has_aggro = |npc: &crate::world::NpcRef| {
+            npc.data()
+                .unit
+                .skill_state
+                .aggro_table
+                .contains_key(&player.obj_id)
+        };
+
+        help(&leader);
+        assert!(
+            !has_aggro(&banshee),
+            "a neutral helper of another faction must not join a fight it cannot start"
+        );
+        assert!(has_aggro(&kobold), "a same-faction helper still joins");
+
+        let neutral_leader = spawn_leader(NEUTRAL_LEADER, 2);
+        help(&neutral_leader);
+        assert!(
+            has_aggro(&banshee),
+            "a neutral helper still helps a neutral NPC of its own faction"
+        );
+    }
+
     /// The link-group path must not relax the template sight gate for non-members. The C#
     /// `UpdateAggroHelp` special-rule branch needs `aggro_link_sight_check` enabled (Behavior.cs,
     /// `a2ab80abd^`), so a rule-4 non-member with the flag off does not help; the same template
@@ -3531,6 +3971,442 @@ mod tests {
         assert!(
             has_aggro(&with_sight),
             "a non-member with the sight check on still helps through rule 4"
+        );
+    }
+
+    // ---- `aggro_link_special_guard` city-guard help -------------------------------------------
+
+    const GUARD_FACTION: u32 = 162;
+    const NATION_FACTION: u32 = 101;
+    const PIRATE_FACTION: u32 = 161;
+    const MONSTER_FACTION: u32 = 115;
+    const GUARD_TEMPLATE: u32 = 7400;
+    const PLAIN_TEMPLATE: u32 = 7401;
+    const MONSTER_TEMPLATE: u32 = 7402;
+
+    /// Guard fixture: `nation_guard_help` is the `system_factions.guard_help` switch of the
+    /// victim's faction; the guard faction is hostile to the pirate and monster factions (as in
+    /// the shipped `system_faction_relations`, 162 vs 161 / 115 = hostile). The guard template
+    /// mirrors the city guards (faction 162, rule 4 everyone, sight check, 6 m help distance,
+    /// `ignore_npc_attacker`).
+    fn guard_data(nation_guard_help: bool) -> crate::data::GameData {
+        use crate::data::world_data::{FactionRelation, SystemFaction};
+        let mut data = crate::data::GameData::empty();
+        use crate::systems::social::duel::{FACTION_BLUE_TEAM, FACTION_RED_TEAM};
+        for (id, guard_help) in [
+            (NATION_FACTION, nation_guard_help),
+            (GUARD_FACTION, true),
+            (PIRATE_FACTION, true),
+            (MONSTER_FACTION, false),
+            // The temporary team factions of an accepted duel (the shipped rows have guard_help
+            // on for both).
+            (FACTION_RED_TEAM, true),
+            (FACTION_BLUE_TEAM, true),
+        ] {
+            data.factions.add(SystemFaction {
+                id,
+                guard_help,
+                ..SystemFaction::default()
+            });
+        }
+        for (a, b) in [
+            (GUARD_FACTION, PIRATE_FACTION),
+            (GUARD_FACTION, MONSTER_FACTION),
+            (PIRATE_FACTION, NATION_FACTION),
+            (MONSTER_FACTION, NATION_FACTION),
+            // The guard is hostile to both duel teams here (the shipped data has no row for them),
+            // so only the duel check can keep it out of a duel, not the faction relation.
+            (GUARD_FACTION, FACTION_RED_TEAM),
+            (GUARD_FACTION, FACTION_BLUE_TEAM),
+            (FACTION_RED_TEAM, FACTION_BLUE_TEAM),
+        ] {
+            data.factions.relations.push(FactionRelation {
+                id: a,
+                id2: b,
+                state: crate::systems::skills::types::RelationState::Hostile as u8,
+                exp_time: 0,
+            });
+        }
+        data.systems.npcs.npc.templates.insert(
+            GUARD_TEMPLATE,
+            crate::systems::npcs::npc::data::NpcTemplate {
+                id: GUARD_TEMPLATE,
+                faction_id: GUARD_FACTION,
+                aggression: true,
+                accept_aggro_link: true,
+                aggro_link_special_guard: true,
+                aggro_link_special_ignore_npc_attacker: true,
+                aggro_link_special_rule_id: 4,
+                aggro_link_sight_check: true,
+                aggro_link_help_dist: 6.0,
+                attack_start_range_scale: 1.0,
+                ..Default::default()
+            },
+        );
+        // The same shape without `aggro_link_special_guard` (the control NPC).
+        data.systems.npcs.npc.templates.insert(
+            PLAIN_TEMPLATE,
+            crate::systems::npcs::npc::data::NpcTemplate {
+                id: PLAIN_TEMPLATE,
+                faction_id: GUARD_FACTION,
+                aggression: true,
+                accept_aggro_link: true,
+                aggro_link_special_rule_id: 4,
+                aggro_link_sight_check: true,
+                aggro_link_help_dist: 6.0,
+                attack_start_range_scale: 1.0,
+                ..Default::default()
+            },
+        );
+        // The shipped data has special guards without the 0x40 flag (45 of 107), so an NPC
+        // attacker can pull some of them; keep the cheap data-level skip out of these tests.
+        data.systems.npcs.npc.special_guards_allow_npc_attacker = true;
+        data.systems.npcs.npc.templates.insert(
+            MONSTER_TEMPLATE,
+            crate::systems::npcs::npc::data::NpcTemplate {
+                id: MONSTER_TEMPLATE,
+                faction_id: MONSTER_FACTION,
+                aggression: true,
+                attack_start_range_scale: 1.0,
+                ..Default::default()
+            },
+        );
+        data
+    }
+
+    /// Applies one fixed 10-damage `DamageEffect` from `caster` to `target` (the real damage
+    /// pipeline, which is what triggers the guard help).
+    fn apply_hit(server: &GameServer, caster: &WorldObject, target: &WorldObject) {
+        use crate::systems::skills::effects::{EffectArgs, EffectSource};
+        use crate::systems::skills::geometry::Target;
+        use crate::systems::skills::types::{
+            CastAction, SkillCastTarget, SkillCaster, SkillObject,
+        };
+        let args = EffectArgs {
+            caster: Some(caster.clone()),
+            caster_caster: SkillCaster::Unit(caster.obj_id()),
+            target: Target::Obj(target.clone()),
+            target_caster: SkillCastTarget::Unit(target.obj_id()),
+            cast: CastAction::Skill {
+                skill_id: 1,
+                tl_id: 0,
+            },
+            source: EffectSource::default(),
+            skill_object: &SkillObject::None,
+        };
+        let effect = crate::systems::skills::tests::damage_effect(1, 10);
+        crate::systems::skills::effects::combat::damage(server, &effect, &args, None);
+    }
+
+    fn guard_fixture(
+        nation_guard_help: bool,
+    ) -> (
+        Arc<GameServer>,
+        crate::world::PlayerRef,
+        crate::world::PlayerRef,
+        crate::world::NpcRef,
+    ) {
+        use crate::test_support::{spawn_player, test_character, test_server_with, TestClient};
+
+        let server = Arc::new(test_server_with(guard_data(nation_guard_help)));
+        server.set_self();
+        crate::systems::skills::bind(&server);
+        let victim_client = TestClient::new(&server, 1, 1001);
+        let attacker_client = TestClient::new(&server, 2, 1002);
+        let mut victim_char = test_character(1, "Victim", 100.0, 100.0);
+        victim_char.unit.hp = 1000;
+        victim_char.unit.max_hp = 1000;
+        victim_char.unit.faction_id = NATION_FACTION;
+        let victim = spawn_player(&server, &victim_client, victim_char, 0x401);
+        let mut attacker_char = test_character(2, "Attacker", 102.0, 100.0);
+        attacker_char.unit.hp = 1000;
+        attacker_char.unit.max_hp = 1000;
+        attacker_char.unit.faction_id = PIRATE_FACTION;
+        let attacker = spawn_player(&server, &attacker_client, attacker_char, 0x402);
+        let guard = spawn_link_npc(&server, 0x403, GUARD_TEMPLATE, 103.0);
+        guard.data().unit.faction_id = GUARD_FACTION;
+        // A dead guard is skipped by the scan, so the fixture guards need HP.
+        guard.data().unit.hp = 1000;
+        guard.data().unit.max_hp = 1000;
+        (server, victim, attacker, guard)
+    }
+
+    fn has_aggro_on(npc: &crate::world::NpcRef, obj_id: u32) -> bool {
+        npc.data()
+            .unit
+            .skill_state
+            .aggro_table
+            .contains_key(&obj_id)
+    }
+
+    /// A piracy attack on a protected-faction player near a city guard pulls the guard onto the
+    /// attacker (10.x `sub_39321C80`, Z:823528-823950). Driven through the damage effect.
+    #[tokio::test]
+    async fn a_special_guard_helps_a_player_attacked_by_a_pirate() {
+        let (server, victim, attacker, guard) = guard_fixture(true);
+        apply_hit(
+            &server,
+            &WorldObject::from(&attacker),
+            &WorldObject::from(&victim),
+        );
+        assert!(
+            has_aggro_on(&guard, attacker.obj_id),
+            "the guard must join the fight against the pirate attacker"
+        );
+        assert!(
+            !has_aggro_on(&guard, victim.obj_id),
+            "the guard must not aggro the victim it protects"
+        );
+    }
+
+    /// `aggro_link_special_ignore_npc_attacker` (0x40): a monster attacking a player does not
+    /// pull the city guard, which keeps attacking monsters it sees on its own (unchanged).
+    #[tokio::test]
+    async fn an_ignoring_guard_is_not_pulled_by_a_monster_attacking_a_player() {
+        use crate::models::npc::Npc;
+        use crate::world::Entity;
+        let (server, victim, _attacker, guard) = guard_fixture(true);
+        let mut mob = Npc::new(MONSTER_TEMPLATE);
+        mob.unit.transform.set_xyz(102.0, 100.0, 100.0);
+        mob.unit.faction_id = MONSTER_FACTION;
+        let mob = Entity::new(0x404, mob);
+        server
+            .world
+            .world(0)
+            .unwrap()
+            .spawn(&mob, &server.view_ctx());
+        apply_hit(
+            &server,
+            &WorldObject::from(&mob),
+            &WorldObject::from(&victim),
+        );
+        assert!(
+            !has_aggro_on(&guard, mob.obj_id),
+            "a guard with ignore_npc_attacker must ignore a monster attacker"
+        );
+    }
+
+    /// `challenger` asks `challenged` for a duel and the challenged accepts: the pair is then a
+    /// started duel and both carry the temporary Red / Blue team factions.
+    async fn start_duel(
+        server: &GameServer,
+        challenger: &crate::world::PlayerRef,
+        challenged: &crate::world::PlayerRef,
+    ) {
+        let duels = &server.systems.social.duels;
+        duels.duel_request(server, challenger, challenged.character_id);
+        duels
+            .duel_accepted(server, challenged, challenger.character_id)
+            .await;
+    }
+
+    /// A duel between the victim and the attacker is not helped (10.x `sub_39322ED0`,
+    /// Z:823876).
+    #[tokio::test]
+    async fn an_accepted_duel_does_not_pull_the_guard() {
+        let (server, victim, attacker, guard) = guard_fixture(true);
+        start_duel(&server, &attacker, &victim).await;
+        assert!(
+            server
+                .systems
+                .social
+                .duels
+                .is_dueling_with(attacker.character_id, victim.character_id),
+            "fixture: the duel must be accepted"
+        );
+        apply_hit(
+            &server,
+            &WorldObject::from(&attacker),
+            &WorldObject::from(&victim),
+        );
+        assert!(
+            !has_aggro_on(&guard, attacker.obj_id),
+            "a duel must not pull the city guard"
+        );
+    }
+
+    /// A duel request nobody answered is no duel (it lives up to 30 s, so it would otherwise
+    /// let a pirate silence the guards by challenging the victim first).
+    #[tokio::test]
+    async fn a_pending_duel_request_does_not_keep_the_guard_out() {
+        let (server, victim, attacker, guard) = guard_fixture(true);
+        server
+            .systems
+            .social
+            .duels
+            .duel_request(&server, &attacker, victim.character_id);
+        let duels = &server.systems.social.duels;
+        assert!(
+            duels.is_in_duel_with(attacker.character_id, victim.character_id)
+                && !duels.is_dueling_with(attacker.character_id, victim.character_id),
+            "fixture: the request is registered but unanswered"
+        );
+        apply_hit(
+            &server,
+            &WorldObject::from(&attacker),
+            &WorldObject::from(&victim),
+        );
+        assert!(
+            has_aggro_on(&guard, attacker.obj_id),
+            "an unanswered duel request must not stop the guard from helping"
+        );
+    }
+
+    /// The victim's `system_factions.guard_help` is the switch (10.x Z:823905-823909).
+    #[tokio::test]
+    async fn a_faction_without_guard_help_does_not_pull_the_guard() {
+        let (server, victim, attacker, guard) = guard_fixture(false);
+        apply_hit(
+            &server,
+            &WorldObject::from(&attacker),
+            &WorldObject::from(&victim),
+        );
+        assert!(
+            !has_aggro_on(&guard, attacker.obj_id),
+            "a victim faction with guard_help=false must not pull the guard"
+        );
+    }
+
+    /// Only `aggro_link_special_guard` templates answer the player-victim scan; a plain NPC in
+    /// the same spot stays out of the fight (the control for the four tests above).
+    #[tokio::test]
+    async fn a_non_special_npc_is_not_pulled_by_the_guard_scan() {
+        let (server, victim, attacker, _guard) = guard_fixture(true);
+        let plain = spawn_link_npc(&server, 0x405, PLAIN_TEMPLATE, 103.0);
+        plain.data().unit.faction_id = GUARD_FACTION;
+        apply_hit(
+            &server,
+            &WorldObject::from(&attacker),
+            &WorldObject::from(&victim),
+        );
+        assert!(
+            !has_aggro_on(&plain, attacker.obj_id),
+            "a template without aggro_link_special_guard must not join"
+        );
+    }
+
+    /// NPC victims keep the existing C# help path: a guard attacked by a monster still pulls a
+    /// nearby fellow guard (the player-victim guard gate must not override it).
+    #[tokio::test]
+    async fn a_guard_attacked_by_a_monster_pulls_a_nearby_fellow_guard() {
+        use super::super::framework::{AiKind, NpcAi};
+        use crate::models::npc::Npc;
+        use crate::test_support::{test_server_with, TestClient};
+        use crate::world::Entity;
+
+        let server = Arc::new(test_server_with(guard_data(true)));
+        server.set_self();
+        crate::systems::skills::bind(&server);
+        let _client = TestClient::new(&server, 1, 1001);
+
+        let mut victim = Npc::new(GUARD_TEMPLATE);
+        victim.unit.transform.set_xyz(100.0, 100.0, 100.0);
+        victim.unit.faction_id = GUARD_FACTION;
+        let victim = Entity::new(0x406, victim);
+        server
+            .world
+            .world(0)
+            .unwrap()
+            .spawn(&victim, &server.view_ctx());
+        let fellow = spawn_link_npc(&server, 0x407, GUARD_TEMPLATE, 103.0);
+        fellow.data().unit.faction_id = GUARD_FACTION;
+        let mut mob = Npc::new(MONSTER_TEMPLATE);
+        mob.unit.transform.set_xyz(101.0, 100.0, 100.0);
+        mob.unit.faction_id = MONSTER_FACTION;
+        let mob = Entity::new(0x408, mob);
+        server
+            .world
+            .world(0)
+            .unwrap()
+            .spawn(&mob, &server.view_ctx());
+
+        let abuser = WorldObject::from(&mob);
+        let mut ai = NpcAi::new(AiKind::AlmightyNpc, &victim);
+        let mut context = AiCtx {
+            server: &server,
+            npc: victim.clone(),
+            obj: WorldObject::from(&victim),
+            ai: &mut ai,
+        };
+        update_aggro_help(&mut context, &abuser, 200.0);
+
+        assert!(
+            has_aggro_on(&fellow, mob.obj_id),
+            "a fellow guard must still answer a guard attacked by a monster"
+        );
+    }
+
+    /// The player-victim scan is rate-limited per `(victim, abuser)` pair: a second hit within
+    /// the interval does not rescan, an expired stamp lets the next hit pick up a newly arrived
+    /// guard.
+    #[tokio::test]
+    async fn guard_help_scans_are_rate_limited_per_pair() {
+        let (server, victim, attacker, guard) = guard_fixture(true);
+        let abuser = WorldObject::from(&attacker);
+        let target = WorldObject::from(&victim);
+        apply_hit(&server, &abuser, &target);
+        assert!(has_aggro_on(&guard, attacker.obj_id), "first scan helps");
+
+        // A guard spawned after the first scan is not reached by an immediate second hit. The
+        // pair's stamp is moved into the future so "within the interval" does not depend on how
+        // long the test takes on a loaded CI runner.
+        let late = spawn_link_npc(&server, 0x409, GUARD_TEMPLATE, 104.0);
+        late.data().unit.faction_id = GUARD_FACTION;
+        late.data().unit.hp = 1000;
+        late.data().unit.max_hp = 1000;
+        server.systems.ai.guard_help_scans.lock().unwrap().insert(
+            (victim.obj_id, attacker.obj_id),
+            crate::world::now_ms() + 60_000,
+        );
+        apply_hit(&server, &abuser, &target);
+        assert!(
+            !has_aggro_on(&late, attacker.obj_id),
+            "a second hit within one second must not rescan"
+        );
+
+        // Expire the pair's stamp (what one second of fighting does) and hit again.
+        server.systems.ai.guard_help_scans.lock().unwrap().insert(
+            (victim.obj_id, attacker.obj_id),
+            crate::world::now_ms() - GUARD_HELP_SCAN_INTERVAL_MS,
+        );
+        apply_hit(&server, &abuser, &target);
+        assert!(
+            has_aggro_on(&late, attacker.obj_id),
+            "an expired stamp must allow the next scan to help the late guard"
+        );
+    }
+
+    /// The duel exception resolves pets / slaves to their owner: a duellist's mate attacking
+    /// the other duellist must not pull the guard.
+    #[tokio::test]
+    async fn a_duellists_pet_attacker_does_not_pull_the_guard() {
+        use crate::models::mate::Mate;
+        use crate::world::Entity;
+
+        let (server, victim, attacker, guard) = guard_fixture(true);
+        start_duel(&server, &attacker, &victim).await;
+        let mut mate = Mate::new(0x409, 1);
+        mate.owner_obj_id = attacker.obj_id;
+        // A duellist's pet takes the owner's temporary team faction.
+        mate.unit.faction_id = crate::systems::social::duel::FACTION_RED_TEAM;
+        mate.unit.hp = 1000;
+        mate.unit.max_hp = 1000;
+        mate.unit.transform.set_xyz(102.0, 100.0, 100.0);
+        let mate = Entity::new(0x40a, mate);
+        server
+            .world
+            .world(0)
+            .unwrap()
+            .spawn(&mate, &server.view_ctx());
+
+        apply_hit(
+            &server,
+            &WorldObject::from(&mate),
+            &WorldObject::from(&victim),
+        );
+        assert!(
+            !has_aggro_on(&guard, mate.obj_id),
+            "the duel pair's pet attacker must not pull the guard"
         );
     }
 

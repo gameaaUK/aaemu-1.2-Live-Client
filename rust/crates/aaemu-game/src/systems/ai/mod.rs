@@ -35,6 +35,7 @@ pub mod data;
 pub mod framework;
 pub mod geodata;
 pub mod gimmick;
+pub mod group;
 pub mod hooks;
 pub mod interaction;
 pub mod lua;
@@ -51,6 +52,8 @@ pub mod skills;
 
 #[cfg(test)]
 mod flow_tests;
+#[cfg(test)]
+mod group_tests;
 #[cfg(test)]
 mod real_data_tests;
 
@@ -102,6 +105,9 @@ pub struct System {
     paths_folder: Mutex<Option<PathBuf>>,
     /// Route file names already reported as missing (see [`System::first_missing_path`]).
     missing_paths: Mutex<std::collections::HashSet<String>>,
+    /// Last player-victim guard-help scan per `(victim, abuser)` object-id pair, unix ms
+    /// (see `behaviors::update_guard_help`).
+    pub guard_help_scans: Mutex<std::collections::HashMap<(u32, u32), i64>>,
 }
 
 impl System {

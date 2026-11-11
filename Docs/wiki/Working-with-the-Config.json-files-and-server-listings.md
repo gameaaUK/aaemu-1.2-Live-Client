@@ -162,6 +162,40 @@ and a `DisabledArsPhoneProvider` default that refuses ARS logins with a warning;
 placing the call needs telephone integration, so an operator must supply that
 implementation. It is not a configuration toggle.
 
+### Login abuse limits (`Security`)
+
+The login server limits password guessing, account creation and idle sockets. Every value is
+optional and `0` switches that limit off:
+
+```json
+{
+  "Security": {
+    "PasswordFailureLimit": 10,
+    "PasswordFailureWindowSeconds": 300,
+    "PasswordBlockSeconds": 300,
+    "AccountCreationsPerIpHour": 5,
+    "PreAuthTimeoutSeconds": 60
+  }
+}
+```
+
+- `PasswordFailureLimit` failed password attempts within `PasswordFailureWindowSeconds` block
+  further password attempts for `PasswordBlockSeconds`. Failures are counted per client IP and,
+  separately, per account name (case-insensitive); a successful login clears the account counter.
+  While blocked the login answers exactly as for a wrong password and does not query the database;
+  one warning is logged when a block starts. The state is in memory.
+- `AccountCreationsPerIpHour` caps the accounts one IP can create per hour through `AutoAccount`
+  (default stays on). Loopback addresses are exempt, so local development and bot farms on the
+  same machine are not limited. Over the limit the login answers as for a wrong password and logs
+  a warning.
+- `PreAuthTimeoutSeconds`: a connection that has not authenticated within this time is closed.
+  Authenticated connections (world list, character select, queue) are never timed out.
+
+Both servers log an `error` at startup when `SecretKey` is the shipped default (`test`) or shorter
+than 16 characters and the internal Login <-> Game link is not loopback (login:
+`InternalNetwork:Host`; game: `LoginNetwork:Host`). Set the same random 16+ character `SecretKey`
+in both `Config.Local.json` files.
+
 ### Environment variable mapping (login)
 
 You can define server entries via environment variables:
@@ -667,6 +701,35 @@ default to `true` and can be turned off to restore the old faction-only behaviou
   The destination is inferred; the client evidence is only which revive window it
   shows.
 
+## Dungeon entry rules
+
+Two settings in `Configurations/Dungeons.json` (or `Config.Local.json`) control the entry rules
+of dungeons that need an entry item:
+
+```json
+{
+  "Dungeons": {
+    "EntryLimit": { "Enabled": null, "Count": 3, "WindowSeconds": 14400 },
+    "RequireEntryItems": true
+  }
+}
+```
+
+- `EntryLimit.Enabled`: whether the old AAEmu visit cap applies (`Count` fresh entries within
+  `WindowSeconds`). Leave it out (or `null`) and the era profile `World.Profile` decides: off
+  for the default `EuAuroria`, on for `EuLaunch` and `Kr12`. `true` or `false` overrides the
+  profile. `Count` (default 3) replaces the 3 for every zone group except the data's
+  "unlimited" rows (zone group 49 and the channel dungeons); `WindowSeconds` (default 14400,
+  four hours) is the window. The entry history is recorded even while the cap is off and is
+  kept in memory only (it resets when the server restarts).
+- `RequireEntryItems` (default `true`): `false` neither requires nor consumes the
+  `indun_zones.item_id` entry item of any dungeon.
+- Not configurable: five dungeon zone groups have a one-hour `restore_item_time` in the 1.2
+  data, so after leaving a run that consumed an entry item one new run of the same zone group
+  within an hour is free (once per ticket). It applies on every profile; only
+  `RequireEntryItems: false` removes the ticket cost altogether. The owner's recollection is
+  the only evidence for these rules (see `PORTING.md`, "Inferred").
+
 ## Logging
 
 Logging is not configured in `Config.json`. Both servers log to stdout; the
@@ -761,6 +824,7 @@ overridden in `Config.Local.json` or with `Social__BountyBoard`.
 | --- | --- | --- |
 | `BountyBoard` | `false` | Fill the `CSNaviOpenBounty` answer with the wanted-player board (characters that have an unpaid bounty) instead of the empty list. Rows are capped at the client's 20 entries and online / offline characters are both listed. `false` keeps the C# server's empty list. |
 | `PlayerNations` | `World:Profile` | Player nations (independence, diplomacy, national tax, monuments). The default follows the era profile (`on` for `Kr12`, `off` for `EuAuroria` / `EuLaunch`); an explicit `true` / `false` wins. When off, founding uses the existing precondition refusal and the client `FeatureSet.nations` bit is off. |
+| `FamilyMaxMembers` | `8` | Family member cap (`FAMILY_MAXIMUM`), enforced on invite and on accept. The 1.2 compact has no family tables or `content_configs` keys, so 8 follows the 1.2 `// TODO max length 8` comment and the 10.x `family_max_count`. The 1.2 client reads at most 8 members of a family, so the value is clamped to 2..8. |
 
 **Capture-pending:** the C# server noted that a filled board broke the 1.2
 client Lua and the cause was never confirmed. Keep `BountyBoard` off until an
@@ -810,7 +874,7 @@ form `FeatureSet__Siege=false`.
 | `achievement` | 63 | `true` | Achievement window. |
 | `dwarfWarborn` | 74 | `false` | Dwarf / Warborn race selection. The shipped `characters` data has both races `creatable = 'f'`, so turning the bit on does not make them creatable by itself. |
 | `mailCoolTime` | 75 | `true` | Mail send cooldown display (INFERRED). |
-| `hudAuctionButton` | 81 | `true` | Auction-house button in the HUD. |
+| `hudAuctionButton` | 81 | `true` | Auction-house button in the HUD. While `true` the server also accepts auction requests from players who are not at an auctioneer NPC; set it to `false` to require the NPC again. |
 | `auctionPostBuff` | 83 | `true` | Auction posting buff / UI (INFERRED). |
 | `aaPoint` | 44 | `false` | AA-point amounts in price and currency displays. AA points are not supported, so keep it off. |
 | `ExtraBits` | any | `{}` | `bit -> bool` overrides for the unnamed `flag_x_y` bits (`0..=87`); a `false` value turns a default-on bit off. Bit 78 is the mate equipment whitelist. The C++ reads 32, 34, 41, 42, 47, 60 and 73 too, but their purpose is unresolved. |
