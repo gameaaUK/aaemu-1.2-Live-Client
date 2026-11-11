@@ -612,14 +612,6 @@ impl ServerProfile {
         !matches!(self, Self::EuLaunch)
     }
 
-    /// The C# dungeon entry cap (`IndunManager.CheckEntryAttemptCount`: 3 entries per 4 hours).
-    /// The owner's EU 1.2 recollection (2026-11-10) is that 1.2 had no entry limit (the
-    /// "5 per dungeon" cap came later), so `EuAuroria` leaves it off; the other profiles keep
-    /// the C# default. `Dungeons.EntryLimit.Enabled` overrides this when set.
-    pub fn dungeon_entry_limit(self) -> bool {
-        !matches!(self, Self::EuAuroria)
-    }
-
     /// The Archeum Lodestone max HP of the era, over the `r208022` `housings.hp` value
     /// (1,000,000); `None` keeps the template value.
     ///
@@ -740,11 +732,6 @@ pub struct WorldConfig {
     /// `GeoDataMode` (navmesh heights and A* paths, `systems::ai::geodata`).
     #[serde(rename = "geodatamode", deserialize_with = "lenient")]
     pub geo_data_mode: bool,
-    /// `GeoDataPrewarm` (deliberate deviation, 2026-11-07 hang fix pathway 1): load every
-    /// geodata cell once at startup, single-threaded, before bots can enter, so runtime
-    /// first-contact loads can never race with graph readers.
-    #[serde(rename = "geodataprewarm", deserialize_with = "lenient")]
-    pub pre_load_geodata: bool,
     /// `PreLoadTerrain`: load every heightmap cell at startup instead of on demand.
     #[serde(rename = "preloadterrain", deserialize_with = "lenient")]
     pub pre_load_terrain: bool,
@@ -848,7 +835,6 @@ impl Default for WorldConfig {
             move_guard_kick_after_violations: 0,
             move_guard_violation_window_seconds: 60.0,
             geo_data_mode: false,
-            pre_load_geodata: false,
             pre_load_terrain: false,
             max_instances: 32,
             target_physics_tps: 25.0,
@@ -1740,6 +1726,21 @@ mod tests {
         assert_eq!(cfg.account.access_level_first_account, 100);
     }
 
+    /// Test accounts receive their starting Credits/Loyalty when the game creates their account
+    /// row on first login. The defaults stay 0, so a normal server is unaffected.
+    #[test]
+    fn test_server_starting_credits_and_loyalty_bind() {
+        assert_eq!(AppConfig::default().credits.default, 0);
+        assert_eq!(AppConfig::default().loyalty.default, 0);
+        let cfg = AppConfig::from_value(json!({
+            "Credits": { "Default": 1_000_000 },
+            "Loyalty": { "Default": "5000" }
+        }))
+        .unwrap();
+        assert_eq!(cfg.credits.default, 1_000_000);
+        assert_eq!(cfg.loyalty.default, 5_000);
+    }
+
     #[test]
     fn characters_config_binds_the_base_slot_count() {
         let cfg = AppConfig::from_value(json!({
@@ -1929,10 +1930,10 @@ mod tests {
         assert!(web.api_key.is_none());
         assert_eq!(cfg.max_concurency_thread_pool, 8);
         assert!(cfg.discord_token.is_none());
-        // World.json (EuAuroria profile default; the launch-era servers ran without client navmesh)
+        // World.json
         assert_eq!(cfg.world.motd, "Welcome to AAEmu!");
         assert_eq!(cfg.world.days_for_tax_payment, 7);
-        assert!(!cfg.world.geo_data_mode);
+        assert!(cfg.world.geo_data_mode);
         assert_eq!(cfg.world.max_instances, 32);
         assert_eq!(cfg.world.wind_model, WindModelType::Official);
         assert_eq!(cfg.world.exp_loss_rate_at_death, 0.05);

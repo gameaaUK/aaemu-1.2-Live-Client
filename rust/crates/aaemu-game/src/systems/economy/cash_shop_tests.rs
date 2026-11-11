@@ -34,7 +34,6 @@ struct MemDb {
     accounts: Mutex<HashMap<u32, (i32, i32)>>,
     sales: Mutex<Vec<AuditIcsSale>>,
     stock: Mutex<Vec<(u32, i32)>>,
-    characters: Mutex<Vec<CharacterRow>>,
     fail_debits: Mutex<bool>,
     fail_stock_updates: Mutex<bool>,
 }
@@ -140,40 +139,6 @@ impl CashShopDb for MemDb {
         self.stock.lock().unwrap().push((shop_item_id, remaining));
         Box::pin(async { true })
     }
-
-    fn find_character_by_name<'a>(
-        &'a self,
-        _server: &'a GameServer,
-        name: &'a str,
-    ) -> BoxFuture<'a, Option<CharacterRow>> {
-        let found = self
-            .characters
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|c| db_ci_fold(&c.name) == db_ci_fold(name))
-            .cloned();
-        Box::pin(async move { found })
-    }
-}
-
-/// `utf8_general_ci` stand-in for the test store: case- and accent-insensitive, like the real
-/// `characters` collation (`SQL/aaemu_game.sql`), so a query can return another spelling.
-fn db_ci_fold(s: &str) -> String {
-    s.chars()
-        .flat_map(char::to_lowercase)
-        .map(|c| match c {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
-            'ç' => 'c',
-            'è' | 'é' | 'ê' | 'ë' => 'e',
-            'ì' | 'í' | 'î' | 'ï' => 'i',
-            'ñ' => 'n',
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
-            'ù' | 'ú' | 'û' | 'ü' => 'u',
-            'ý' | 'ÿ' => 'y',
-            other => other,
-        })
-        .collect()
 }
 
 #[derive(Default)]
@@ -1219,288 +1184,6 @@ async fn buy_packet_handler() {
     );
 }
 
-fn offline_character(
-    id: u32,
-    name: &str,
-    account_id: u32,
-    deleted: bool,
-    delete_requested: bool,
-    transfer_requested: bool,
-) -> CharacterRow {
-    CharacterRow {
-        id,
-        name: name.into(),
-        account_id,
-        deleted,
-        delete_requested,
-        transfer_requested,
-    }
-}
-
-/// One `CSICSBuyGoodPacket` entry for shop 200 / SKU 2000 (1 x STACK + bonus for 40 credits).
-fn buy_good_body(receiver: &str) -> Vec<u8> {
-    let mut b = PacketStream::new();
-    b.write_u8(1)
-        .write_u32(200)
-        .write_u8(1)
-        .write_u8(1)
-        .write_u8(0)
-        .write_str(receiver);
-    b.into_bytes()
-}
-
-#[tokio::test]
-async fn gift_to_offline_character_delivers_a_charged_mail() {
-    let mut s = shop();
-    // The real mail hook, as in production; names are loaded for offline characters at startup.
-    crate::systems::economy::wiring::install(&s.w.server);
-    s.w.server.names.add_character(7, "Carol", 1003);
-    s.db.characters
-        .lock()
-        .unwrap()
-        .push(offline_character(7, "Carol", 1003, false, false, false));
-    s.db.accounts.lock().unwrap().insert(1001, (100, 0));
-
-    run::<CSICSBuyGoodPacket>(&mut s.w, 0, &buy_good_body("Carol"));
-    assert!(s.w.a.drain().is_empty(), "the buy task runs after 1 s");
-    tokio::time::sleep(std::time::Duration::from_millis(1300)).await;
-    let f = s.w.a.drain();
-    assert!(
-        !f.iter().any(|(op, _)| *op == sc::SCErrorMsgPacket),
-        "an offline gift must not fail: {f:?}"
-    );
-    assert_eq!(f.last().unwrap().1, result_body(true, "Carol", 0));
-    assert_eq!(s.db.accounts.lock().unwrap()[&1001], (60, 0));
-    // Type 9 (CHARGED) marketplace mail addressed by id and name, so it is delivered on the
-    // receiver's next login; no items are left in the buyer's containers.
-    let st = s.w.server.systems.economy.mail.state();
-    assert_eq!(st.all.len(), 1);
-    let (_, mail) = st.all.iter().next().unwrap();
-    assert_eq!(
-        mail.mail_type,
-        crate::systems::economy::mail::mail_type::CHARGED
-    );
-    assert_eq!(
-        (mail.header.receiver_id, mail.receiver_name.as_str()),
-        (7, "Carol")
-    );
-    assert_eq!(mail.body.attachments.len(), 2);
-    drop(st);
-    let unread = crate::systems::economy::mail::count_unread_mail_for(&s.w.server, 7);
-    assert_eq!(unread.commercial_received, 1);
-}
-
-#[tokio::test]
-async fn gift_refusals_send_the_12_messages_and_charge_nothing() {
-    let cases = [
-        (
-            "Nobody",
-            None,
-            error_message::INGAME_SHOP_FIND_CHARACTER_NAME_FAIL,
-        ),
-        (
-            "Gone",
-            Some(offline_character(8, "Gone", 1003, true, false, false)),
-            error_message::INGAME_SHOP_CHRACTER_DELETE_REQUESTED,
-        ),
-        (
-            "Deleting",
-            Some(offline_character(9, "Deleting", 1003, false, true, false)),
-            error_message::INGAME_SHOP_CHRACTER_DELETE_REQUESTED,
-        ),
-        (
-            "Moving",
-            Some(offline_character(10, "Moving", 1003, false, false, true)),
-            error_message::INGAME_SHOP_CHRACTER_TRANSFER_REQUESTED,
-        ),
-        (
-            "Alt",
-            Some(offline_character(11, "Alt", 1001, false, false, false)),
-            error_message::INGAME_SHOP_FIND_CHARACTER_SAME_ACCOUNT,
-        ),
-        // The buyer's own (online) name in gift mode is the same-account refusal.
-        (
-            "Alice",
-            None,
-            error_message::INGAME_SHOP_FIND_CHARACTER_SAME_ACCOUNT,
-        ),
-    ];
-    for (receiver, row, error) in cases {
-        let mut s = shop();
-        s.db.accounts.lock().unwrap().insert(1001, (100, 0));
-        if let Some(row) = row {
-            s.db.characters.lock().unwrap().push(row);
-        }
-        run::<CSICSBuyGoodPacket>(&mut s.w, 0, &buy_good_body(receiver));
-        assert_eq!(
-            s.w.a.drain(),
-            vec![
-                (sc::SCErrorMsgPacket, error_body(error)),
-                (sc::SCICSBuyResultPacket, result_body(false, receiver, 0)),
-            ],
-            "receiver {receiver}"
-        );
-        assert_eq!(
-            s.db.accounts.lock().unwrap()[&1001],
-            (100, 0),
-            "receiver {receiver} was charged"
-        );
-        assert!(s.mail.0.lock().unwrap().is_empty(), "receiver {receiver}");
-        assert_eq!(
-            s.w.server.systems.economy.cash_shop.state().shop_items[&200].remaining,
-            3,
-            "receiver {receiver} changed the stock"
-        );
-        assert!(s.db.sales.lock().unwrap().is_empty());
-    }
-}
-
-#[tokio::test]
-async fn generic_gift_failure_uses_the_gift_fail_text() {
-    // The client's error -> result-reason map (`FUN_39040000`) has no gift-specific bucket, so
-    // 594 (`INGAME_SHOP_BUY_GIFT_FAIL`) falls through to the generic failure result; it differs
-    // from 590 only in the message text the buyer sees.
-    let mut s = shop();
-    s.db.accounts.lock().unwrap().insert(1001, (100, 0));
-    let (pa, pb) = (s.w.pa.clone(), s.w.pb.clone());
-    let mut bad = cart(&shop_state(), &[(200, 0)])[0].clone();
-    bad.item_id = 999_999;
-    execute_buy(&s.w.server, 1, &pa, &pb, &[bad]).await;
-    assert_eq!(
-        s.w.a.drain(),
-        vec![
-            (
-                sc::SCErrorMsgPacket,
-                error_body(error_message::INGAME_SHOP_BUY_GIFT_FAIL)
-            ),
-            (sc::SCICSBuyResultPacket, result_body(false, "Bob", 0)),
-        ]
-    );
-    // A self purchase keeps the normal failure text.
-    let mut s = shop();
-    s.db.accounts.lock().unwrap().insert(1001, (100, 0));
-    let pa = s.w.pa.clone();
-    let mut bad = cart(&shop_state(), &[(200, 0)])[0].clone();
-    bad.item_id = 999_999;
-    execute_buy(&s.w.server, 1, &pa, &pa, &[bad]).await;
-    assert_eq!(
-        s.w.a.drain(),
-        vec![
-            (
-                sc::SCErrorMsgPacket,
-                error_body(error_message::INGAME_SHOP_BUY_FAIL)
-            ),
-            (sc::SCICSBuyResultPacket, result_body(false, "Alice", 0)),
-        ]
-    );
-}
-
-/// A mail hook whose delivery fails (`CommercialMail.Send()` returned false).
-struct FailingMail;
-
-impl CashShopMailHooks for FailingMail {
-    fn send_commercial_mail(&self, _server: &GameServer, _mail: CommercialMailRequest) -> bool {
-        false
-    }
-}
-
-/// When the delivery fails the checkout is refunded and the BUYER is told (the gift text); the
-/// receiver, who may not even be online, is not involved.
-#[tokio::test]
-async fn failed_gift_delivery_is_reported_to_the_buyer_not_the_receiver() {
-    let mut s = shop();
-    s.w.server
-        .systems
-        .economy
-        .cash_shop
-        .mail
-        .install(Arc::new(FailingMail));
-    s.db.accounts.lock().unwrap().insert(1001, (100, 0));
-    let (pa, pb) = (s.w.pa.clone(), s.w.pb.clone());
-    execute_buy(&s.w.server, 1, &pa, &pb, &cart(&shop_state(), &[(100, 0)])).await;
-    let buyer = s.w.a.drain();
-    assert!(
-        buyer.contains(&(
-            sc::SCErrorMsgPacket,
-            error_body(error_message::INGAME_SHOP_BUY_GIFT_FAIL)
-        )),
-        "the buyer is told the gift failed: {buyer:?}"
-    );
-    assert!(
-        s.w.b.drain().is_empty(),
-        "the receiver is not told anything"
-    );
-    assert_eq!(
-        s.db.accounts.lock().unwrap()[&1001].0,
-        100,
-        "the credits are refunded"
-    );
-}
-
-#[tokio::test]
-async fn gift_to_accent_different_name_is_refused() {
-    // `characters.name` is accent-insensitive, so the SQL `name = ?` returns "Élan" for a gift to
-    // "Elan"; the receiver must still match the typed name like the online lookup, or the gift
-    // would be charged and mailed to a different character.
-    let mut s = shop();
-    s.db.accounts.lock().unwrap().insert(1001, (100, 0));
-    s.db.characters
-        .lock()
-        .unwrap()
-        .push(offline_character(12, "Élan", 1003, false, false, false));
-    run::<CSICSBuyGoodPacket>(&mut s.w, 0, &buy_good_body("Elan"));
-    assert_eq!(
-        s.w.a.drain(),
-        vec![
-            (
-                sc::SCErrorMsgPacket,
-                error_body(error_message::INGAME_SHOP_FIND_CHARACTER_NAME_FAIL)
-            ),
-            (sc::SCICSBuyResultPacket, result_body(false, "Elan", 0)),
-        ]
-    );
-    assert_eq!(s.db.accounts.lock().unwrap()[&1001], (100, 0));
-    assert!(s.mail.0.lock().unwrap().is_empty());
-    assert!(s.db.sales.lock().unwrap().is_empty());
-    assert_eq!(
-        s.w.server.systems.economy.cash_shop.state().shop_items[&200].remaining,
-        3
-    );
-}
-
-#[tokio::test]
-async fn gift_refused_when_receiver_becomes_delete_pending_before_delivery() {
-    // The packet handler resolves the receiver, then the buy task runs after 1 s. A deletion
-    // request that lands in between must be re-read before any charge or mail.
-    let mut s = shop();
-    s.db.accounts.lock().unwrap().insert(1001, (100, 0));
-    s.db.characters
-        .lock()
-        .unwrap()
-        .push(offline_character(7, "Carol", 1003, false, false, false));
-    run::<CSICSBuyGoodPacket>(&mut s.w, 0, &buy_good_body("Carol"));
-    assert!(s.w.a.drain().is_empty(), "the buy task runs after 1 s");
-    s.db.characters.lock().unwrap()[0].delete_requested = true;
-    tokio::time::sleep(std::time::Duration::from_millis(1300)).await;
-    assert_eq!(
-        s.w.a.drain(),
-        vec![
-            (
-                sc::SCErrorMsgPacket,
-                error_body(error_message::INGAME_SHOP_CHRACTER_DELETE_REQUESTED)
-            ),
-            (sc::SCICSBuyResultPacket, result_body(false, "Carol", 0)),
-        ]
-    );
-    assert_eq!(s.db.accounts.lock().unwrap()[&1001], (100, 0));
-    assert!(s.mail.0.lock().unwrap().is_empty());
-    assert!(s.db.sales.lock().unwrap().is_empty());
-    assert_eq!(
-        s.w.server.systems.economy.cash_shop.state().shop_items[&200].remaining,
-        3
-    );
-}
-
 #[test]
 #[ignore = "needs AAEMU_COMPACT_DB"]
 fn real_compact_db_cash_shop_item_names() {
@@ -1592,4 +1275,130 @@ fn real_compact_has_every_example_ics_eu_item() {
         missing.is_empty(),
         "items missing from compact: {missing:?}"
     );
+}
+
+/// The TEST catalogue (`SQL/examples/example-ics-test.sql`) must only list items of the real
+/// 1.2 `compact.sqlite3`, cost 0 or 1 credit, and be reachable from every tab it declares.
+/// Gated by `AAEMU_COMPACT_DB` (read-only).
+#[test]
+#[ignore = "needs AAEMU_COMPACT_DB (read-only)"]
+fn real_compact_has_every_example_ics_test_item() {
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    let Ok(compact) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../SQL/examples/example-ics-test.sql");
+    let sql = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+
+    fn rows<'a>(sql: &'a str, table: &str, next: &str) -> Vec<Vec<&'a str>> {
+        let block = sql
+            .split_once(&format!("REPLACE INTO `{table}`"))
+            .unwrap_or_else(|| panic!("{table} statement"))
+            .1
+            .split_once(next)
+            .unwrap_or_else(|| panic!("{table} end"))
+            .0
+            .split_once("VALUES")
+            .unwrap_or_else(|| panic!("{table} VALUES"))
+            .1;
+        block
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with('('))
+            .map(|line| {
+                line.trim_start_matches('(')
+                    .trim_end_matches([')', ',', ';'])
+                    .split(',')
+                    .map(str::trim)
+                    .collect()
+            })
+            .collect()
+    }
+
+    // SKU: sku, shop_id, position, item_id, item_count, select_type, is_default, event_type,
+    // event_end_date, currency, price, discount_price, bonus_item_id, bonus_item_count.
+    let skus = rows(&sql, "ics_skus", "REPLACE INTO `ics_menu`");
+    assert!(
+        skus.len() >= 700,
+        "the test catalogue ships its full set, got {} SKUs",
+        skus.len()
+    );
+    let conn =
+        rusqlite::Connection::open_with_flags(compact, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("open compact.sqlite3");
+    let mut missing = Vec::new();
+    let mut shops = HashSet::new();
+    for row in &skus {
+        assert!(row.len() >= 14, "short ics_skus row: {row:?}");
+        assert_eq!(row[9].parse::<u8>().unwrap(), 0, "credits only: {row:?}");
+        assert!(row[10].parse::<u32>().unwrap() <= 1, "0-1 credit: {row:?}");
+        assert!(
+            row[4].parse::<u32>().unwrap() >= 1,
+            "positive count: {row:?}"
+        );
+        shops.insert(row[1].parse::<u32>().unwrap());
+        let id: u32 = row[3]
+            .parse()
+            .unwrap_or_else(|e| panic!("item id in {row:?}: {e}"));
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .expect("items lookup");
+        if count == 0 {
+            missing.push(id);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "items missing from compact: {missing:?}"
+    );
+
+    // MENU: id, main_tab, sub_tab, tab_pos, shop_id.
+    let menu = rows(&sql, "ics_menu", ";");
+    let mut menu_shops = HashSet::new();
+    for row in &menu {
+        assert!(row.len() >= 5, "short ics_menu row: {row:?}");
+        let main: u8 = row[1].parse().unwrap();
+        let sub: u8 = row[2].parse().unwrap();
+        assert!((1..=6).contains(&main), "main tab {main}");
+        assert!((1..=7).contains(&sub), "sub tab {sub}");
+        assert!(row[3].parse::<u32>().unwrap() >= 1, "tab_pos: {row:?}");
+        let shop: u32 = row[4].parse().unwrap();
+        assert!(shops.contains(&shop), "menu lists unknown shop {shop}");
+        menu_shops.insert(shop);
+    }
+    assert_eq!(menu_shops, shops, "every shop must appear in a tab");
+    for expected in [
+        (2, 1),
+        (2, 2),
+        (2, 3),
+        (2, 4),
+        (2, 7),
+        (3, 1),
+        (3, 2),
+        (3, 3),
+        (3, 4),
+        (4, 1),
+        (4, 2),
+        (4, 3),
+        (4, 7),
+        (5, 1),
+        (5, 2),
+        (5, 3),
+        (6, 1),
+        (6, 2),
+        (6, 5),
+    ] {
+        assert!(
+            menu.iter().any(|row| {
+                row[1].parse::<u8>().ok() == Some(expected.0)
+                    && row[2].parse::<u8>().ok() == Some(expected.1)
+            }),
+            "catalogue tab {expected:?} is empty"
+        );
+    }
 }
