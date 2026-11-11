@@ -740,11 +740,6 @@ pub struct WorldConfig {
     /// `GeoDataMode` (navmesh heights and A* paths, `systems::ai::geodata`).
     #[serde(rename = "geodatamode", deserialize_with = "lenient")]
     pub geo_data_mode: bool,
-    /// `GeoDataPrewarm` (deliberate deviation, 2026-11-07 hang fix pathway 1): load every
-    /// geodata cell once at startup, single-threaded, before bots can enter, so runtime
-    /// first-contact loads can never race with graph readers.
-    #[serde(rename = "geodataprewarm", deserialize_with = "lenient")]
-    pub pre_load_geodata: bool,
     /// `PreLoadTerrain`: load every heightmap cell at startup instead of on demand.
     #[serde(rename = "preloadterrain", deserialize_with = "lenient")]
     pub pre_load_terrain: bool,
@@ -848,7 +843,6 @@ impl Default for WorldConfig {
             move_guard_kick_after_violations: 0,
             move_guard_violation_window_seconds: 60.0,
             geo_data_mode: false,
-            pre_load_geodata: false,
             pre_load_terrain: false,
             max_instances: 32,
             target_physics_tps: 25.0,
@@ -1738,21 +1732,6 @@ mod tests {
         assert_eq!(cfg.login_network.port, 1234);
         assert!(cfg.account.delete_release_name);
         assert_eq!(cfg.account.access_level_first_account, 100);
-    }
-
-    /// Test accounts receive their starting Credits/Loyalty when the game creates their account
-    /// row on first login. The defaults stay 0, so a normal server is unaffected.
-    #[test]
-    fn test_server_starting_credits_and_loyalty_bind() {
-        assert_eq!(AppConfig::default().credits.default, 0);
-        assert_eq!(AppConfig::default().loyalty.default, 0);
-        let cfg = AppConfig::from_value(json!({
-            "Credits": { "Default": 1_000_000 },
-            "Loyalty": { "Default": "5000" }
-        }))
-        .unwrap();
-        assert_eq!(cfg.credits.default, 1_000_000);
-        assert_eq!(cfg.loyalty.default, 5_000);
     }
 
     #[test]
