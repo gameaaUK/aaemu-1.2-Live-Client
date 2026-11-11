@@ -31,7 +31,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::ThreadId;
 use std::time::Duration;
 
@@ -421,46 +421,21 @@ pub struct ReentrantGuard<'a>(&'a ReentrantLock);
 impl ReentrantLock {
     pub fn lock(&self) -> ReentrantGuard<'_> {
         let me = std::thread::current().id();
-        let hash = crate::utils::lock_watchdog::thread_hash(me);
-        let start = std::time::Instant::now();
-        let mut warned = false;
-        let mut waiting = false;
+        let mut st = self.owner.lock().expect("spawn lock poisoned");
         loop {
-            {
-                let mut st = self.owner.lock().expect("spawn lock poisoned");
-                match st.0 {
-                    None => {
-                        crate::utils::lock_watchdog::SPAWN_LOCK.note_acquired(hash);
-                        crate::utils::lock_watchdog::note_enter(hash, &crate::utils::lock_watchdog::SPAWN_LOCK);
-                        *st = (Some(me), 1);
-                        if waiting {
-                            crate::utils::lock_watchdog::SPAWN_LOCK.note_wait_end();
-                        }
-                        return ReentrantGuard(self);
-                    }
-                    Some(o) if o == me => {
-                        st.1 += 1;
-                        if waiting {
-                            crate::utils::lock_watchdog::SPAWN_LOCK.note_wait_end();
-                        }
-                        return ReentrantGuard(self);
-                    }
-                    Some(_) => {
-                        if !waiting {
-                            crate::utils::lock_watchdog::SPAWN_LOCK.note_wait();
-                            waiting = true;
-                        }
-                    }
+            match st.0 {
+                None => {
+                    *st = (Some(me), 1);
+                    break;
                 }
+                Some(o) if o == me => {
+                    st.1 += 1;
+                    break;
+                }
+                Some(_) => st = self.cv.wait(st).expect("spawn lock poisoned"),
             }
-            // Poll rather than park so a deadlocked spawn lock is visible to the watchdog.
-            let ms = start.elapsed().as_millis();
-            if ms >= 2000 && !warned {
-                warned = true;
-                crate::utils::lock_watchdog::trip(&crate::utils::lock_watchdog::SPAWN_LOCK, ms);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        ReentrantGuard(self)
     }
 }
 
@@ -470,11 +445,6 @@ impl Drop for ReentrantGuard<'_> {
         st.1 -= 1;
         if st.1 == 0 {
             st.0 = None;
-            crate::utils::lock_watchdog::SPAWN_LOCK.note_released();
-            crate::utils::lock_watchdog::note_leave(
-                crate::utils::lock_watchdog::thread_hash(std::thread::current().id()),
-                &crate::utils::lock_watchdog::SPAWN_LOCK,
-            );
             self.0.cv.notify_one();
         }
     }
@@ -1063,10 +1033,8 @@ impl SpawnManager {
         }
     }
 
-    fn inner(&self) -> crate::utils::lock_watchdog::WatchedDataGuard<'_, Inner> {
-        // Watchdog-instrumented (spawner inner lock): the third domain in the observed
-        // hang cycles; polled acquisition trips instead of parking invisibly.
-        crate::utils::lock_watchdog::watched_acquire(&self.inner, &crate::utils::lock_watchdog::SPAWNER_INNER)
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().expect("spawn manager poisoned")
     }
 
     // ----- AddNpcSpawner -----
@@ -1216,7 +1184,6 @@ impl SpawnManager {
                     init(inner.next_id, id, vec![id], Some(template.clone())),
                     new_shared(),
                 );
-                spawner.mark_placement();
                 spawner.initialize_spawnable_npcs(Some(template.as_ref()));
                 spawners.push(Arc::new(spawner));
                 inner.next_id += 1;
@@ -1230,7 +1197,6 @@ impl SpawnManager {
                         init(inner.next_id, id, game_data_ids.clone(), template.clone()),
                         shared.clone(),
                     );
-                    spawner.mark_placement();
                     spawner.initialize_spawnable_npcs(template.as_deref());
                     spawners.push(Arc::new(spawner));
                     inner.next_id += 1;
@@ -2268,12 +2234,12 @@ impl SpawnManager {
 
     fn ready(
         set: &Mutex<HashMap<u32, Scheduled>>,
-        domain: &'static crate::utils::lock_watchdog::WatchedLock,
         fields: &DashMap<u32, Instant>,
         now: Instant,
     ) -> Vec<Scheduled> {
-        let guard = crate::utils::lock_watchdog::watched_acquire(set, domain);
-        let mut v: Vec<Scheduled> = guard
+        let mut v: Vec<Scheduled> = set
+            .lock()
+            .expect("poisoned")
             .values()
             .cloned()
             .map(|mut e| {
@@ -2290,12 +2256,8 @@ impl SpawnManager {
         v
     }
 
-    fn remove_entry(
-        set: &Mutex<HashMap<u32, Scheduled>>,
-        domain: &'static crate::utils::lock_watchdog::WatchedLock,
-        e: &Scheduled,
-    ) {
-        let mut set = crate::utils::lock_watchdog::watched_acquire(set, domain);
+    fn remove_entry(set: &Mutex<HashMap<u32, Scheduled>>, e: &Scheduled) {
+        let mut set = set.lock().expect("poisoned");
         if set.get(&e.obj.obj_id()).is_some_and(|x| x.seq == e.seq) {
             set.remove(&e.obj.obj_id());
         }
@@ -2307,7 +2269,6 @@ impl SpawnManager {
         let _serial = server.systems.npcs.spawns.spawn_lock();
         for e in Self::ready(
             &self.respawns,
-            &crate::utils::lock_watchdog::RESPAWNS_LOCK,
             &server.systems.npcs.spawns.respawn_fields,
             now(),
         ) {
@@ -2322,7 +2283,7 @@ impl SpawnManager {
                 // C# (`GimmickSpawner.DecreaseCount` has no caller).
                 (_, o) => crate::systems::vehicles::respawn_object(server, o),
             }
-            Self::remove_entry(&self.respawns, &crate::utils::lock_watchdog::RESPAWNS_LOCK, &e);
+            Self::remove_entry(&self.respawns, &e);
             if matches!(e.link, SpawnerLink::Npc(_))
                 && !self
                     .despawns
@@ -2341,7 +2302,6 @@ impl SpawnManager {
 
         for e in Self::ready(
             &self.despawns,
-            &crate::utils::lock_watchdog::DESPAWNS_LOCK,
             &server.systems.npcs.spawns.despawn_fields,
             now(),
         ) {
@@ -2380,7 +2340,7 @@ impl SpawnManager {
                 server.ids.object.release_id(e.obj.obj_id());
                 forget_object(server, e.obj.obj_id());
             }
-            Self::remove_entry(&self.despawns, &crate::utils::lock_watchdog::DESPAWNS_LOCK, &e);
+            Self::remove_entry(&self.despawns, &e);
         }
 
         // `NpcGroupSupporter` timer: lost members of an `enable_respawn` batch (10.x
@@ -2626,11 +2586,7 @@ impl SpawnManager {
                 .collect()
         };
         for e in &entries {
-            Self::remove_entry(
-                &self.respawns,
-                &crate::utils::lock_watchdog::RESPAWNS_LOCK,
-                e,
-            );
+            Self::remove_entry(&self.respawns, e);
             let id = e.obj.obj_id();
             // Drop the queue locks before the world / object locks (as `check_respawns_tick`).
             let corpse_pending = self.despawns.lock().expect("poisoned").contains_key(&id);
