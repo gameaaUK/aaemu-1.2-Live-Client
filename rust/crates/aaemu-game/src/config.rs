@@ -612,6 +612,14 @@ impl ServerProfile {
         !matches!(self, Self::EuLaunch)
     }
 
+    /// The C# dungeon entry cap (`IndunManager.CheckEntryAttemptCount`: 3 entries per 4 hours).
+    /// The owner's EU 1.2 recollection (2026-11-10) is that 1.2 had no entry limit (the
+    /// "5 per dungeon" cap came later), so `EuAuroria` leaves it off; the other profiles keep
+    /// the C# default. `Dungeons.EntryLimit.Enabled` overrides this when set.
+    pub fn dungeon_entry_limit(self) -> bool {
+        !matches!(self, Self::EuAuroria)
+    }
+
     /// The Archeum Lodestone max HP of the era, over the `r208022` `housings.hp` value
     /// (1,000,000); `None` keeps the template value.
     ///
@@ -732,6 +740,11 @@ pub struct WorldConfig {
     /// `GeoDataMode` (navmesh heights and A* paths, `systems::ai::geodata`).
     #[serde(rename = "geodatamode", deserialize_with = "lenient")]
     pub geo_data_mode: bool,
+    /// `GeoDataPrewarm` (deliberate deviation, 2026-11-07 hang fix pathway 1): load every
+    /// geodata cell once at startup, single-threaded, before bots can enter, so runtime
+    /// first-contact loads can never race with graph readers.
+    #[serde(rename = "geodataprewarm", deserialize_with = "lenient")]
+    pub pre_load_geodata: bool,
     /// `PreLoadTerrain`: load every heightmap cell at startup instead of on demand.
     #[serde(rename = "preloadterrain", deserialize_with = "lenient")]
     pub pre_load_terrain: bool,
@@ -835,6 +848,7 @@ impl Default for WorldConfig {
             move_guard_kick_after_violations: 0,
             move_guard_violation_window_seconds: 60.0,
             geo_data_mode: false,
+            pre_load_geodata: false,
             pre_load_terrain: false,
             max_instances: 32,
             target_physics_tps: 25.0,
