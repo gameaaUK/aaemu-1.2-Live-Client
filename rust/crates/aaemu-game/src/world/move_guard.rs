@@ -344,6 +344,31 @@ pub fn guard_unit_move(
         return true;
     }
     let (cost, from, to) = measure_unit_move(world, target, mt, u);
+    // Geodata recovery exception (same config gate as the snap in move_unit): a grounded
+    // player whose target z is on the geodata floor is not flying - it is climbing back up
+    // to the floor its recorded z fell below, so the vertical cost is measured from the
+    // geodata height, not from the broken baseline.
+    let cost = if server.config.world.geo_data_player_snap
+        && server.config.world.geo_data_mode
+        && target.as_player().is_some()
+        && u.actor_flags.contains(MoveTypeActorFlags::STANDING_ON_SOLID)
+    {
+        let h = crate::systems::ai::geodata::geo_data_height(
+            server,
+            target,
+            crate::systems::skills::controllers::Vec3::new(to.0, to.1, to.2),
+        );
+        if h > 0.0 && to.2 >= h - 0.5 && from.2 < h - 0.5 {
+            Cost {
+                horizontal: cost.horizontal,
+                up: 0.0,
+            }
+        } else {
+            cost
+        }
+    } else {
+        cost
+    };
     let verdict = server.systems.services.move_guard.check(
         target.obj_id(),
         seed_of(me, target),
