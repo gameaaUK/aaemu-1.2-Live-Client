@@ -1270,6 +1270,25 @@ pub async fn move_unit(server: &GameServer, conn: &mut GameConnection, obj_id: u
             } else {
                 (u.x, u.y, u.z, u.rotation_x, u.rotation_y, u.rotation_z)
             };
+            // Optional geodata authority (World.GeodataPlayerSnap, off = C# parity): a grounded
+            // player whose packet z is below the geodata height the AI uses is snapped up to it
+            // - the same GetHeight order as NPCs (navmesh plane first, heightmap fallback).
+            // Never downward, so jumps, ledge drops and hanging keep their path; only a move
+            // claiming StandingOnSolid (0x04) is judged.
+            let z = if server.config.world.geo_data_player_snap
+                && server.config.world.geo_data_mode
+                && target.as_player().is_some()
+                && u.actor_flags.contains(MoveTypeActorFlags::STANDING_ON_SOLID)
+            {
+                let h = crate::systems::ai::geodata::geo_data_height(
+                    server,
+                    &target,
+                    crate::systems::skills::controllers::Vec3::new(x, y, z),
+                );
+                if h > 0.0 && h > z + 0.5 { h } else { z }
+            } else {
+                z
+            };
             target.with_transform(|t| {
                 t.set_position(
                     x,

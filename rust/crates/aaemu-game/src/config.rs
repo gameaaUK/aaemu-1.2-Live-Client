@@ -740,6 +740,12 @@ pub struct WorldConfig {
     /// `GeoDataMode` (navmesh heights and A* paths, `systems::ai::geodata`).
     #[serde(rename = "geodatamode", deserialize_with = "lenient")]
     pub geo_data_mode: bool,
+    /// Optional authority (off = C# parity): a grounded player whose packet z is below the
+    /// geodata height is snapped up to it - the same `GetHeight` order the AI uses (navmesh
+    /// plane first, heightmap fallback). Never downward: jumps, ledge drops and hanging keep
+    /// their path. Simulated clients that claim `StandingOnSolid` obey the same floors as NPCs.
+    #[serde(rename = "geodataplayersnap", deserialize_with = "lenient")]
+    pub geo_data_player_snap: bool,
     /// `GeoDataPrewarm` (deliberate deviation, 2026-11-07 hang fix pathway 1): load every
     /// geodata cell once at startup, single-threaded, before bots can enter, so runtime
     /// first-contact loads can never race with graph readers.
@@ -848,6 +854,7 @@ impl Default for WorldConfig {
             move_guard_kick_after_violations: 0,
             move_guard_violation_window_seconds: 60.0,
             geo_data_mode: false,
+            geo_data_player_snap: false,
             pre_load_geodata: false,
             pre_load_terrain: false,
             max_instances: 32,
