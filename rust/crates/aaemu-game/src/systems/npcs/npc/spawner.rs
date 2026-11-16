@@ -1404,26 +1404,6 @@ impl NpcSpawner {
         if budget <= 0 || self.shared.saved_death() {
             return 0;
         }
-        // `World.SpawnClusterSkip` (Rust only): the excess placements of a shared point never
-        // spawn, so there is nothing to spawn-then-despawn each cycle.
-        if server.systems.npcs.spawns.is_cluster_skipped(self.id) {
-            tracing::debug!(
-                "[Spawn] SpawnerId {} (instance {}) is cluster-skipped: {budget}-budget call refused",
-                self.spawner_id,
-                self.id
-            );
-            return 0;
-        }
-        // `World.SpawnClusterShareDelaySeconds` (Rust only): shared-point placements spawn only
-        // after the delay window from load has passed.
-        if server
-            .systems
-            .npcs
-            .spawns
-            .cluster_delay_blocks(self.id, spawn_manager::now())
-        {
-            return 0;
-        }
         let Some(t) = self.template() else {
             tracing::error!(
                 "[Spawn] Can't spawn npc {} from spawnerId {} - Template is null",

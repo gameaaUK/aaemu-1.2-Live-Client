@@ -35,7 +35,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::ThreadId;
 use std::time::Duration;
 
-use dashmap::{DashMap, DashSet};
+use dashmap::DashMap;
 use tokio::time::Instant;
 
 use crate::config::WorldConfig;
@@ -571,13 +571,6 @@ pub struct SpawnManagers {
     /// Fairness cursor of the activation pass: the instance it starts with rotates every pass so
     /// a small `World.NpcSpawnsPerTick` budget cannot starve later instances.
     activation_rotation: AtomicU32,
-    /// `SpawnClusterSkip` (Rust only): spawner placement instance ids refused by
-    /// `NpcSpawner::do_spawn_bounded` because more than `SpawnClusterSkipMaxGroups` placements
-    /// share their point; rebuilt at every spawn-file load.
-    cluster_skips: DashSet<u32>,
-    /// `SpawnClusterShareDelaySeconds` (Rust only): placement instance ids that share a point
-    /// and the time (`now()` + delay) they may first spawn at; rebuilt at every load.
-    cluster_ready_at: DashMap<u32, Instant>,
     #[cfg(test)]
     pub(crate) test_backend: Mutex<Option<Arc<dyn backend::TestBackend>>>,
     #[cfg(test)]
@@ -608,8 +601,6 @@ impl Default for SpawnManagers {
             resident_npcs: OnceLock::new(),
             active_tick_started: AtomicBool::new(false),
             activation_rotation: AtomicU32::new(0),
-            cluster_skips: DashSet::new(),
-            cluster_ready_at: DashMap::new(),
             #[cfg(test)]
             test_backend: Mutex::new(None),
             #[cfg(test)]
@@ -630,173 +621,6 @@ impl SpawnManagers {
             .entry(world.id)
             .or_insert_with(|| Arc::new(SpawnManager::new(world.clone())))
             .clone()
-    }
-
-    /// Whether `spawner_id` is a placement instance refused by `NpcSpawner::do_spawn_bounded`
-    /// because of the cluster rule (`World.SpawnClusterSkipMaxGroups`).
-    pub fn is_cluster_skipped(&self, spawner_id: u32) -> bool {
-        self.cluster_skips.contains(&spawner_id)
-    }
-
-    /// Whether `spawner_id` is a shared-point placement whose first spawn is still delayed
-    /// (`World.SpawnClusterShareDelaySeconds`) at time `now`.
-    pub fn cluster_delay_blocks(&self, spawner_id: u32, now: Instant) -> bool {
-        match self.cluster_ready_at.get(&spawner_id) {
-            Some(ready) => now < *ready,
-            None => false,
-        }
-    }
-
-    /// The shared-point groups of `spawners`: placements chained by a 3D distance of at most
-    /// `radius`, sorted by spawner id; only groups of at least two placements are returned.
-    pub fn cluster_group_ids(spawners: &[Arc<NpcSpawner>], radius: f32) -> Vec<Vec<u32>> {
-        if radius <= 0.0 {
-            return Vec::new();
-        }
-        let idx: Vec<usize> = spawners
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.is_placement())
-            .map(|(i, _)| i)
-            .collect();
-        if idx.is_empty() {
-            return Vec::new();
-        }
-        let cell = radius.max(0.5);
-        let pos = |i: usize| {
-            let p = spawners[i].position();
-            (p.x, p.y, p.z)
-        };
-        let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
-        for &i in &idx {
-            let (x, y, _) = pos(i);
-            grid.entry(((x / cell).floor() as i64, (y / cell).floor() as i64))
-                .or_default()
-                .push(i);
-        }
-        let mut parent: Vec<usize> = (0..spawners.len()).collect();
-        fn find(parent: &mut [usize], mut x: usize) -> usize {
-            while parent[x] != x {
-                parent[x] = parent[parent[x]];
-                x = parent[x];
-            }
-            x
-        }
-        for &i in &idx {
-            let (x, y, z) = pos(i);
-            let cx = (x / cell).floor() as i64;
-            let cy = (y / cell).floor() as i64;
-            for dx in -1..=1 {
-                for dy in -1..=1 {
-                    let Some(list) = grid.get(&(cx + dx, cy + dy)) else {
-                        continue;
-                    };
-                    for &j in list {
-                        if j <= i {
-                            continue;
-                        }
-                        let (qx, qy, qz) = pos(j);
-                        let d = (x - qx).powi(2) + (y - qy).powi(2) + (z - qz).powi(2);
-                        if d <= radius * radius {
-                            let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-                            if a != b {
-                                parent[a] = b;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let mut groups: HashMap<usize, Vec<u32>> = HashMap::new();
-        for &i in &idx {
-            groups.entry(find(&mut parent, i)).or_default().push(spawners[i].id);
-        }
-        let mut out: Vec<Vec<u32>> = groups
-            .into_values()
-            .filter(|g| g.len() >= 2)
-            .map(|mut g| {
-                g.sort_unstable();
-                g
-            })
-            .collect();
-        out.sort();
-        out
-    }
-
-    /// The instance ids of the `max_groups`-excess placements of every shared point.
-    /// `max_groups` of 0 means no limit (`World.SpawnClusterSkipMaxGroups` is a "how many may
-    /// share", so 0 would skip all).
-    pub fn cluster_skip_ids(spawners: &[Arc<NpcSpawner>], radius: f32, max_groups: usize) -> Vec<u32> {
-        if max_groups == 0 {
-            return Vec::new();
-        }
-        let mut skipped = Vec::new();
-        for g in Self::cluster_group_ids(spawners, radius) {
-            if g.len() > max_groups {
-                skipped.extend(g[max_groups..].iter());
-            }
-        }
-        skipped.sort_unstable();
-        skipped
-    }
-
-    /// Rebuilds the skip set and the shared-point delay map from the loaded placements of every
-    /// instance (`World.SpawnClusterSkip*`); called at the end of `load_spawn_files`.
-    pub fn compute_cluster_skips(&self, server: &GameServer) {
-        self.cluster_skips.clear();
-        self.cluster_ready_at.clear();
-        let cfg = &server.config.world;
-        if !cfg.spawn_cluster_skip && cfg.spawn_cluster_share_delay_seconds == 0 {
-            return;
-        }
-        let radius = cfg.spawn_cluster_skip_radius;
-        let max_groups = cfg.spawn_cluster_skip_max_groups;
-        let delay = cfg.spawn_cluster_share_delay_seconds;
-        let mut total = 0usize;
-        let mut delayed = 0usize;
-        let snapshot: Vec<(u32, Arc<SpawnManager>)> = self
-            .managers
-            .iter()
-            .map(|e| (*e.key(), e.value().clone()))
-            .collect();
-        for (world_id, manager) in snapshot {
-            let spawners: Vec<Arc<NpcSpawner>> =
-                manager.get_all_spawners().into_values().flatten().collect();
-            let groups = Self::cluster_group_ids(&spawners, radius);
-            for g in &groups {
-                if max_groups > 0 && g.len() > max_groups {
-                    for &id in &g[max_groups..] {
-                        self.cluster_skips.insert(id);
-                    }
-                    total += g.len() - max_groups;
-                }
-                if delay > 0 {
-                    for (rank, &id) in g.iter().enumerate() {
-                        if rank == 0 {
-                            continue;
-                        }
-                        self.cluster_ready_at.insert(id, now() + Duration::from_secs(rank as u64 * delay));
-                        if let Some(s) = spawners.iter().find(|s| s.id == id) {
-                            s.set_respawn_time((rank as u64 * delay) as i32);
-                        }
-                        delayed += 1;
-                    }
-                }
-            }
-            if !groups.is_empty() {
-                tracing::info!(
-                    "SpawnClusterSkip (instance {world_id}): {} shared-point groups (radius {:.1} m, max groups {max_groups}, wave delay {delay} s)",
-                    groups.len(),
-                    radius
-                );
-            }
-        }
-        if total > 0 {
-            tracing::info!("SpawnClusterSkip: {total} spawner placements skipped in total");
-        }
-        if delay > 0 && delayed > 0 {
-            tracing::info!("SpawnClusterShareDelay: {delayed} shared placements in waves of {delay} s");
-        }
     }
 
     /// Whether the 1 s active-region ticker runs (`WorldManager.Initialize` subscription; tests).
@@ -1677,7 +1501,6 @@ impl SpawnManager {
         )?;
         self.load_gimmick_spawns(server, world_path, exists, &mut stats)?;
         self.load_simple_spawns(server, world_path, "slave_spawns", exists.slave, &mut stats)?;
-        server.systems.npcs.spawns.compute_cluster_skips(server);
         stats.tower_def_spawners = self.inner().tower_def_spawners.values().map(Vec::len).sum();
         tracing::info!("Spawn data for {}: {stats:?}", self.world.template.name);
         Ok(stats)
