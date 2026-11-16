@@ -835,6 +835,14 @@ pub struct WorldConfig {
     /// scattered off it (`separate_npc`), not just reported; `false` only logs.
     #[serde(rename = "stackednpcautofix", deserialize_with = "lenient")]
     pub stacked_npc_auto_fix: bool,
+    /// `SpawnSharedRespawnRadiusMin` / `Max` (Rust only): when a placement shares its point with
+    /// at least one other placement (within 3 m), its respawn re-creations land on a random spot
+    /// at this distance band (m) from the authored point instead of back on the shared point;
+    /// first spawns stay at the authored point with the scatter ring. `max` of `0` disables it.
+    #[serde(rename = "spawnsharedrespawnradiusmin", deserialize_with = "lenient")]
+    pub spawn_shared_respawn_radius_min: f32,
+    #[serde(rename = "spawnsharedrespawnradiusmax", deserialize_with = "lenient")]
+    pub spawn_shared_respawn_radius_max: f32,
 }
 
 impl Default for WorldConfig {
@@ -888,13 +896,15 @@ impl Default for WorldConfig {
             npc_warm_retention_seconds: 60,
             npc_resident_service_npcs: true,
             ai_worker_threads: 1,
-            npc_spawn_scatter_trigger: 1.0,
+            npc_spawn_scatter_trigger: 0.5,
             npc_spawn_scatter_min: 1.5,
             npc_spawn_scatter_max: 3.0,
             stacked_npc_check_seconds: 60,
             stacked_npc_radius: 0.5,
             stacked_npc_min_seconds: 120,
             stacked_npc_auto_fix: false,
+            spawn_shared_respawn_radius_min: 20.0,
+            spawn_shared_respawn_radius_max: 100.0,
         }
     }
 }
@@ -2292,7 +2302,7 @@ mod tests {
         assert_eq!(cfg.world.npc_warm_retention_seconds, 60);
         assert!(cfg.world.npc_resident_service_npcs);
         assert_eq!(cfg.world.ai_worker_threads, 1);
-        assert_eq!(cfg.world.npc_spawn_scatter_trigger, 1.0);
+        assert_eq!(cfg.world.npc_spawn_scatter_trigger, 0.5);
         assert_eq!(cfg.world.npc_spawn_scatter_min, 1.5);
         assert_eq!(cfg.world.npc_spawn_scatter_max, 3.0);
         assert_eq!(cfg.world.stacked_npc_check_seconds, 60);
@@ -2331,6 +2341,8 @@ mod tests {
         assert_eq!(cfg.world.stacked_npc_radius, 0.25);
         assert_eq!(cfg.world.stacked_npc_min_seconds, 10);
         assert!(cfg.world.stacked_npc_auto_fix);
+        assert_eq!(cfg.world.spawn_shared_respawn_radius_min, 20.0);
+        assert_eq!(cfg.world.spawn_shared_respawn_radius_max, 100.0);
     }
 
     #[test]

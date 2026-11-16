@@ -166,6 +166,13 @@ pub struct NpcSpawner {
     /// event / tower / summon spawners keep `false`. Set once when the placement is created, so
     /// the one-run death freeze is a flag read instead of a scan over every spawner.
     placement: AtomicBool,
+    /// `true` once this placement has completed its first spawn pass; later re-creations are
+    /// respawns (see `World.SpawnSharedRespawnRadius*`).
+    first_fill_done: AtomicBool,
+}
+
+pub(crate) fn is_first_fill(spawner: &NpcSpawner) -> bool {
+    !spawner.first_fill_done.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// `TimeSpan.FromHours(hours)` ticks (100 ns).
@@ -275,6 +282,7 @@ impl NpcSpawner {
                 respawn_denied: false,
             }),
             placement: AtomicBool::new(false),
+            first_fill_done: AtomicBool::new(false),
         }
     }
 
@@ -2306,6 +2314,26 @@ fn spawn_npc_template(
         .actor_model(model_id)
         .is_some_and(|m| m.underwater_creature);
     let mut pos = spawner.position();
+    // `World.SpawnSharedRespawnRadius*` (Rust only): a respawn re-creation on a shared point
+    // lands on a random spot 20-100 m from the authored position instead of back on the pile;
+    // the first spawn pass still uses the authored point with the scatter ring.
+    let mut respawn_offset_applied = false;
+    if base.is_none() && offset.is_none() && spawner.is_placement() && !is_first_fill(spawner) {
+        let cfg = &server.config.world;
+        let min = cfg.spawn_shared_respawn_radius_min;
+        let max = cfg.spawn_shared_respawn_radius_max;
+        if max > 0.0 && min > 0.0 && min <= max && server.systems.npcs.spawns.is_shared_spawner(spawner.id) {
+            let dist = random_float(min, max);
+            let angle = random_float(0.0, std::f32::consts::TAU);
+            pos.x += dist * angle.cos();
+            pos.y += dist * angle.sin();
+            pos.zone_id = server
+                .game_data
+                .worlds
+                .get_zone_id(Some(&world.template), pos.x, pos.y);
+            respawn_offset_applied = true;
+        }
+    }
     if let Some((x, y, z, yaw)) = base {
         pos.x = x;
         pos.y = y;
@@ -2324,8 +2352,9 @@ fn spawn_npc_template(
             Some(z) => {
                 pos.z = z;
                 // An ordinary member keeps the C# behaviour of snapping the shared spawner
-                // position; a group member must not move the whole group onto its own floor.
-                if offset.is_none() {
+                // position; a group member must not move the whole group onto its own floor,
+                // and a shared-respawn landing spot is not the authored position either.
+                if offset.is_none() && !respawn_offset_applied {
                     spawner.set_position(pos);
                 }
             }
@@ -2404,6 +2433,9 @@ fn spawn_npc_template(
     // `Ai.LoadAiPathPoints(FollowPath)` (systems::ai).
     if let Some(ai) = server.systems.hooks.ai.get() {
         ai.npc_spawned(server, &npc, &spawner.follow_path);
+    }
+    if spawner.is_placement() {
+        spawner.first_fill_done.store(true, std::sync::atomic::Ordering::SeqCst);
     }
     Ok(Some(npc))
 }

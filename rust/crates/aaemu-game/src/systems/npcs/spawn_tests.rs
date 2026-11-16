@@ -4846,3 +4846,70 @@ fn real_data_sharpwind_water_network_placements() {
         );
     }
 }
+
+#[tokio::test]
+async fn shared_respawn_lands_20_to_100_metres_from_the_shared_point() {
+    let server = server();
+    server.config.update(|cfg| {
+        cfg.world.spawn_shared_respawn_radius_min = 20.0;
+        cfg.world.spawn_shared_respawn_radius_max = 100.0;
+    });
+    let m = manager(&server);
+    // ids 1 and 2 share a point within the 3 m group radius; id 3 is alone.
+    m.add_npc_spawner(&server, npc_def(4000, 100.0, 100.0)).unwrap();
+    m.add_npc_spawner(&server, npc_def(4000, 100.4, 100.0)).unwrap();
+    m.add_npc_spawner(&server, npc_def(4000, 450.0, 450.0)).unwrap();
+    server.systems.npcs.spawns.compute_shared_spawners(&server);
+    let sp = |id: u32| {
+        m.get_all_spawners()
+            .values()
+            .flatten()
+            .find(|s| s.id == id)
+            .unwrap()
+            .clone()
+    };
+    assert!(server.systems.npcs.spawns.is_shared_spawner(1));
+    assert!(server.systems.npcs.spawns.is_shared_spawner(2));
+    assert!(!server.systems.npcs.spawns.is_shared_spawner(3));
+    let world = server.world.world(0).unwrap();
+    // First fill lands at the authored point (the 0.5-3 m ring only moves it when another
+    // live NPC is on the same spot).
+    sp(1).do_spawn(&server);
+    let live: Vec<_> = world.all_npcs().into_iter().filter(|n| n.data().unit.hp > 0).collect();
+    assert_eq!(live.len(), 1);
+    let t = live[0].data().unit.transform;
+    assert_eq!((t.x, t.y), (100.0, 100.0), "first spawn stays at the authored point");
+    // Kill it and refill: the respawn re-creation must land inside the 20-100 m band.
+    live[0].data().unit.hp = 0;
+    sp(1).do_spawn(&server);
+    let respawned: Vec<_> = world.all_npcs().into_iter().filter(|n| n.data().unit.hp > 0).collect();
+    assert_eq!(
+        respawned.len(),
+        1,
+        "state: {:?}",
+        world
+            .all_npcs()
+            .iter()
+            .map(|n| (n.data().unit.hp, n.data().unit.transform.x, n.data().unit.transform.y))
+            .collect::<Vec<_>>()
+    );
+    let r = respawned[0].data().unit.transform;
+    let d = f64::from((r.x - 100.0).powi(2) + (r.y - 100.0).powi(2)).sqrt();
+    assert!(
+        (20.0..=100.0).contains(&d),
+        "respawn landed {d:.1} m from the shared point"
+    );
+    assert_ne!((r.x, r.y), (100.0, 100.0), "not back on the shared point");
+    // The authored spawner position itself must stay on the shared point.
+    assert_eq!((sp(1).position().x, sp(1).position().y), (100.0, 100.0));
+    // An unshared spawner's respawn still uses the authored point.
+    sp(3).do_spawn(&server);
+    let solo: Vec<_> = world
+        .all_npcs()
+        .into_iter()
+        .filter(|n| n.data().spawner_id == 3 && n.data().unit.hp > 0)
+        .collect();
+    assert_eq!(solo.len(), 1);
+    let s = solo[0].data().unit.transform;
+    assert_eq!((s.x, s.y), (450.0, 450.0), "unshared respawns at its own point");
+}
