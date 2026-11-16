@@ -4846,3 +4846,57 @@ fn real_data_sharpwind_water_network_placements() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// SpawnClusterSkip (Rust only)
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn cluster_skip_skips_the_excess_placements_of_a_shared_point() {
+    let server = server();
+    server.config.update(|cfg| {
+        cfg.world.spawn_cluster_skip = true;
+        cfg.world.spawn_cluster_skip_radius = 0.5;
+        cfg.world.spawn_cluster_skip_max_groups = 2;
+    });
+    let m = manager(&server);
+    // Three placements on one point, a pair on another, one alone. Unit 4000 has no
+    // pre-defined spawner ids, so each def yields exactly one instance (ids 1..6 in order).
+    for _ in 0..3 {
+        m.add_npc_spawner(&server, npc_def(4000, 500.0, 500.0)).unwrap();
+    }
+    m.add_npc_spawner(&server, npc_def(4000, 600.0, 600.0)).unwrap();
+    m.add_npc_spawner(&server, npc_def(4000, 600.4, 600.0)).unwrap();
+    m.add_npc_spawner(&server, npc_def(4000, 450.0, 450.0)).unwrap();
+    server.systems.npcs.spawns.compute_cluster_skips(&server);
+    let spawners: Vec<std::sync::Arc<NpcSpawner>> =
+        m.get_all_spawners().values().flatten().cloned().collect();
+    assert_eq!(spawners.len(), 6);
+    let skipped = spawn_manager::SpawnManagers::cluster_skip_ids(&spawners, 0.5, 2);
+    // ids 1..3 are the shared point, 4..5 the chained pair, 6 the lone placement.
+    assert_eq!(skipped, vec![3], "only the third of the shared point is skipped");
+    assert!(server.systems.npcs.spawns.is_cluster_skipped(3));
+    assert!(!server.systems.npcs.spawns.is_cluster_skipped(1));
+    // max groups 0 = no limit.
+    assert!(spawn_manager::SpawnManagers::cluster_skip_ids(&spawners, 0.5, 0).is_empty());
+}
+
+#[tokio::test]
+async fn cluster_skipped_spawner_never_spawns() {
+    let server = server();
+    server.config.update(|cfg| cfg.world.spawn_cluster_skip = true);
+    let m = manager(&server);
+    for _ in 0..3 {
+        m.add_npc_spawner(&server, npc_def(500, 500.0, 500.0)).unwrap();
+    }
+    server.systems.npcs.spawns.compute_cluster_skips(&server);
+    let spawners: Vec<std::sync::Arc<NpcSpawner>> =
+        m.get_all_spawners().values().flatten().cloned().collect();
+    let world = server.world.world(0).unwrap();
+    let third = spawners.iter().find(|s| s.id == 3).unwrap().clone();
+    third.do_spawn(&server);
+    assert!(world.all_npcs().is_empty(), "the skipped placement spawns nothing");
+    let first = spawners.iter().find(|s| s.id == 1).unwrap().clone();
+    first.do_spawn(&server);
+    assert_eq!(world.all_npcs().len(), 1, "a kept placement still spawns");
+}
