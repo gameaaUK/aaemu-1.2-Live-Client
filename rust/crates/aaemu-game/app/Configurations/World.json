@@ -49,6 +49,7 @@
         "NpcSpawnScatterMax": 3.0,
         "StackedNpcCheckSeconds": 60,
         "StackedNpcRadius": 0.5,
-        "StackedNpcMinSeconds": 120
+        "StackedNpcMinSeconds": 120,
+        "StackedNpcAutoFix": true
     }
 }

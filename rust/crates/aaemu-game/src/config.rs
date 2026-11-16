@@ -831,6 +831,10 @@ pub struct WorldConfig {
     /// `StackedNpcMinSeconds`: how long a stack must persist before it is logged.
     #[serde(rename = "stackednpcminseconds", deserialize_with = "lenient")]
     pub stacked_npc_min_seconds: u64,
+    /// `StackedNpcAutoFix`: when a persisted stack is logged, the extra members are also
+    /// scattered off it (`separate_npc`), not just reported; `false` only logs.
+    #[serde(rename = "stackednpcautofix", deserialize_with = "lenient")]
+    pub stacked_npc_auto_fix: bool,
 }
 
 impl Default for WorldConfig {
@@ -890,6 +894,7 @@ impl Default for WorldConfig {
             stacked_npc_check_seconds: 60,
             stacked_npc_radius: 0.5,
             stacked_npc_min_seconds: 120,
+            stacked_npc_auto_fix: false,
         }
     }
 }
@@ -2293,6 +2298,7 @@ mod tests {
         assert_eq!(cfg.world.stacked_npc_check_seconds, 60);
         assert_eq!(cfg.world.stacked_npc_radius, 0.5);
         assert_eq!(cfg.world.stacked_npc_min_seconds, 120);
+        assert!(!cfg.world.stacked_npc_auto_fix, "the check logs only by default");
         // Binding is case-insensitive and accepts string values.
         let cfg = AppConfig::from_value(json!({
             "world": {
@@ -2307,7 +2313,8 @@ mod tests {
                 "NpcSpawnScatterMax": "0",
                 "StackedNpcCheckSeconds": "30",
                 "StackedNpcRadius": 0.25,
-                "StackedNpcMinSeconds": "10"
+                "StackedNpcMinSeconds": "10",
+                "StackedNpcAutoFix": "True"
             }
         }))
         .unwrap();
@@ -2323,6 +2330,7 @@ mod tests {
         assert_eq!(cfg.world.stacked_npc_check_seconds, 30);
         assert_eq!(cfg.world.stacked_npc_radius, 0.25);
         assert_eq!(cfg.world.stacked_npc_min_seconds, 10);
+        assert!(cfg.world.stacked_npc_auto_fix);
     }
 
     #[test]

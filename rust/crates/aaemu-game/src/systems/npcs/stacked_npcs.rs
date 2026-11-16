@@ -5,7 +5,8 @@
 //! * [`scatter_position`]: used by `NpcSpawner` when an NPC would spawn on top of another live
 //!   NPC; picks a ground-snapped spot on a ring around it (`World.NpcSpawnScatter*`).
 //! * [`find_stacks`] / [`scan_once`] / [`start`]: the periodic check that logs a stack that
-//!   persists (`World.StackedNpc*`), one warning per stack.
+//!   persists (`World.StackedNpc*`), one warning per stack; with `World.StackedNpcAutoFix` the
+//!   due stack is also fixed in the same pass (every member but the first is scattered).
 //! * [`separate_npc`]: moves one NPC off its stack (used by the `stackednpcs fix` GM command).
 //!
 //! Locking: every NPC is read with one short `data()` lock; no lock is held across world calls.
@@ -123,20 +124,22 @@ fn dist3(a: (f32, f32, f32), b: (f32, f32, f32)) -> f32 {
 }
 
 /// The height of a scatter candidate: the spawn ground snap, accepted within
-/// [`SCATTER_MAX_STEP`] of `z`. A candidate whose ground cannot be resolved keeps `z` only when
-/// the original spot could not be resolved either (authored height kept, e.g. inside a hall);
-/// otherwise it is rejected.
+/// [`SCATTER_MAX_STEP`] of `z`. A candidate whose ground cannot be resolved keeps `z` as the
+/// same-height fallback (`ground_snapped = false`): previously the fallback only applied when
+/// the original spot could not be resolved either, which stranded stacks on hall/platform
+/// surfaces where the ring has no ground data (deviation, 2026-11-16). Ground-snapped
+/// candidates are preferred; the fallback is used only when no acceptable ground candidate
+/// exists.
 fn candidate_z(
     server: &GameServer,
     world: &WorldInstance,
     x: f32,
     y: f32,
     z: f32,
-    original_resolved: bool,
-) -> Option<f32> {
+) -> Option<(f32, bool)> {
     match spawn_ground_z(server, world, x, y, z) {
-        Some(floor) => ((floor - z).abs() <= SCATTER_MAX_STEP).then_some(floor),
-        None => (!original_resolved).then_some(z),
+        Some(floor) => ((floor - z).abs() <= SCATTER_MAX_STEP).then_some((floor, true)),
+        None => Some((z, false)),
     }
 }
 
@@ -165,28 +168,34 @@ pub fn scatter_position(
     if nearest(pos) > params.trigger {
         return None;
     }
-    let original_resolved = spawn_ground_z(server, world, pos.0, pos.1, pos.2).is_some();
     let accept = params.min.max(params.trigger);
     let (lo, hi) = (params.min.min(params.max), params.min.max(params.max));
     let start = random_float(0.0, std::f32::consts::TAU);
+    // Ground-snapped candidates that meet `accept` win immediately; an acceptable
+    // same-height fallback is only taken when no ground candidate did.
+    let mut best_fallback: Option<(f32, (f32, f32, f32))> = None;
     let mut best: Option<(f32, (f32, f32, f32))> = None;
     for i in 0..SCATTER_TRIES {
         let angle = start + GOLDEN_ANGLE * i as f32;
         let radius = random_float(lo, hi);
         let (x, y) = (pos.0 + radius * angle.cos(), pos.1 + radius * angle.sin());
-        let Some(z) = candidate_z(server, world, x, y, pos.2, original_resolved) else {
+        let Some((z, ground)) = candidate_z(server, world, x, y, pos.2) else {
             continue;
         };
         let spot = (x, y, z);
         let score = nearest(spot);
         if score >= accept {
-            return Some(spot);
-        }
-        if score > params.trigger && best.is_none_or(|(s, _)| score > s) {
+            if ground {
+                return Some(spot);
+            }
+            if best_fallback.is_none_or(|(s, _)| score > s) {
+                best_fallback = Some((score, spot));
+            }
+        } else if score > params.trigger && best.is_none_or(|(s, _)| score > s) {
             best = Some((score, spot));
         }
     }
-    best.map(|(_, spot)| spot)
+    best_fallback.or(best).map(|(_, spot)| spot)
 }
 
 /// Moves `npc` (already in the world) off its stack: scatters it, moves its transform, updates
@@ -494,8 +503,9 @@ impl StackTracker {
     }
 }
 
-/// One pass over every world instance at time `now`: logs the stacks that are due and returns
-/// how many were logged.
+/// One pass over every world instance at time `now`: logs the stacks that are due (and, with
+/// `World.StackedNpcAutoFix`, scatters every member but the first off them — the first stays as
+/// the anchor, its home is unchanged); returns how many were logged.
 pub fn scan_once(server: &GameServer, now: Instant) -> usize {
     let cfg = &server.config.world;
     let radius = cfg.stacked_npc_radius;
@@ -536,6 +546,21 @@ pub fn scan_once(server: &GameServer, now: Instant) -> usize {
                 members.join("; ")
             );
             logged += 1;
+            if cfg.stacked_npc_auto_fix {
+                let params = ScatterParams::for_fix(cfg, radius);
+                // The first member keeps the stack spot as the anchor; the others are scattered.
+                for member in &stacks[idx][1..] {
+                    if let Some(spot) = separate_npc(server, &world, &member.npc, params) {
+                        tracing::info!(
+                            "StackedNpcAutoFix: moved obj {} to ({:.1}, {:.1}, {:.1})",
+                            member.obj_id,
+                            spot.0,
+                            spot.1,
+                            spot.2
+                        );
+                    }
+                }
+            }
         }
     }
     logged

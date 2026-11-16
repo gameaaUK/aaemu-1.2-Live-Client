@@ -478,3 +478,56 @@ async fn separate_npc_moves_the_npc_and_its_home() {
     assert_eq!(pos_of(&a), (100.0, 100.0, Z));
     assert!(find_stacks(&world, 0.5).is_empty());
 }
+
+#[tokio::test]
+async fn auto_fix_scatters_the_extra_members_of_a_due_stack() {
+    let server = server();
+    server.config.update(|cfg| cfg.world.stacked_npc_auto_fix = true);
+    let a = put_npc(&server, 0, 500, 100.0, 100.0);
+    let b = put_npc(&server, 0, 501, 100.0, 100.2);
+    let base = spawn_manager::now();
+    assert_eq!(tick(&server, base, 0), 0, "first sight starts the dwell");
+    assert_eq!(tick(&server, base, 120), 1, "the due stack is logged and fixed");
+    assert_eq!(pos_of(&a), (100.0, 100.0, Z), "the anchor keeps the stack spot");
+    let bpos = pos_of(&b);
+    assert!(
+        dist3(bpos, (100.0, 100.0, Z)) >= 1.5,
+        "the other member was scattered off: {bpos:?}"
+    );
+    assert_eq!(home_of(&server, &b), bpos, "the AI returns to the new spot");
+    assert!(
+        find_stacks(&server.world.world(0).unwrap(), 0.5).is_empty(),
+        "the stack is broken"
+    );
+    // Off (the default): a due stack is logged only, nothing moves.
+    server.config.update(|cfg| cfg.world.stacked_npc_auto_fix = false);
+    let c = put_npc(&server, 0, 502, 200.0, 200.0);
+    let d = put_npc(&server, 0, 503, 200.1, 200.0);
+    let base2 = spawn_manager::now();
+    assert_eq!(tick(&server, base2, 0), 0, "first sight starts the dwell");
+    assert_eq!(tick(&server, base2, 120), 1);
+    assert_eq!(pos_of(&c), (200.0, 200.0, Z));
+    assert_eq!(pos_of(&d), (200.1, 200.0, Z), "logged only");
+}
+
+#[tokio::test]
+async fn unresolvable_ring_heights_keep_the_same_height_as_fallback() {
+    let server = server();
+    let world = server.world.world(0).expect("instance");
+    // No ground data in this harness: the same-height fallback applies regardless of whether
+    // the original spot resolved, so a ring candidate is still accepted (previously the z was
+    // kept only when the original spot also failed).
+    assert_eq!(
+        candidate_z(&server, &world, 101.5, 100.0, Z),
+        Some((Z, false)),
+        "the same-height fallback is accepted"
+    );
+    let params = ScatterParams::from_config(&server.config.world).unwrap();
+    // A stacked NPC on the spot makes it a stack; the ring candidate keeps `Z` as fallback.
+    put_npc(&server, 0, 500, 100.0, 100.0);
+    let spot = scatter_position(&server, &world, 0, (100.0, 100.0, Z), params)
+        .expect("scattered on the ring at the same height");
+    assert_eq!(spot.2, Z);
+    let ring = dist3(spot, (100.0, 100.0, Z));
+    assert!((1.49..=3.01).contains(&ring), "ring distance {ring}");
+}
