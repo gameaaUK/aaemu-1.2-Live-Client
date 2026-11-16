@@ -52,7 +52,7 @@
         "StackedNpcMinSeconds": 120,
         "StackedNpcAutoFix": true,
         "SpawnClusterSkip": true,
-        "SpawnClusterSkipRadius": 0.5,
-        "SpawnClusterSkipMaxGroups": 2
+        "SpawnClusterSkipRadius": 3.0,
+        "SpawnClusterSkipMaxGroups": 3
     }
 }
