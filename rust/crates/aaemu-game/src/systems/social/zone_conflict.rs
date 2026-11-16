@@ -44,6 +44,8 @@ impl Entry {
 pub struct SwitchZoneState {
     pub zone_group_id: u16,
     pub state: u8,
+    /// The state the zone group was in before this switch.
+    pub prev_state: u8,
     /// `NextStateTime` (unix seconds, 0 = none).
     pub next_state_time: i64,
     /// Delay of the `ZoneStateChangeTask` to schedule (`None` = "timer chain stopped").
@@ -68,6 +70,7 @@ impl ZoneConflictManager {
         let switches = conflicts.init(&server.game_data.zones.conflicts, now_ms());
         for s in switches {
             schedule_timer(server, &s);
+            server.systems.social.war_bosses.on_load(server, &s);
         }
     }
 
@@ -88,6 +91,7 @@ impl ZoneConflictManager {
                 out.push(SwitchZoneState {
                     zone_group_id: c.zone_group_id,
                     state: c.current_state,
+                    prev_state: c.current_state,
                     next_state_time: c.next_state_time,
                     timer_ms: Some(e.next_state_ms - now_ms),
                 });
@@ -158,7 +162,7 @@ impl ZoneConflictManager {
                 e.set_next(now_ms + i64::from(e.c.conflict_min) * 60_000);
                 e.c.kill_count = 0;
             }
-            (last_state != e.c.current_state).then(|| switch(e, now_ms))
+            (last_state != e.c.current_state).then(|| switch(e, now_ms, last_state))
         })
         .flatten()
     }
@@ -220,10 +224,11 @@ impl ZoneConflictManager {
     }
 }
 
-fn switch(e: &Entry, now_ms: i64) -> SwitchZoneState {
+fn switch(e: &Entry, now_ms: i64, prev: u8) -> SwitchZoneState {
     SwitchZoneState {
         zone_group_id: e.c.zone_group_id,
         state: e.c.current_state,
+        prev_state: prev,
         next_state_time: e.c.next_state_time,
         timer_ms: (e.next_state_ms > 0).then(|| e.next_state_ms - now_ms),
     }
@@ -255,7 +260,7 @@ fn set_state(e: &mut Entry, ct: u8, now_ms: i64) -> Option<SwitchZoneState> {
         e.c.zone_group_id,
         e.c.next_state_time
     );
-    Some(switch(e, now_ms))
+    Some(switch(e, now_ms, previous))
 }
 
 fn force_next_state(e: &mut Entry, now_ms: i64) -> Option<SwitchZoneState> {
@@ -313,6 +318,7 @@ pub fn send_switch_zone_state(server: &GameServer, s: &SwitchZoneState) {
             state: s.state,
             end_time: s.next_state_time,
         });
+    server.systems.social.war_bosses.on_switch(server, s);
 }
 
 #[cfg(test)]
