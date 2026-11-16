@@ -849,10 +849,10 @@ pub struct WorldConfig {
     /// no limit.
     #[serde(rename = "spawnclusterskipmaxgroups", deserialize_with = "lenient")]
     pub spawn_cluster_skip_max_groups: usize,
-    /// `SpawnClusterShareDelaySeconds` (Rust only): every placement that shares its point with
-    /// at least one other placement (within `SpawnClusterSkipRadius`) is delayed by this many
-    /// seconds after load before it may spawn, and its respawn time is set to the same value;
-    /// `0` disables the delay.
+    /// `SpawnClusterShareDelaySeconds` (Rust only): shared-point placements spawn in waves —
+    /// the first placement of a shared point spawns normally, the k-th one (by spawner id order)
+    /// only `k * this value` seconds after load, and its respawn time is set to the same value;
+    /// `0` disables the waves.
     #[serde(rename = "spawnclustersharedelayseconds", deserialize_with = "lenient")]
     pub spawn_cluster_share_delay_seconds: u64,
 }

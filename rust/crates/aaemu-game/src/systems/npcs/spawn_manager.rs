@@ -752,7 +752,6 @@ impl SpawnManagers {
         let radius = cfg.spawn_cluster_skip_radius;
         let max_groups = cfg.spawn_cluster_skip_max_groups;
         let delay = cfg.spawn_cluster_share_delay_seconds;
-        let ready = now() + Duration::from_secs(delay);
         let mut total = 0usize;
         let mut delayed = 0usize;
         let snapshot: Vec<(u32, Arc<SpawnManager>)> = self
@@ -772,10 +771,13 @@ impl SpawnManagers {
                     total += g.len() - max_groups;
                 }
                 if delay > 0 {
-                    for &id in g {
-                        self.cluster_ready_at.insert(id, ready);
+                    for (rank, &id) in g.iter().enumerate() {
+                        if rank == 0 {
+                            continue;
+                        }
+                        self.cluster_ready_at.insert(id, now() + Duration::from_secs(rank as u64 * delay));
                         if let Some(s) = spawners.iter().find(|s| s.id == id) {
-                            s.set_respawn_time(delay as i32);
+                            s.set_respawn_time((rank as u64 * delay) as i32);
                         }
                         delayed += 1;
                     }
@@ -783,7 +785,7 @@ impl SpawnManagers {
             }
             if !groups.is_empty() {
                 tracing::info!(
-                    "SpawnClusterSkip (instance {world_id}): {} shared-point groups (radius {:.1} m, max groups {max_groups}, share delay {delay} s)",
+                    "SpawnClusterSkip (instance {world_id}): {} shared-point groups (radius {:.1} m, max groups {max_groups}, wave delay {delay} s)",
                     groups.len(),
                     radius
                 );
@@ -793,7 +795,7 @@ impl SpawnManagers {
             tracing::info!("SpawnClusterSkip: {total} spawner placements skipped in total");
         }
         if delay > 0 && delayed > 0 {
-            tracing::info!("SpawnClusterShareDelay: {delayed} shared placements delayed {delay} s");
+            tracing::info!("SpawnClusterShareDelay: {delayed} shared placements in waves of {delay} s");
         }
     }
 

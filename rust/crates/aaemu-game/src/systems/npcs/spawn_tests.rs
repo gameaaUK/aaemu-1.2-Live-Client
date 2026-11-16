@@ -4905,7 +4905,7 @@ async fn cluster_skipped_spawner_never_spawns() {
 async fn shared_point_placements_get_the_share_delay() {
     let server = server();
     server.config.update(|cfg| {
-        cfg.world.spawn_cluster_share_delay_seconds = 1800;
+        cfg.world.spawn_cluster_share_delay_seconds = 900;
         cfg.world.spawn_cluster_skip_radius = 3.0;
     });
     let m = manager(&server);
@@ -4922,15 +4922,14 @@ async fn shared_point_placements_get_the_share_delay() {
             .unwrap()
             .clone()
     };
-    assert_eq!(sp(1).respawn_time(), 1800, "shared placements get the delay");
-    assert_eq!(sp(2).respawn_time(), 1800);
+    assert_eq!(sp(1).respawn_time(), 15, "the first of a shared point keeps its authored delay");
+    assert_eq!(sp(2).respawn_time(), 900, "the second of the shared point gets the wave");
     assert_eq!(sp(3).respawn_time(), 15, "an unshared placement keeps its authored delay");
     let world = server.world.world(0).unwrap();
-    // Before the window: the delayed ones are refused, the lone placement spawns.
-    assert_eq!(sp(1).do_spawn_bounded(&server, 10), 0, "still inside the delay window");
-    assert_eq!(sp(3).do_spawn_bounded(&server, 10), 1, "not shared, spawns normally");
-    // After the window: the delayed ones may spawn.
-    advance(1800);
-    assert_eq!(sp(1).do_spawn_bounded(&server, 10), 1, "the window has passed");
+    // First wave spawns now, the second is still inside its window.
+    assert_eq!(sp(1).do_spawn_bounded(&server, 10), 1, "first group spawns immediately");
+    assert_eq!(sp(2).do_spawn_bounded(&server, 10), 0, "second group still inside its wave");
+    advance(900);
+    assert_eq!(sp(2).do_spawn_bounded(&server, 10), 1, "the second wave has come");
     assert_eq!(world.all_npcs().len(), 2);
 }

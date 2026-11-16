@@ -54,6 +54,6 @@
         "SpawnClusterSkip": true,
         "SpawnClusterSkipRadius": 3.0,
         "SpawnClusterSkipMaxGroups": 3,
-        "SpawnClusterShareDelaySeconds": 1800
+        "SpawnClusterShareDelaySeconds": 900
     }
 }
