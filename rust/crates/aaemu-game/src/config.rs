@@ -849,6 +849,12 @@ pub struct WorldConfig {
     /// no limit.
     #[serde(rename = "spawnclusterskipmaxgroups", deserialize_with = "lenient")]
     pub spawn_cluster_skip_max_groups: usize,
+    /// `SpawnClusterShareDelaySeconds` (Rust only): every placement that shares its point with
+    /// at least one other placement (within `SpawnClusterSkipRadius`) is delayed by this many
+    /// seconds after load before it may spawn, and its respawn time is set to the same value;
+    /// `0` disables the delay.
+    #[serde(rename = "spawnclustersharedelayseconds", deserialize_with = "lenient")]
+    pub spawn_cluster_share_delay_seconds: u64,
 }
 
 impl Default for WorldConfig {
@@ -912,6 +918,7 @@ impl Default for WorldConfig {
             spawn_cluster_skip: false,
             spawn_cluster_skip_radius: 0.5,
             spawn_cluster_skip_max_groups: 2,
+            spawn_cluster_share_delay_seconds: 0,
         }
     }
 }
@@ -2352,6 +2359,7 @@ mod tests {
         assert!(cfg.world.spawn_cluster_skip);
         assert_eq!(cfg.world.spawn_cluster_skip_radius, 0.5);
         assert_eq!(cfg.world.spawn_cluster_skip_max_groups, 2);
+        assert_eq!(cfg.world.spawn_cluster_share_delay_seconds, 0);
     }
 
     #[test]

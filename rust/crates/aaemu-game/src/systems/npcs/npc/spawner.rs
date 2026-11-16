@@ -1414,6 +1414,16 @@ impl NpcSpawner {
             );
             return 0;
         }
+        // `World.SpawnClusterShareDelaySeconds` (Rust only): shared-point placements spawn only
+        // after the delay window from load has passed.
+        if server
+            .systems
+            .npcs
+            .spawns
+            .cluster_delay_blocks(self.id, spawn_manager::now())
+        {
+            return 0;
+        }
         let Some(t) = self.template() else {
             tracing::error!(
                 "[Spawn] Can't spawn npc {} from spawnerId {} - Template is null",

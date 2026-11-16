@@ -4900,3 +4900,37 @@ async fn cluster_skipped_spawner_never_spawns() {
     first.do_spawn(&server);
     assert_eq!(world.all_npcs().len(), 1, "a kept placement still spawns");
 }
+
+#[tokio::test]
+async fn shared_point_placements_get_the_share_delay() {
+    let server = server();
+    server.config.update(|cfg| {
+        cfg.world.spawn_cluster_share_delay_seconds = 1800;
+        cfg.world.spawn_cluster_skip_radius = 3.0;
+    });
+    let m = manager(&server);
+    // ids 1 and 2 share a point within the radius; id 3 is alone on its point.
+    m.add_npc_spawner(&server, npc_def(4000, 100.0, 100.0)).unwrap();
+    m.add_npc_spawner(&server, npc_def(4000, 101.0, 100.0)).unwrap();
+    m.add_npc_spawner(&server, npc_def(4000, 450.0, 450.0)).unwrap();
+    server.systems.npcs.spawns.compute_cluster_skips(&server);
+    let sp = |id: u32| {
+        m.get_all_spawners()
+            .values()
+            .flatten()
+            .find(|s| s.id == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(sp(1).respawn_time(), 1800, "shared placements get the delay");
+    assert_eq!(sp(2).respawn_time(), 1800);
+    assert_eq!(sp(3).respawn_time(), 15, "an unshared placement keeps its authored delay");
+    let world = server.world.world(0).unwrap();
+    // Before the window: the delayed ones are refused, the lone placement spawns.
+    assert_eq!(sp(1).do_spawn_bounded(&server, 10), 0, "still inside the delay window");
+    assert_eq!(sp(3).do_spawn_bounded(&server, 10), 1, "not shared, spawns normally");
+    // After the window: the delayed ones may spawn.
+    advance(1800);
+    assert_eq!(sp(1).do_spawn_bounded(&server, 10), 1, "the window has passed");
+    assert_eq!(world.all_npcs().len(), 2);
+}
