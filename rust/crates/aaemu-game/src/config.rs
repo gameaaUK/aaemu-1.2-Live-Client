@@ -843,6 +843,20 @@ pub struct WorldConfig {
     pub spawn_shared_respawn_radius_min: f32,
     #[serde(rename = "spawnsharedrespawnradiusmax", deserialize_with = "lenient")]
     pub spawn_shared_respawn_radius_max: f32,
+    /// `SpawnClusterSkip` (Rust only): a spawn-file placement whose point is shared by more
+    /// than `SpawnClusterSkipMaxGroups` spawner entries never spawns — `do_spawn` refuses the
+    /// excess ones instead of spawning them and despawning them again. `false` disables it.
+    #[serde(rename = "spawnclusterskip", deserialize_with = "lenient")]
+    pub spawn_cluster_skip: bool,
+    /// `SpawnClusterSkipRadius`: spawner placements within this distance (m, 3D) count as one
+    /// shared point.
+    #[serde(rename = "spawnclusterskipradius", deserialize_with = "lenient")]
+    pub spawn_cluster_skip_radius: f32,
+    /// `SpawnClusterSkipMaxGroups`: how many spawner entries may share one point; the excess
+    /// (by spawner id order) is skipped. `0` would skip everything, so the code treats `0` as
+    /// no limit.
+    #[serde(rename = "spawnclusterskipmaxgroups", deserialize_with = "lenient")]
+    pub spawn_cluster_skip_max_groups: usize,
 }
 
 impl Default for WorldConfig {
@@ -905,6 +919,9 @@ impl Default for WorldConfig {
             stacked_npc_auto_fix: false,
             spawn_shared_respawn_radius_min: 20.0,
             spawn_shared_respawn_radius_max: 100.0,
+            spawn_cluster_skip: false,
+            spawn_cluster_skip_radius: 3.0,
+            spawn_cluster_skip_max_groups: 3,
         }
     }
 }
@@ -2324,7 +2341,9 @@ mod tests {
                 "StackedNpcCheckSeconds": "30",
                 "StackedNpcRadius": 0.25,
                 "StackedNpcMinSeconds": "10",
-                "StackedNpcAutoFix": "True"
+                "StackedNpcAutoFix": "True",
+                "SpawnClusterSkip": "True",
+                "SpawnClusterSkipMaxGroups": "4"
             }
         }))
         .unwrap();
@@ -2343,6 +2362,9 @@ mod tests {
         assert!(cfg.world.stacked_npc_auto_fix);
         assert_eq!(cfg.world.spawn_shared_respawn_radius_min, 20.0);
         assert_eq!(cfg.world.spawn_shared_respawn_radius_max, 100.0);
+        assert!(cfg.world.spawn_cluster_skip);
+        assert_eq!(cfg.world.spawn_cluster_skip_radius, 3.0);
+        assert_eq!(cfg.world.spawn_cluster_skip_max_groups, 4);
     }
 
     #[test]

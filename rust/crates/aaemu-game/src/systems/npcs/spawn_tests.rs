@@ -4913,3 +4913,64 @@ async fn shared_respawn_lands_20_to_100_metres_from_the_shared_point() {
     let s = solo[0].data().unit.transform;
     assert_eq!((s.x, s.y), (450.0, 450.0), "unshared respawns at its own point");
 }
+
+// ---------------------------------------------------------------------------------------------
+// SpawnClusterSkip (Rust only)
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn cluster_skip_skips_the_excess_placements_of_a_shared_point() {
+    let server = server();
+    server.config.update(|cfg| {
+        cfg.world.spawn_cluster_skip = true;
+        cfg.world.spawn_cluster_skip_radius = 3.0;
+        cfg.world.spawn_cluster_skip_max_groups = 3;
+    });
+    let m = manager(&server);
+    // Four placements on one point, a pair on another, one alone. Unit 4000 has no
+    // pre-defined spawner ids, so each def yields exactly one instance (ids 1..7 in order).
+    for _ in 0..4 {
+        m.add_npc_spawner(&server, npc_def(4000, 500.0, 500.0)).unwrap();
+    }
+    m.add_npc_spawner(&server, npc_def(4000, 600.0, 600.0)).unwrap();
+    m.add_npc_spawner(&server, npc_def(4000, 602.0, 600.0)).unwrap();
+    m.add_npc_spawner(&server, npc_def(4000, 450.0, 450.0)).unwrap();
+    server.systems.npcs.spawns.compute_cluster_skips(&server);
+    server.systems.npcs.spawns.compute_shared_spawners(&server);
+    let spawners: Vec<std::sync::Arc<NpcSpawner>> =
+        m.get_all_spawners().values().flatten().cloned().collect();
+    assert_eq!(spawners.len(), 7);
+    let skipped = spawn_manager::SpawnManagers::cluster_skip_ids(&spawners, 3.0, 3);
+    // ids 1..4 are the shared point, 5..6 the chained pair, 7 the lone placement.
+    assert_eq!(skipped, vec![4], "only the fourth of the shared point is skipped");
+    assert!(server.systems.npcs.spawns.is_cluster_skipped(4));
+    assert!(!server.systems.npcs.spawns.is_cluster_skipped(1));
+    // Skipped placements are not counted as shared either (they never spawn).
+    assert!(!server.systems.npcs.spawns.is_shared_spawner(4));
+    assert!(server.systems.npcs.spawns.is_shared_spawner(1));
+    // max groups 0 = no limit.
+    assert!(spawn_manager::SpawnManagers::cluster_skip_ids(&spawners, 3.0, 0).is_empty());
+}
+
+#[tokio::test]
+async fn cluster_skipped_spawner_never_spawns() {
+    let server = server();
+    server.config.update(|cfg| {
+        cfg.world.spawn_cluster_skip = true;
+        cfg.world.spawn_cluster_skip_max_groups = 3;
+    });
+    let m = manager(&server);
+    for _ in 0..4 {
+        m.add_npc_spawner(&server, npc_def(500, 500.0, 500.0)).unwrap();
+    }
+    server.systems.npcs.spawns.compute_cluster_skips(&server);
+    let spawners: Vec<std::sync::Arc<NpcSpawner>> =
+        m.get_all_spawners().values().flatten().cloned().collect();
+    let world = server.world.world(0).unwrap();
+    let fourth = spawners.iter().find(|s| s.id == 4).unwrap().clone();
+    fourth.do_spawn(&server);
+    assert!(world.all_npcs().is_empty(), "the skipped placement spawns nothing");
+    let first = spawners.iter().find(|s| s.id == 1).unwrap().clone();
+    first.do_spawn(&server);
+    assert_eq!(world.all_npcs().len(), 1, "a kept placement still spawns");
+}
