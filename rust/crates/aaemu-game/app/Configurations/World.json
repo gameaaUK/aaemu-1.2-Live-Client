@@ -55,6 +55,7 @@
         "SpawnSharedRespawnRadiusMax": 100.0,
         "SpawnClusterSkip": true,
         "SpawnClusterSkipRadius": 3.0,
-        "SpawnClusterSkipMaxGroups": 3
+        "SpawnClusterSkipMaxGroups": 3,
+        "AiPathCollisionCheck": true
     }
 }

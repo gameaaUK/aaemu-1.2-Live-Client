@@ -857,6 +857,12 @@ pub struct WorldConfig {
     /// no limit.
     #[serde(rename = "spawnclusterskipmaxgroups", deserialize_with = "lenient")]
     pub spawn_cluster_skip_max_groups: usize,
+    /// `AiPathCollisionCheck` (Rust only): chase paths are validated against the physics world
+    /// segment by segment; a segment blocked by a collider entity that sits inside the walkable
+    /// navmesh corridor (brush, trunk, rock) is pulled around it, so the polyline the client
+    /// walks is one its capsule can actually pass. `false` keeps pure navmesh paths.
+    #[serde(rename = "aipathcollisioncheck", deserialize_with = "lenient")]
+    pub ai_path_collision_check: bool,
 }
 
 impl Default for WorldConfig {
@@ -922,6 +928,7 @@ impl Default for WorldConfig {
             spawn_cluster_skip: false,
             spawn_cluster_skip_radius: 3.0,
             spawn_cluster_skip_max_groups: 3,
+            ai_path_collision_check: false,
         }
     }
 }
@@ -2343,7 +2350,8 @@ mod tests {
                 "StackedNpcMinSeconds": "10",
                 "StackedNpcAutoFix": "True",
                 "SpawnClusterSkip": "True",
-                "SpawnClusterSkipMaxGroups": "4"
+                "SpawnClusterSkipMaxGroups": "4",
+                "AiPathCollisionCheck": "True"
             }
         }))
         .unwrap();
@@ -2365,6 +2373,7 @@ mod tests {
         assert!(cfg.world.spawn_cluster_skip);
         assert_eq!(cfg.world.spawn_cluster_skip_radius, 3.0);
         assert_eq!(cfg.world.spawn_cluster_skip_max_groups, 4);
+        assert!(cfg.world.ai_path_collision_check);
     }
 
     #[test]

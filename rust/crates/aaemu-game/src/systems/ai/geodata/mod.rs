@@ -12,10 +12,14 @@ pub mod funnel;
 pub mod graph;
 pub mod manager;
 #[cfg(test)]
+mod corridor_tests;
+#[cfg(test)]
 mod real_data;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, RwLock};
+
+use crate::systems::ai::collision;
 
 use crate::data::client_files::ClientFileManager;
 use crate::server::GameServer;
@@ -189,9 +193,171 @@ pub fn plan_route(c: &mut AiCtx<'_>, target: Vec3) -> Option<usize> {
         }
         None => fallback_path(c, &geo, start, end, me, target)?,
     };
+    // `World.AiPathCollisionCheck` (Rust only): the navmesh says a corridor is walkable at the
+    // probe radius, but the client stops a remote NPC on the collider entity that sits inside it
+    // (brush, trunk, rock); that mismatch is what makes an aggroed NPC run in place against the
+    // obstacle until the next waypoint past it. Pull the path around colliders so the polyline
+    // the client walks is one its capsule can actually pass.
+    if c.server.config.world.ai_path_collision_check {
+        let adjusted = corridor_clear_path(c, &c.ai.path_node.found_path);
+        c.ai.path_node.found_path = adjusted;
+    }
     // Chase regeneration compares with the victim's actual position, not a node's centroid.
     c.ai.path_node.end_point_pos = target;
     Some(raw_steps)
+}
+
+/// Walking ray height (m) above the path points for the corridor check.
+const PATH_RAY_HEIGHT: f32 = 0.5;
+/// A collider hit within this distance (m) of the segment end is fine: the waypoint is past it.
+const PATH_END_MARGIN: f32 = 0.3;
+/// Offsets (m) tried around a blocking collider, nearest first.
+const DETOUR_RADII: [f32; 4] = [0.5, 1.0, 1.5, 2.0];
+/// Ray budget of one corridor pass so a heavily blocked path cannot make a plan arbitrarily
+/// expensive; the remaining segments keep the old behavior when the budget is spent.
+const PATH_MAX_RAYS: usize = 24;
+
+/// One raycast of the corridor pass. `ray` receives the segment at the walking ray height and
+/// reports the raw hit; a hit within `PATH_END_MARGIN` of the segment end does not block.
+fn blocking_hit(
+    rays: &mut usize,
+    ray: &mut dyn FnMut(Vec3, Vec3) -> Option<collision::query::Hit>,
+    a: Vec3,
+    b: Vec3,
+) -> Option<collision::query::Hit> {
+    *rays += 1;
+    let hit = ray(a, b)?;
+    (hit.dist < segment_len(a, b) - PATH_END_MARGIN).then_some(hit)
+}
+
+fn segment_len(a: Vec3, b: Vec3) -> f32 {
+    ((b.x - a.x).powi(2) + (b.y - a.y).powi(2) + (b.z - a.z).powi(2)).sqrt()
+}
+
+/// Detour candidates around a blocking hit on the segment `from` -> `to`, ordered by the walk
+/// length they add (tie-break deterministic). The hit normal points back at the ray origin, so
+/// the open side is the normal side; candidates fan out along it toward the obstacle edge.
+pub fn detour_candidates(from: Vec3, to: Vec3, hit: &collision::query::Hit) -> Vec<Vec3> {
+    let dx = to.x - from.x;
+    let dy = to.y - from.y;
+    let dl = (dx * dx + dy * dy).sqrt();
+    let mut out = Vec::new();
+    for &r in &DETOUR_RADII {
+        // Normal fan: straight off the hit face, then the two tangential sides.
+        let mut dirs: Vec<(f32, f32)> = vec![(hit.normal.x, hit.normal.y)];
+        if dl > 0.0 {
+            dirs.push((-dy / dl, dx / dl));
+            dirs.push((dy / dl, -dx / dl));
+        }
+        for (nx, ny) in dirs {
+            let p = Vec3::new(hit.pos.x + nx * r, hit.pos.y + ny * r, hit.pos.z);
+            let cost = hypot_xy(from.x, from.y, hit.pos.x, hit.pos.y)
+                + hypot_xy(hit.pos.x, hit.pos.y, p.x, p.y)
+                + hypot_xy(p.x, p.y, to.x, to.y);
+            out.push((cost, p));
+        }
+    }
+    out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    out.into_iter().map(|(_, p)| p).collect()
+}
+
+fn hypot_xy(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt()
+}
+
+/// The path with blocked segments pulled around colliders; segments the pass cannot fix stay as
+/// planned (the old behavior). Needs the physics world of the instance; without it the path is
+/// returned unchanged. `ray` receives the segment at the walking ray height and reports the
+/// blocking hit (hits within `PATH_END_MARGIN` of the segment end do not block).
+pub fn pull_around_colliders(
+    npc_id: u32,
+    start: Vec3,
+    path: &VecDeque<Vec3>,
+    rays: &mut usize,
+    ray: &mut dyn FnMut(Vec3, Vec3) -> Option<collision::query::Hit>,
+) -> VecDeque<Vec3> {
+    if path.is_empty() {
+        return path.clone();
+    }
+    let mut out: VecDeque<Vec3> = VecDeque::new();
+    let mut prev = start;
+    for &p in path.iter() {
+        if p == prev {
+            out.push_back(p);
+            continue;
+        }
+        if *rays >= PATH_MAX_RAYS {
+            out.push_back(p);
+            prev = p;
+            continue;
+        }
+        let Some(hit) = blocking_hit(rays, ray, prev, p) else {
+            out.push_back(p);
+            prev = p;
+            continue;
+        };
+        for cand in detour_candidates(prev, p, &hit) {
+            if *rays >= PATH_MAX_RAYS {
+                break;
+            }
+            if blocking_hit(rays, ray, prev, cand).is_some() {
+                continue;
+            }
+            if *rays >= PATH_MAX_RAYS {
+                break;
+            }
+            if blocking_hit(rays, ray, cand, p).is_some() {
+                continue;
+            }
+            out.push_back(cand);
+            tracing::info!(
+                npc = npc_id,
+                hit = ?hit.owner,
+                dist = hit.dist,
+                "corridor detour inserted: {} -> {:?}",
+                hit.dist,
+                cand
+            );
+            break;
+        }
+        out.push_back(p);
+        prev = p;
+    }
+    out
+}
+
+/// The `World.AiPathCollisionCheck` pass over a planned route (see `pull_around_colliders`).
+pub fn corridor_clear_path(c: &AiCtx<'_>, path: &VecDeque<Vec3>) -> VecDeque<Vec3> {
+    if path.is_empty() {
+        return path.clone();
+    }
+    let instance_id = c.obj.transform().instance_id;
+    if collision::phys_world(c.server, instance_id).is_none() {
+        return path.clone();
+    }
+    let mut rays = 0usize;
+    let ignored = [(collision::world::ObjKind::Unit, c.obj.obj_id())];
+    let start = c.ai.path_node.start_point_pos;
+    let npc_id = c.npc.obj_id;
+    let result = pull_around_colliders(
+        npc_id,
+        start,
+        path,
+        &mut rays,
+        &mut |a, b| {
+            collision::raycast_ignoring_objects(
+                c.server,
+                instance_id,
+                [a.x, a.y, a.z + PATH_RAY_HEIGHT],
+                [b.x, b.y, b.z + PATH_RAY_HEIGHT],
+                collision::query::mask::SOLID,
+                collision::query::ray_flags::DEFAULT,
+                &ignored,
+            )
+            .flatten()
+        },
+    );
+    result
 }
 
 /// `Npc.FindPath(abuser)`: a route from the NPC to the abuser as `FoundPath`; a chased player
