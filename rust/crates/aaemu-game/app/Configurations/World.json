@@ -4,7 +4,7 @@
         "MOTD": "Welcome to AAEmu!",
         "LogoutMessage": "Hope to see you soon.",
         "GameTimeOffset": 0.0,
-        "AutoSaveInterval": 5.0,
+        "AutoSaveInterval": 15.0,
         "ExpLossRateAtDeath": 0.05,
         "MinimumExpLossLevel": 10,
         "PortalUseRange": 5.0,
@@ -55,7 +55,7 @@
         "SpawnSharedRespawnRadiusMax": 100.0,
         "SpawnClusterSkip": true,
         "SpawnClusterSkipRadius": 3.0,
-        "SpawnClusterSkipMaxGroups": 3,
+        "SpawnClusterSkipMaxGroups": 6,
         "AiPathCollisionCheck": true
     }
 }
