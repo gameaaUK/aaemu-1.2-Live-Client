@@ -16,11 +16,11 @@ use crate::data::world_data::conflict_type;
 use crate::server::GameServer;
 use crate::systems::social::zone_conflict::SwitchZoneState;
 
-/// `(zone group id, npc template id, spawn x, y)`. Cleared pending a model choice — the
-/// previous entries (12608 no client animations, 10027 lion, 13250 Arancevia instanced)
-/// were removed by user request. Open-world candidates: Enshaka 12592, Nissrok 11038,
-/// Field Harpy Witch 12674, Library Guardian Ektum 14614, Epherium Captain Hal 13861.
-pub const BOSS_ZONES: &[(u16, u32, f32, f32)] = &[];
+/// `(zone group id, npc template id, spawn x, y)`. Custom template 20001 "Pirate": model 1430
+/// (the Arancevia model), level 50, scale 10, roam+aggression ai_file, faction 999 (absent from
+/// `system_factions` -> `can_attack` true for every target: both factions and any npc), sight
+/// scan 50 m. Spawn point: Selmo's position, height snapped.
+pub const BOSS_ZONES: &[(u16, u32, f32, f32)] = &[(22, 20001, 9597.08, 10349.7)];
 
 /// Instance scale applied to the spawned boss (when a table entry is chosen).
 pub const BOSS_SCALE: f32 = 10.0;
@@ -125,7 +125,7 @@ mod tests {
     use crate::systems::npcs::npc::data::NpcTemplate;
     use crate::systems::services::commands::scripts::harness;
 
-    const BOSS: u32 = 10027;
+    const BOSS: u32 = 20001;
 
     fn data() -> GameData {
         let mut d = GameData::empty();
