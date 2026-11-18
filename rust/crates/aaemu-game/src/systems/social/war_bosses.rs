@@ -17,10 +17,9 @@ use crate::server::GameServer;
 use crate::systems::social::zone_conflict::SwitchZoneState;
 
 /// `(zone group id, npc template id, spawn x, y)`. Halcyona (land group 22, Golden Plains) gets
-/// the large scale-20 boss npc 12608 (big visible model); the Halcyona Gulf (39) is a sea group
-/// and stays out by design. Spawn point: Selmo's position in Golden Plains (9575.8, 10331.7,
-/// from `characters` for char 8), height snapped at spawn.
-pub const BOSS_ZONES: [(u16, u32, f32, f32); 1] = [(22, 12608, 9575.82, 10331.7)];
+/// level-5 npc 10027 (snow lion model); the Halcyona Gulf (39) is a sea group and stays out by
+/// design. Spawn point: Selmo's current position (char 8, 9591.35/10341.2), height snapped.
+pub const BOSS_ZONES: [(u16, u32, f32, f32); 1] = [(22, 10027, 9591.35, 10341.2)];
 
 /// Runtime bookkeeping: zone group -> the live boss's object id.
 #[derive(Debug, Default)]
@@ -116,7 +115,7 @@ mod tests {
     use crate::systems::npcs::npc::data::NpcTemplate;
     use crate::systems::services::commands::scripts::harness;
 
-    const BOSS: u32 = 12608;
+    const BOSS: u32 = 10027;
 
     fn data() -> GameData {
         let mut d = GameData::empty();
