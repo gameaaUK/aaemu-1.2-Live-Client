@@ -43,6 +43,7 @@ pub mod rename;
 pub mod session;
 pub mod team;
 pub mod trial;
+pub mod war_boss_timer;
 pub mod ui_packets;
 pub mod util;
 pub mod zone_conflict;
@@ -134,6 +135,9 @@ impl System {
         // ZoneManager.Load: copy the loaded conflict states (open zones with a kill counter start
         // at Tension, the ones without one in Conflict) and schedule the timers they carry.
         zone_conflict::ZoneConflictManager::start(server);
+        // Timer-based Halcyona boss spawn (every 335 min, despawn after 20 min), independent
+        // of the conflict state machine.
+        war_boss_timer::start(server);
         // Player nations and their relation overlay.
         server
             .systems
