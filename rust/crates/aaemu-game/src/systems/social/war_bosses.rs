@@ -18,9 +18,10 @@ use crate::systems::social::zone_conflict::SwitchZoneState;
 
 /// `(zone group id, npc template id, spawn x, y)`. Halcyona (land group 22, Golden Plains) gets
 /// the large scale-20 boss npc 12608 (big visible model); the Halcyona Gulf (39) is a sea group
-/// and stays out by design. Spawn point: Selmo's position in Golden Plains (9575.8, 10331.7,
-/// from `characters` for char 8), height snapped at spawn.
-pub const BOSS_ZONES: [(u16, u32, f32, f32); 1] = [(22, 12608, 9575.82, 10331.7)];
+/// and stays out by design. Spawn point: the Golden Plains Nuia war return point "Warrior's
+/// Field" near Suns End (`Portal/respawns.json` Id 180) instead of the map-anchor point, so the
+/// boss is on the played side of the zone.
+pub const BOSS_ZONES: [(u16, u32, f32, f32); 1] = [(22, 12608, 8617.9, 10373.7)];
 
 /// Runtime bookkeeping: zone group -> the live boss's object id.
 #[derive(Debug, Default)]
