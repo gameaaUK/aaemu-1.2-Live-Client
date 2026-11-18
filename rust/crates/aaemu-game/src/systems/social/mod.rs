@@ -43,6 +43,7 @@ pub mod rename;
 pub mod session;
 pub mod team;
 pub mod trial;
+pub mod war_bosses;
 pub mod ui_packets;
 pub mod util;
 pub mod zone_conflict;
@@ -120,6 +121,8 @@ pub struct System {
     pub bounties: bounty::BountyManager,
     /// `ZoneManager.GetConflicts()` runtime state (`ZoneConflict`).
     pub conflicts: zone_conflict::ZoneConflictManager,
+    /// Land zone bosses spawned on entering war (`war_bosses`).
+    pub war_bosses: war_bosses::WarBosses,
     /// The ranking boards' score store (`ranking_manager`).
     pub ranking: ranking_manager::RankingManager,
     /// Services other subsystems provide (`hooks::SocialHooks`).
