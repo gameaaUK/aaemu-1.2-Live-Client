@@ -13,7 +13,7 @@ use crate::models::unit::{SkillAttribute, UnitAttribute, UnitCooldowns};
 use crate::server::GameServer;
 use crate::systems::social::achievement::char_record_kind;
 use crate::systems::social::achievement_hooks::{AchievementInput, RecordMatch};
-use crate::world::{now_ms, WorldObject};
+use crate::world::{now_ms, PlayerRef, WorldObject};
 
 use super::buffs;
 use super::combat as unit_combat;
@@ -29,8 +29,8 @@ use super::relation::{
     can_attack, filter_with_relation, owner_character, protected_from, relation_to,
 };
 use super::state::{
-    AutoAttackSlot, CancelToken, PlotCooldownSnapshot, SkillRef, SkillRun, SkillTaskKind,
-    SkillTaskSlot,
+    AutoAttackSlot, CancelToken, DirectCastEnd, PlotCooldownSnapshot, SkillRef, SkillRun,
+    SkillTaskKind, SkillTaskSlot,
 };
 use super::stats::{equip_slot, slot_type, stat, stats, StatKind};
 use super::types::{
@@ -42,17 +42,26 @@ use super::{broadcast, unit_reqs};
 
 /// `SkillsEnum.DigUpTreasureChestMarkedOnMap`.
 pub const DIG_UP_TREASURE_SKILL: u32 = 18_349;
+pub(crate) const RECALL_SKILL: u32 = 10_594;
+pub(super) const PET_DUAL_RECOVERY: u32 = 15_220;
+pub(super) const PET_DUAL_RECOVERY_ALT: u32 = 21_628;
 
-/// The NPC a `KillNpcWithoutCorpseEffect` removes: the matching-template NPC nearest the caster,
-/// restricted to the effect radius when it has one (`None` when none qualifies). Rust-only: the
-/// C# effect is a no-op for a character caster, so the port must not pick the first NPC of the
-/// template from the other side of the world for a player-cast quest skill.
+/// The NPC a `KillNpcWithoutCorpseEffect` removes. A matching caster removes itself.
+/// Other casts select the nearest matching NPC within the effect radius, when it has one.
 fn nearest_kill_npc(
     server: &GameServer,
     caster: &WorldObject,
     template_id: u32,
     radius: f32,
 ) -> Option<crate::world::NpcRef> {
+    if let Some(npc) = caster
+        .as_npc()
+        .filter(|npc| npc.data().unit.template_id == template_id)
+    {
+        // Summoned NPCs can share a position. A self-destruct must remove its own caster
+        // even when another matching NPC is exactly as close.
+        return Some(npc.clone());
+    }
     let world = world_of(server, caster)?;
     let from = Target::Obj(caster.clone());
     let mut best: Option<(f32, crate::world::NpcRef)> = None;
@@ -70,6 +79,108 @@ fn nearest_kill_npc(
         }
     }
     best.map(|(_, npc)| npc)
+}
+
+#[cfg(test)]
+mod self_despawn_tests {
+    use super::*;
+    use crate::data::world_data::SystemFaction;
+    use crate::models::npc::Npc;
+    use crate::opcodes::sc;
+    use crate::systems::skills::data::effects::KillNpcWithoutCorpseEffect;
+    use crate::systems::skills::tests::{damage_effect, skill_effect, skill_template};
+    use crate::test_support::{spawn_player, test_character, TestClient};
+    use crate::world::Entity;
+
+    #[tokio::test]
+    async fn self_destruct_removes_only_its_caster_when_summons_overlap() {
+        let mut data = crate::data::GameData::empty();
+        data.factions.add(SystemFaction {
+            id: 115,
+            ..Default::default()
+        });
+        let skills = &mut data.systems.skills;
+        skills.add_effect(
+            EffectKind::DamageEffect,
+            EffectTemplate::Damage(Box::new(damage_effect(2728, 10))),
+            15714,
+        );
+        skills.add_effect(
+            EffectKind::DamageEffect,
+            EffectTemplate::Damage(Box::new(damage_effect(2729, 1))),
+            15717,
+        );
+        skills.add_effect(
+            EffectKind::KillNpcWithoutCorpseEffect,
+            EffectTemplate::KillNpcWithoutCorpse(KillNpcWithoutCorpseEffect {
+                id: 647,
+                npc_id: 986,
+                radius: 0.0,
+                give_exp: false,
+                vanish: true,
+            }),
+            0,
+        );
+        let mut self_damage = skill_effect(15717, EffectKind::DamageEffect, 2729);
+        self_damage.application_method = ApplicationMethod::SourceOnce as u32;
+        self_damage.friendly = true;
+        let mut template = skill_template(16_444);
+        template.target_type = 0;
+        template.target_selection = SkillTargetSelection::Source as i32;
+        template.target_area_radius = 5;
+        let mut blast = skill_effect(15714, EffectKind::DamageEffect, 2728);
+        blast.non_friendly = true;
+        template.effects.push(blast);
+        template.effects.push(self_damage);
+        let skill = SkillRun::new(Arc::new(template), 1);
+        let server = crate::test_support::test_server_with(data);
+        crate::systems::npcs::install_hooks(&server);
+        let world = server.world.world(0).expect("test world");
+        let mut client = TestClient::new(&server, 1, 1001);
+        let mut character = test_character(1, "Observer", 101.0, 100.0);
+        character.unit.hp = 100;
+        character.unit.max_hp = 100;
+        let victim = spawn_player(&server, &client, character, 600);
+        let first = WorldObject::from(Entity::new(601, Npc::new(986)));
+        let second = WorldObject::from(Entity::new(602, Npc::new(986)));
+        for caster in [&first, &second] {
+            {
+                let mut npc = caster.as_npc().unwrap().data();
+                npc.unit.hp = 100;
+                npc.unit.faction_id = 115;
+                npc.unit.transform.set_xyz(100.0, 100.0, 100.0);
+            }
+            world.spawn(caster, &server.view_ctx());
+        }
+        for caster in [&first, &second] {
+            assert_eq!(
+                nearest_kill_npc(&server, caster, 986, 0.0).unwrap().obj_id,
+                caster.obj_id()
+            );
+        }
+        client.drain();
+        apply_effects(
+            &server,
+            &skill,
+            &CastCtx {
+                caster: second.clone(),
+                caster_caster: SkillCaster::Unit(second.obj_id()),
+                target: Target::Obj(second.clone()),
+                target_caster: SkillCastTarget::Unit(second.obj_id()),
+                skill_object: SkillObject::None,
+            },
+        );
+        assert!(world.object(first.obj_id()).is_some());
+        assert!(world.object(second.obj_id()).is_none());
+        assert!(victim.data().unit.hp < 100);
+        let [lo, hi] = sc::SCUnitDamagedPacket.to_le_bytes();
+        let hit = [0, 0, lo, hi];
+        assert!(client.drain().into_iter().any(|(opcode, body)| {
+            opcode == 0x8001
+                && super::super::packets::inflate_stored(&body)
+                    .is_some_and(|payload| payload.starts_with(&hit))
+        }));
+    }
 }
 
 /// The arguments a cast carries through its tasks.
@@ -443,6 +554,31 @@ fn start_skill_cooldown(server: &GameServer, skill: &SkillRun, caster: &WorldObj
     }
 }
 
+/// Replaces the client-side Recall timer after a teleport using the remaining server duration.
+pub(crate) fn send_recall_cooldown(player: &PlayerRef) {
+    let mut cooldowns = UnitCooldowns::default();
+    if let Some(entry) = player
+        .data()
+        .unit
+        .cooldowns
+        .cooldowns
+        .get(&RECALL_SKILL)
+        .copied()
+    {
+        cooldowns.cooldowns.insert(RECALL_SKILL, entry);
+    }
+    let packet = SCCooldownsPacket::from_cooldowns(&cooldowns, now_ms());
+    if !packet.is_empty() {
+        player.send(SCSkillCooldownResetPacket {
+            obj_id: player.obj_id,
+            skill_id: RECALL_SKILL,
+            tag_id: 0,
+            gcd: false,
+        });
+        player.send(packet);
+    }
+}
+
 fn lookup_base_unit(server: &GameServer, caster: &WorldObject, obj_id: u32) -> Option<WorldObject> {
     world_of(server, caster).and_then(|w| w.object(obj_id))
 }
@@ -547,6 +683,19 @@ fn initial_target(
             if target_caster.is_unit_or_doodad() {
                 target = lookup(target_caster);
             }
+            if skill.id == PET_DUAL_RECOVERY && skill_caster.is_item() {
+                // The potion button can send the owner as the friendly target. Apply it to
+                // the summoned mate, or refuse before consuming the potion.
+                if target.as_ref().is_some_and(|t| t.same(caster)) {
+                    let mate = crate::systems::vehicles::mates::first_active_mate(
+                        server,
+                        caster.as_player()?,
+                    )?;
+                    target_caster.set_obj_id(mate.obj_id);
+                    target = Some(WorldObject::from(&mate));
+                }
+                target.as_ref().and_then(WorldObject::as_mate)?;
+            }
             if let Some(t) = &target {
                 let r = relation_to(server, &caster_t, &Target::Obj(t.clone()));
                 if r != RelationState::Friendly && r != RelationState::Neutral {
@@ -641,6 +790,12 @@ fn initial_target(
             ) {
                 return Some(set_initial_target(server, caster, target_caster));
             }
+        }
+        Some(T::Pet) if caster.as_player().is_some() => {
+            let mate =
+                crate::systems::vehicles::mates::first_active_mate(server, caster.as_player()?)?;
+            target_caster.set_obj_id(mate.obj_id);
+            target = Some(WorldObject::from(&mate));
         }
         Some(T::Party | T::Raid | T::Line | T::Pet | T::SourcePos | T::CursorPos) => {}
         None => {
@@ -945,6 +1100,7 @@ fn use_skill_impl(
     {
         let mut state = skill.state();
         state.generation = state.generation.wrapping_add(1);
+        state.direct_cast_end = DirectCastEnd::Pending;
         state.cancelled = false;
         state.effect_cancelled = false;
         state.music_started_pending = false;
@@ -1841,6 +1997,12 @@ pub fn schedule_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
             true,
         );
     }
+    if skill.id == 17_539 && caster.transform().instance_id == 0 {
+        if let Some(player) = caster.as_player() {
+            // Wind Sealstone's area-sphere requirement was validated before firing.
+            crate::world::move_guard::grant_quest_launch(server, player);
+        }
+    }
     broadcast(server, caster, &fired, true);
     if total_delay > 0 {
         let skill2 = skill.clone();
@@ -2126,6 +2288,22 @@ impl CastSourceDebit<'_> {
     }
 }
 
+/// The NPC template ids a skill's `target_npc_tag_id` effects accept (`tagged_npcs`), or `None`
+/// when no effect restricts its targets by tag. A self-centred area cast with tagged effects
+/// starts successfully even when no such NPC is in the area; the caller can use this to wait
+/// instead of consuming a one-shot trigger.
+pub fn npc_tag_targets(data: &super::Data, template: &SkillTemplate) -> Option<Vec<u32>> {
+    let mut tagged = false;
+    let mut ids = Vec::new();
+    for effect in &template.effects {
+        if effect.target_npc_tag_id > 0 {
+            tagged = true;
+            ids.extend_from_slice(data.npcs_by_tag(effect.target_npc_tag_id));
+        }
+    }
+    tagged.then_some(ids)
+}
+
 /// `Skill.ApplyEffects(caster, casterCaster, targetSelf, targetCaster, skillObject)`.
 pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
     let caster = &ctx.caster;
@@ -2172,9 +2350,12 @@ pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
                 units.push(o.clone());
             }
         } else if selection == Some(SkillTargetSelection::Target) {
-            // Deviation from C#: `around_radius` excludes its origin, so a lone primary target
-            // of a target-selected area skill (Concussive Arrow 11933) was never hit.
-            if let Some(o) = target_self.as_obj().filter(|o| o.is_unit()) {
+            // `around_radius` excludes its origin. Keep the explicit target for
+            // Concussive Arrow (11933) and area interactions such as Set Bomb (15724).
+            if let Some(o) = target_self
+                .as_obj()
+                .filter(|o| o.is_unit() || o.as_doodad().is_some())
+            {
                 units.push(o.clone());
             }
         }
@@ -2668,6 +2849,7 @@ pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
     }
     let mut current_weight = 0;
     let mut packets = CompressedGamePackets::new();
+    let mut self_destruct_removal = None;
     let mut effect_source = EffectSource::from_skill(skill.clone());
     effect_source.source_item = source_item.clone();
     effect_source.source_item_debited = source_item_debited;
@@ -2690,6 +2872,22 @@ pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
                 effect.effect_id
             );
             continue;
+        };
+        // The Combuster actually casts Self-Destruct 16444. Its source-only damage (2729)
+        // can leave it alive, so use the corpse-free removal authored for the same NPC
+        // on Self-Destruct 15992. The explosion's damage and buff on nearby targets are
+        // separate effects.
+        let combuster_self_destruct = t.id == 16_444
+            && kind == EffectKind::DamageEffect
+            && id == 2729
+            && target.obj_id() == caster.obj_id()
+            && caster
+                .as_npc()
+                .is_some_and(|npc| npc.data().unit.template_id == 986);
+        let (kind, id) = if combuster_self_destruct {
+            (EffectKind::KillNpcWithoutCorpseEffect, 647)
+        } else {
+            (kind, id)
         };
         let Some(template) = data.effect(kind, id) else {
             tracing::debug!(
@@ -2783,7 +2981,12 @@ pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
                 if let Some(n) = npc {
                     args.caster = Some(WorldObject::from(n));
                 }
-                effects::apply(server, kind, template, &args, Some(&mut packets));
+                if combuster_self_destruct {
+                    // Broadcast the explosion from the caster's region before it disappears.
+                    self_destruct_removal = Some((kind, template, args));
+                } else {
+                    effects::apply(server, kind, template, &args, Some(&mut packets));
+                }
             }
         } else {
             effects::apply(server, kind, template, &args, Some(&mut packets));
@@ -2835,6 +3038,9 @@ pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
     if !packets.is_empty() {
         broadcast(server, caster, &packets, true);
     }
+    if let Some((kind, template, args)) = self_destruct_removal {
+        effects::apply(server, kind, template, &args, None);
+    }
     // Hack to consume TreasureMap items (as the C#).
     if let Some(p) = player.as_ref().filter(|_| t.id == DIG_UP_TREASURE_SKILL) {
         match unit_reqs::treasure_map_nearby(server, Some(p), unit_reqs::TREASURE_MAP_DIG_RANGE) {
@@ -2875,27 +3081,24 @@ pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
 
 /// `Skill.EndSkill(caster)`.
 pub fn end_skill(server: &GameServer, skill: &SkillRef, caster: &WorldObject) {
-    let tl = std::mem::take(&mut skill.state().tl_id);
-    if tl == 0 {
-        return;
-    }
     // The cast (completed, cancelled or interrupted) no longer holds a `once_one_*` doodad.
     // A seat occupation of the same unit keeps its own bond flag. Only a use that took the hold
     // visits the occupancy map: every other skill ends here, combat skills included.
-    let (target, holds_doodad) = {
+    let (tl, generation, target, holds_doodad) = {
         let mut state = skill.state();
+        if state.tl_id == 0 || state.direct_cast_end != DirectCastEnd::Pending {
+            return;
+        }
+        state.direct_cast_end = DirectCastEnd::Sending;
         (
+            state.tl_id,
+            state.generation,
             state.initial_target,
             std::mem::take(&mut state.holds_doodad),
         )
     };
     if holds_doodad && target != 0 {
         crate::systems::npcs::doodad::occupancy::end_cast(server, target, caster);
-    }
-    if !caster.is_unit() {
-        // Not a unit any more: release the id without the unit-side effects.
-        server.systems.skills.tl_ids.release(tl);
-        return;
     }
     let t = &skill.template;
     if let Some(p) = caster.as_player() {
@@ -2915,10 +3118,31 @@ pub fn end_skill(server: &GameServer, skill: &SkillRef, caster: &WorldObject) {
             );
         }
     }
-    skill.invoke_callback();
-    // Unit.OnSkillEnd: no-op for every ported kind (npc AI hooks it).
-    broadcast(server, caster, &SCSkillEndedPacket { tl }, true);
-    server.systems.skills.tl_ids.release(tl);
+    if caster.is_unit() {
+        broadcast(server, caster, &SCSkillEndedPacket { tl }, true);
+    }
+    // Cast and plot packets share this timeline. The last part to send its end also
+    // completes the skill callback and returns the id to the pool.
+    let released = {
+        let mut state = skill.state();
+        if state.generation == generation && state.tl_id == tl {
+            state.direct_cast_end = DirectCastEnd::Sent;
+            if state.active_plot.is_none() {
+                std::mem::take(&mut state.tl_id)
+            } else {
+                0
+            }
+        } else {
+            0
+        }
+    };
+    if released != 0 {
+        skill.invoke_callback();
+        server.systems.skills.tl_ids.release(released);
+    }
+    if !caster.is_unit() {
+        return;
+    }
     reset_cooldown_if_ignored(server, skill, caster);
     // USE_SKILL: one completed (not cancelled) cast.
     if let Some(p) = caster.as_player() {

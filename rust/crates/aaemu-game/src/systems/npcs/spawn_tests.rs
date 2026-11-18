@@ -24,7 +24,7 @@ use crate::systems::npcs::npc::spawner_data::{
     npc_spawner_category, NpcSpawnerData, NpcSpawnerNpc, NpcSpawnerTemplate,
 };
 use crate::systems::npcs::spawn_manager::{
-    self, backend::TestBackend, SpawnManager, TemplateExists, FIRST_FAKE_SPAWNER_ID,
+    self, backend::TestBackend, spawner_skip, SpawnManager, TemplateExists, FIRST_FAKE_SPAWNER_ID,
 };
 use crate::systems::quests::model::kind;
 use crate::systems::quests::templates::{ActKind, QuestComponentTemplate, QuestTemplate};
@@ -180,6 +180,7 @@ fn npc_def(unit_id: u32, x: f32, y: f32) -> NpcSpawnerDef {
         base,
         count: 1,
         npc_spawner_ids: Vec::new(),
+        placement_schedule_id: 0,
     }
 }
 
@@ -3640,6 +3641,21 @@ async fn real_data_main_world_spawn_files() {
     let conn = rusqlite::Connection::open(&db).unwrap();
     let mut data = GameData::empty();
     data.systems.npcs.npc_spawners = NpcSpawnerData::load_from(&conn).unwrap();
+    data.systems.npcs.npc_groups =
+        crate::systems::npcs::npc::group_data::NpcGroupData::load_from(&conn).unwrap();
+    let group_placements: HashSet<(u32, u32)> = conn
+        .prepare(
+            "SELECT s.npc_spawner_id, g.npc_id FROM npc_spawner_npcs s
+             JOIN npc_group_members g ON g.npc_group_id = s.member_id
+             WHERE s.member_type = 'NpcGroup' AND g.is_leader = 't'
+               AND (SELECT COUNT(*) FROM npc_spawner_npcs m
+                    WHERE m.npc_spawner_id = s.npc_spawner_id) = 1",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
     let npcs = id_set(&conn, "npcs");
     let doodads = id_set(&conn, "doodad_almighties");
     let sd = &data.systems.npcs.npc_spawners;
@@ -3650,6 +3666,7 @@ async fn real_data_main_world_spawn_files() {
     );
     let server = Arc::new(test_server_with(data));
     let m = manager(&server);
+    let sd = &server.game_data.systems.npcs.npc_spawners;
     let npc = |id: u32| npcs.contains(&id);
     let doodad = |id: u32| doodads.contains(&id);
     let transfer = |id: u32| transfers.contains(&id);
@@ -3744,13 +3761,24 @@ async fn real_data_main_world_spawn_files() {
             event += 1;
             continue;
         }
-        let static_ids = {
-            let mut stmt = conn
-                .prepare_cached("SELECT COUNT(*) FROM npc_spawner_npcs WHERE member_id = ?1")
-                .unwrap();
-            stmt.query_row([unit], |r| r.get::<_, i64>(0)).unwrap() as usize
-        };
-        let n = if static_ids > 0 {
+        // Start-active game-data spawners only: a plain row skips inactive-at-start spawners in
+        // dungeon instances and cutscene spawners everywhere
+        // (`spawn_manager::spawner_skip`). A missing template still creates a
+        // placement, exactly like the loader.
+        let game_data_ids = sd.get_spawner_ids(unit).unwrap_or_default();
+        let static_ids = game_data_ids
+            .iter()
+            .filter(|id| {
+                sd.get_npc_spawner_template(**id)
+                    .is_none_or(|t| spawner_skip("main_world", &t).is_none())
+            })
+            .count();
+        let group_id = num(e, "SpawnerId") as u32;
+        let n = if num(e, "PlacementScheduleId") > 0.0
+            || group_placements.contains(&(group_id, unit))
+        {
+            1
+        } else if !game_data_ids.is_empty() {
             static_ids
         } else {
             // Every placement keeps a spawner now: the first generates the template, later
@@ -4050,7 +4078,8 @@ async fn real_data_quest_fill_spawns_on_terrain() {
 ///   Waveroar Ruins coast), spawner 5449 "Ynystere / Requiem Cape / Bloodhand stragglers"
 ///   (min 7) around (19930.887, 12591.275);
 /// - daily quest 3909 "Slay the Sarracenia" (8 x Thrashing Sarracenia 8606, Silent Forest),
-///   spawner 11504 "Ancient Forest / Sarracenia" (min 6) around (23840.617, 12134.021).
+///   spawner 11504 "Ancient Forest / Sarracenia" (min 6) around (23840.617, 12134.021),
+///   filled to eight so the daily can be completed in one sweep.
 #[test]
 fn quest_fill_npcs_reach_the_area_spawner_minimum() {
     use crate::systems::npcs::doodad::spawner::{parse_list, NpcSpawnerDef};
@@ -4080,7 +4109,7 @@ fn quest_fill_npcs_reach_the_area_spawner_minimum() {
     );
     assert_eq!(
         near(&[8606], 23840.617, 12134.021),
-        6,
+        8,
         "Thrashing Sarracenia (quest 3909)"
     );
     assert_eq!(
@@ -4428,7 +4457,7 @@ fn quest_fill_points_keep_eight_metres_from_each_other_and_the_authored_points()
         .expect("npc_spawns_quest_fill.json");
     let fill_defs = parse_list(&text, NpcSpawnerDef::from_json).expect("fill file");
     // (centre X, centre Y, area member templates, fill points per member)
-    let areas: [(f32, f32, &[u32], &[usize]); 46] = [
+    let areas: [(f32, f32, &[u32], &[usize]); 47] = [
         (26507.38, 6533.56, &[8932], &[17]),
         (23926.48, 6546.64, &[8924], &[10]),
         (24834.87, 6623.12, &[1009, 8937], &[4, 4]),
@@ -4468,6 +4497,7 @@ fn quest_fill_points_keep_eight_metres_from_each_other_and_the_authored_points()
         (14448.22, 11855.96, &[2330], &[17]),
         (12628.78, 11965.39, &[7774], &[10]),
         (20381.29, 11987.23, &[10743], &[1]),
+        (23840.617, 12134.021, &[8606], &[7]),
         (15109.13, 12240.38, &[2336], &[9]),
         (11762.92, 12889.13, &[789], &[1]),
         (10878.06, 17038.1, &[1990], &[4]),
@@ -4740,6 +4770,63 @@ fn real_data_ronbann_mine_npcs_are_on_the_mine_floor() {
         middle >= 12,
         "Ronbann middle-cave placements found: {middle}"
     );
+}
+
+#[test]
+fn windscour_quest_mobs_have_separate_placements_and_hunt_populations() {
+    use crate::systems::npcs::doodad::spawner::{parse_list, NpcSpawnerDef};
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("app/Data/Worlds/main_world");
+    let mut definitions = Vec::new();
+    for name in [
+        "npc_spawns.json",
+        "npc_spawns_10x.json",
+        "npc_spawns_quest_fill.json",
+    ] {
+        let text = std::fs::read_to_string(dir.join(name)).expect(name);
+        definitions.extend(parse_list(&text, NpcSpawnerDef::from_json).expect(name));
+    }
+
+    // Integrating the Plains has three document-fragment carriers at the ambush site.
+    let firran: Vec<_> = definitions
+        .iter()
+        .filter(|d| matches!(d.base.unit_id, 970 | 1120 | 1121))
+        .map(|d| d.base.position)
+        .filter(|p| (p.x - 24_403.0).hypot(p.y - 6_560.0) < 50.0)
+        .collect();
+    assert_eq!(firran.len(), 3);
+    for (i, p) in firran.iter().enumerate() {
+        for q in &firran[..i] {
+            assert!((p.x - q.x).hypot(p.y - q.y) >= 20.0);
+        }
+    }
+
+    // Each reported hunt site used to have exactly one of the required template.
+    for (unit, x, y) in [
+        (969, 24_020.0, 7_599.0),
+        (1011, 24_362.0, 6_884.0),
+        (1012, 25_670.0, 6_967.0),
+    ] {
+        let points: Vec<_> = definitions
+            .iter()
+            .filter(|d| d.base.unit_id == unit)
+            .map(|d| d.base.position)
+            .filter(|p| (p.x - x).hypot(p.y - y) <= 70.0)
+            .collect();
+        assert!(
+            points.len() >= 8,
+            "hunt NPC {unit}: {} placements",
+            points.len()
+        );
+        for (i, p) in points.iter().enumerate() {
+            for q in &points[..i] {
+                assert!(
+                    (p.x - q.x).hypot(p.y - q.y) >= 10.0,
+                    "hunt NPC {unit} overlaps"
+                );
+            }
+        }
+    }
 }
 
 /// The Old Memoria Lake Tree placements of the level 38 quest "Low on Lumber" (context 2094:
