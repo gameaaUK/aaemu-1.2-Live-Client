@@ -25,10 +25,22 @@ pub const BOSS_ZONES: &[(u16, u32, f32, f32)] = &[(22, 14959, 9597.08, 10349.7)]
 pub const BOSS_SCALE: f32 = 7.0;
 
 /// Runtime bookkeeping: zone group -> the live boss's object id.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct WarBosses {
     boss_of: std::sync::Mutex<HashMap<u16, u32>>,
     pub(crate) zones: &'static [(u16, u32, f32, f32)],
+}
+
+/// The runtime instance reads the `BOSS_ZONES` table — `#[derive(Default)]` would bind an
+/// empty slice, which silently disabled the hook in the server while tests (using
+/// `with_zones`) still passed.
+impl Default for WarBosses {
+    fn default() -> Self {
+        Self {
+            boss_of: std::sync::Mutex::new(HashMap::new()),
+            zones: BOSS_ZONES,
+        }
+    }
 }
 
 impl WarBosses {
