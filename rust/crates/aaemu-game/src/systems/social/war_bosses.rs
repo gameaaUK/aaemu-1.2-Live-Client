@@ -16,30 +16,21 @@ use crate::data::world_data::conflict_type;
 use crate::server::GameServer;
 use crate::systems::social::zone_conflict::SwitchZoneState;
 
-/// `(zone group id, npc template id, spawn x, y)`. Cleared pending a model choice — the
-/// previous entries (12608 no client animations, 10027 lion, 13250 Arancevia instanced)
-/// were removed by user request. Open-world candidates: Enshaka 12592, Nissrok 11038,
-/// Field Harpy Witch 12674, Library Guardian Ektum 14614, Epherium Captain Hal 13861.
-pub const BOSS_ZONES: &[(u16, u32, f32, f32)] = &[];
-
-/// Instance scale applied to the spawned boss (when a table entry is chosen).
-pub const BOSS_SCALE: f32 = 10.0;
+/// `(zone group id, npc template id, spawn x, y)`. Halcyona (land group 22, Golden Plains) gets
+/// level-5 npc 10027 (snow lion model); the Halcyona Gulf (39) is a sea group and stays out by
+/// design. Spawn point: Selmo's current position (char 8, 9591.35/10341.2), height snapped.
+pub const BOSS_ZONES: [(u16, u32, f32, f32); 1] = [(22, 10027, 9591.35, 10341.2)];
 
 /// Runtime bookkeeping: zone group -> the live boss's object id.
 #[derive(Debug, Default)]
 pub struct WarBosses {
-    boss_of: std::sync::Mutex<HashMap<u16, u32>>,
-    pub(crate) zones: &'static [(u16, u32, f32, f32)],
+    boss_of: Mutex<HashMap<u16, u32>>,
 }
 
 impl WarBosses {
-    pub fn with_zones(zones: &'static [(u16, u32, f32, f32)]) -> Self {
-        Self { boss_of: std::sync::Mutex::new(HashMap::new()), zones }
-    }
-
     /// One state switch (called after the broadcast, outside the conflict lock).
     pub fn on_switch(&self, server: &GameServer, s: &SwitchZoneState) {
-        let Some(&(group, npc_id, x, y)) = self.zones.iter().find(|(g, _, _, _)| *g == s.zone_group_id)
+        let Some(&(group, npc_id, x, y)) = BOSS_ZONES.iter().find(|(g, _, _, _)| *g == s.zone_group_id)
         else {
             return;
         };
@@ -49,9 +40,8 @@ impl WarBosses {
                 return;
             }
             if self.spawn(server, group, npc_id, x, y, &mut boss_of) {
-                let obj = boss_of.get(&group).copied().unwrap_or(0);
                 tracing::info!(
-                    "war boss: npc {npc_id} obj {obj} spawned at ({x}, {y}) for zone group {group} (entered war)"
+                    "war boss: npc {npc_id} spawned for zone group {group} (entered war)"
                 );
             }
         } else if s.prev_state == conflict_type::WAR && s.state != conflict_type::WAR {
@@ -156,7 +146,7 @@ mod tests {
     #[tokio::test]
     async fn entering_war_spawns_the_boss_and_peace_removes_it() {
         let server = harness::server_with(data());
-        let wb = WarBosses::with_zones(&[(22, BOSS, 0.0, 0.0)]);
+        let wb = &server.systems.social.war_bosses;
         wb.on_switch(&server, &switch(22, conflict_type::CONFLICT, conflict_type::WAR));
         let obj = wb.boss_of(22).expect("the boss is recorded for the war zone");
         let world = server.world.world(0).expect("instance 0");
@@ -169,7 +159,7 @@ mod tests {
     #[tokio::test]
     async fn the_war_without_peace_fallback_also_removes_the_boss() {
         let server = harness::server_with(data());
-        let wb = WarBosses::with_zones(&[(22, BOSS, 0.0, 0.0)]);
+        let wb = &server.systems.social.war_bosses;
         wb.on_switch(&server, &switch(22, conflict_type::CONFLICT, conflict_type::WAR));
         let obj = wb.boss_of(22).expect("boss recorded");
         let world = server.world.world(0).expect("instance 0");
@@ -181,7 +171,7 @@ mod tests {
     #[tokio::test]
     async fn sea_groups_and_groups_without_a_rule_are_left_alone() {
         let server = harness::server_with(data());
-        let wb = WarBosses::with_zones(&[(22, BOSS, 0.0, 0.0)]);
+        let wb = &server.systems.social.war_bosses;
         wb.on_switch(&server, &switch(39, conflict_type::TENSION, conflict_type::WAR));
         assert!(wb.boss_of(39).is_none(), "the Halcyona Gulf is a sea group");
         wb.on_switch(&server, &switch(22, conflict_type::CRISIS, conflict_type::CONFLICT));
@@ -191,7 +181,7 @@ mod tests {
     #[tokio::test]
     async fn a_zone_already_at_war_at_load_spawns_its_boss() {
         let server = harness::server_with(data());
-        let wb = WarBosses::with_zones(&[(22, BOSS, 0.0, 0.0)]);
+        let wb = &server.systems.social.war_bosses;
         wb.on_load(&server, &switch(22, conflict_type::WAR, conflict_type::WAR));
         assert!(wb.boss_of(22).is_some());
     }
