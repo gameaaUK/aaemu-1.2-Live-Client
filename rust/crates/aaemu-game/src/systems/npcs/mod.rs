@@ -94,6 +94,9 @@ impl Data {
         let npc = npc::data::NpcData::load(ctx)?;
         let npc_groups = npc::group_data::NpcGroupData::load(ctx)?;
         let npc_spawners = npc::spawner_data::NpcSpawnerData::load(ctx)?;
+        // Level 1-40 spawner templates revert to the default delay pair; higher levels keep
+        // the authored `spawn_delay_min/max` (`LOW_LEVEL_DEFAULT_DELAY_MAX`).
+        npc_spawners.apply_low_level_default_delays(&npc);
         Ok(Self {
             npc,
             npc_spawners,

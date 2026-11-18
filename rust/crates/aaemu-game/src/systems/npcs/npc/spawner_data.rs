@@ -161,11 +161,45 @@ pub struct NpcSpawnerData {
     pub slave_template_ids: HashSet<u32>,
 }
 
+/// Reverts the respawn delay to the `NpcSpawnerTemplate` defaults (5-10 s) for spawner
+/// templates whose member npcs are all level 1..=40; level 41+ keeps the authored
+/// `spawn_delay_min/max`. Shared-point placement (0.5-3 m first-spawn ring, 20-100 m respawn
+/// scatter) is unaffected.
+pub const LOW_LEVEL_DEFAULT_DELAY_MAX: u32 = 40;
+
 fn dup(table: &str, id: u32) -> rusqlite::Error {
     rusqlite::Error::InvalidParameterName(format!("{table}: duplicate key {id}"))
 }
 
 impl NpcSpawnerData {
+    /// Applies [`LOW_LEVEL_DEFAULT_DELAY_MAX`]: templates whose member npcs are all level
+    /// 1..=40 get the template default delay pair (5-10 s) instead of the authored
+    /// `spawn_delay_min/max`; anything higher level keeps the authored delay. Called at load,
+    /// after `NpcData` templates are available.
+    pub fn apply_low_level_default_delays(&self, npc_data: &crate::systems::npcs::npc::data::NpcData) {
+        let defaults = NpcSpawnerTemplate::default();
+        let (lo, hi) = (defaults.spawn_delay_min, defaults.spawn_delay_max);
+        let mut inner = self.inner.write().expect("spawner data poisoned");
+        let hits: Vec<u32> = inner
+            .templates
+            .iter()
+            .filter(|(_, t)| !t.npcs.is_empty())
+            .filter(|(_, t)| {
+                t.npcs.iter().all(|m| {
+                    npc_data
+                        .templates
+                        .get(&m.member_id)
+                        .is_some_and(|n| n.level >= 1 && u32::from(n.level) <= LOW_LEVEL_DEFAULT_DELAY_MAX)
+                })
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in hits {
+            let t = inner.templates.get(&id).expect("collected template id").as_ref().clone();
+            inner.templates.insert(id, Arc::new(NpcSpawnerTemplate { spawn_delay_min: lo, spawn_delay_max: hi, ..t }));
+        }
+    }
+
     /// `NpcGameData.Load` (spawner part) + `PostLoad.LoadMemberAndSpawnerTemplateIds`.
     pub fn load(ctx: &DataLoadCtx<'_>) -> Result<Self, crate::data::GameDataError> {
         Ok(Self::load_from(ctx.conn)?)
@@ -439,6 +473,30 @@ mod tests {
         assert_eq!(t.npcs[0].member_type, "Npc");
         assert_eq!(t.npcs[0].member_id, 77);
         assert_eq!(NpcSpawnerTemplate::with_spawner(5).npcs[0].member_type, "");
+    }
+
+    #[test]
+    fn low_level_templates_revert_to_default_delays() {
+        use crate::systems::npcs::npc::data::{NpcData, NpcTemplate};
+        let mut nd = NpcData::default();
+        nd.templates.insert(100, NpcTemplate { id: 100, level: 40, ..NpcTemplate::default() });
+        nd.templates.insert(101, NpcTemplate { id: 101, level: 41, ..NpcTemplate::default() });
+        let authored = |id: u32, member: u32| NpcSpawnerTemplate {
+            id,
+            spawn_delay_min: 53.0,
+            spawn_delay_max: 53.0,
+            npcs: vec![nsn(id * 10, id, member)],
+            ..NpcSpawnerTemplate::default()
+        };
+        let d = NpcSpawnerData::from_parts(
+            vec![authored(1, 100), authored(2, 101)],
+            vec![nsn(10, 1, 100), nsn(11, 2, 101)],
+        )
+        .unwrap();
+        d.apply_low_level_default_delays(&nd);
+        assert_eq!(d.get_npc_spawner_template(1).unwrap().spawn_delay_min, 5.0);
+        assert_eq!(d.get_npc_spawner_template(1).unwrap().spawn_delay_max, 10.0);
+        assert_eq!(d.get_npc_spawner_template(2).unwrap().spawn_delay_min, 53.0);
     }
 
     #[test]
