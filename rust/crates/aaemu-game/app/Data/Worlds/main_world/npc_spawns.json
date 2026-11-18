@@ -215464,4 +215464,13 @@
             "Yaw": 0
         }
     }
+
+    {
+        "UnitId": 14959, // custom pirate spawn at Selmo position
+        "Position": {
+            "X": 9597.08,
+            "Y": 10349.7,
+            "Z": 213.206
+        }
+    }
 ]
