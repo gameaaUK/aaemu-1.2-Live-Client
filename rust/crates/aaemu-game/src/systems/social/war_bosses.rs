@@ -16,13 +16,14 @@ use crate::data::world_data::conflict_type;
 use crate::server::GameServer;
 use crate::systems::social::zone_conflict::SwitchZoneState;
 
-/// `(zone group id, npc template id, spawn x, y)`. Bandit Lulu (npc 14959, level 50, scale 7,
-/// faction 115 — hostile to both nations in `system_faction_relations`) spawns when Halcyona
-/// (land group 22) enters war and despawns at peace. Spawn point: Selmo's position.
-pub const BOSS_ZONES: &[(u16, u32, f32, f32)] = &[(22, 14959, 9597.08, 10349.7)];
+/// `(zone group id, npc template id, spawn x, y)`. Custom template 20001 "Pirate": model 1430
+/// (the Arancevia model), level 50, scale 10, roam+aggression ai_file, faction 999 (absent from
+/// `system_factions` -> `can_attack` true for every target: both factions and any npc), sight
+/// scan 50 m. Spawn point: Selmo's position, height snapped.
+pub const BOSS_ZONES: &[(u16, u32, f32, f32)] = &[(22, 20001, 9597.08, 10349.7)];
 
-/// Instance scale applied to the spawned boss; 7.0 keeps Bandit Lulu's authored size.
-pub const BOSS_SCALE: f32 = 7.0;
+/// Instance scale applied to the spawned boss (when a table entry is chosen).
+pub const BOSS_SCALE: f32 = 10.0;
 
 /// Runtime bookkeeping: zone group -> the live boss's object id.
 #[derive(Debug, Default)]
@@ -124,7 +125,7 @@ mod tests {
     use crate::systems::npcs::npc::data::NpcTemplate;
     use crate::systems::services::commands::scripts::harness;
 
-    const BOSS: u32 = 14959;
+    const BOSS: u32 = 20001;
 
     fn data() -> GameData {
         let mut d = GameData::empty();
