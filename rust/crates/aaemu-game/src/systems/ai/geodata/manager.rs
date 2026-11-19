@@ -753,15 +753,16 @@ impl AiGeoData {
         if !self.enabled {
             return false;
         }
-        // Zone-bai worlds are fully loaded at startup via zone_bai(); no per-cell I/O.
-        if self.zone_bai.get().is_some_and(|v| !v.is_empty()) {
-            return false;
-        }
         if cx < 0 || cy < 0 || cx >= self.cell_x || cy >= self.cell_y {
             return false;
         }
+        let s = self.lock();
+        // Zone-bai worlds are fully loaded at startup via zone_bai(); no per-cell I/O.
+        if !s.zone_bai.is_empty() {
+            return false;
+        }
         let idx = (cx * self.cell_y + cy) as usize;
-        self.cells[idx].get().is_none()
+        s.cells[idx].is_none()
     }
 }
 
@@ -1208,14 +1209,21 @@ mod tests {
             "unrelated cell is unchanged"
         );
 
-        // OnceLock guarantees idempotency: second call returns the same reference.
+        // The grid itself is a copy (snapshot-finalize shape), but each slot still references
+        // the same loader Arc on every call.
         let bai_second = g.cell_bai(0, 0);
         assert!(
-            std::ptr::eq(
-                bai_first.expect("cell (0,0) must exist"),
-                bai_second.expect("cell (0,0) must exist"),
-            ),
-            "cell_bai must return the same allocation on every call"
+            bai_first
+                .expect("cell (0,0) must exist")
+                .iter()
+                .flatten()
+                .zip(bai_second.expect("cell (0,0) must exist").iter().flatten())
+                .all(|(a, b)| match (a, b) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+                    _ => false,
+                }),
+            "cell_bai must return the same loader allocations on every call"
         );
     }
 

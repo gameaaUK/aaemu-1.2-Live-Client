@@ -2279,6 +2279,56 @@ pub(crate) fn spawn_ground_z(
     ((z - ground).abs() < 1.0).then_some(ground)
 }
 
+/// The Z for a shared-respawn scatter landing (`World.SpawnSharedRespawnRadius*`), forced onto
+/// the floor whatever the distance: the landing point is a random open-world point 20-100 m from
+/// the authored position, so the Z carried from the authored entry is only valid there when the
+/// point itself was authored on a roof, inside a hall, in a cave, over a hole or in water — none
+/// of which a random landing preserves. The authored-point windows (`SPAWN_GROUND_SNAP`,
+/// `SPAWN_SINK_SNAP`) guard authored points only; at a scatter landing a probe-hit floor or solid
+/// terrain is always used, keeping the same exceptions (saturated height, water, building
+/// bounds, terrain holes). Without the collision service the client-visible floor is used: the
+/// navmesh plane, else the heightmap, unwindowed.
+pub(crate) fn spawn_ground_z_scatter(
+    server: &GameServer,
+    world: &WorldInstance,
+    x: f32,
+    y: f32,
+    z: f32,
+) -> Option<f32> {
+    use crate::systems::ai::collision as col;
+    let saturated = |h: f32| h >= world.template.max_height - 0.05;
+    if let Some(Some(floor)) = col::ground_height_probe(
+        server,
+        world.id,
+        x,
+        y,
+        z,
+        col::GROUND_PROBE_UP,
+        col::GROUND_PROBE_DOWN,
+    ) {
+        if saturated(floor) {
+            return None;
+        }
+        if z - floor >= 1.0
+            && col::water_level(server, world.id, x, y, z).is_some_and(|level| floor + 0.1 < level)
+        {
+            return None;
+        }
+        if z - floor >= 1.0 && col::inside_brush_bounds(server, world.id, x, y, z) == Some(true) {
+            return None;
+        }
+        return Some(floor);
+    }
+    if let Some(terrain) = col::terrain_height(server, world.id, x, y) {
+        if saturated(terrain) || col::terrain_is_hole(server, world.id, x, y) == Some(true) {
+            return None;
+        }
+        return Some(terrain);
+    }
+    let floor = geo_data_height(server, world, x, y);
+    (floor != 0.0 && !saturated(floor)).then_some(floor)
+}
+
 /// `NpcSpawnerNpc.SpawnNpc`.
 fn spawn_npc(
     server: &GameServer,
@@ -2368,31 +2418,45 @@ fn spawn_npc_template(
         pos.z += dz;
     }
     if !can_fly && !underwater {
-        match spawn_ground_z(server, &world, pos.x, pos.y, pos.z) {
-            Some(z) => {
-                pos.z = z;
-                // An ordinary member keeps the C# behaviour of snapping the shared spawner
-                // position; a group member must not move the whole group onto its own floor,
-                // and a shared-respawn landing spot is not the authored position either.
-                if offset.is_none() && !respawn_offset_applied {
-                    spawner.set_position(pos);
-                }
-            }
-            // A base override (the group partial respawn) over water / a missing floor must
-            // not float: keep the original group spawn rule at the spawner position plus the
-            // member's formation offset instead.
-            None if base.is_some() => {
-                pos = spawner.position();
-                if let Some((dx, dy, dz)) = offset {
-                    pos.x += dx;
-                    pos.y += dy;
-                    pos.z += dz;
-                }
-                if let Some(z) = spawn_ground_z(server, &world, pos.x, pos.y, pos.z) {
+        if respawn_offset_applied {
+            // Scatter landing: force onto the floor at the landing point, whatever the
+            // distance from the carried Z (see `spawn_ground_z_scatter`).
+            if let Some(z) = spawn_ground_z_scatter(server, &world, pos.x, pos.y, pos.z) {
+                if z != pos.z {
+                    tracing::info!(
+                        "SpawnScatterForceFloor: npc {} at {:.1}, {:.1}: z {:.2} -> floor {:.2}",
+                        template_id, pos.x, pos.y, pos.z, z
+                    );
                     pos.z = z;
                 }
             }
-            None => {}
+        } else {
+            match spawn_ground_z(server, &world, pos.x, pos.y, pos.z) {
+                Some(z) => {
+                    pos.z = z;
+                    // An ordinary member keeps the C# behaviour of snapping the shared spawner
+                    // position; a group member must not move the whole group onto its own floor,
+                    // and a shared-respawn landing spot is not the authored position either.
+                    if offset.is_none() && !respawn_offset_applied {
+                        spawner.set_position(pos);
+                    }
+                }
+                // A base override (the group partial respawn) over water / a missing floor must
+                // not float: keep the original group spawn rule at the spawner position plus the
+                // member's formation offset instead.
+                None if base.is_some() => {
+                    pos = spawner.position();
+                    if let Some((dx, dy, dz)) = offset {
+                        pos.x += dx;
+                        pos.y += dy;
+                        pos.z += dz;
+                    }
+                    if let Some(z) = spawn_ground_z(server, &world, pos.x, pos.y, pos.z) {
+                        pos.z = z;
+                    }
+                }
+                None => {}
+            }
         }
     }
     // Rust only (server owner's request 2026-11-08): an ordinary spawn that would land on

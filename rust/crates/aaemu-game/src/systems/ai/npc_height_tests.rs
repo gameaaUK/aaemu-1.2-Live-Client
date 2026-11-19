@@ -438,6 +438,11 @@ fn spawn_z(server: &GameServer, z: f32) -> f32 {
     spawn_z_at(server, 500.0, 500.0, z)
 }
 
+fn scatter_z_at(server: &GameServer, x: f32, y: f32, z: f32) -> f32 {
+    let world = server.world.world(0).expect("main_world");
+    crate::systems::npcs::npc::spawner::spawn_ground_z_scatter(server, &world, x, y, z).unwrap_or(z)
+}
+
 #[tokio::test]
 async fn spawn_snaps_down_from_2m_above_the_ground() {
     let server = cave_server(100.0);
@@ -449,6 +454,26 @@ async fn spawn_snaps_down_from_2m_above_the_ground() {
 async fn spawn_8m_above_the_ground_stays() {
     let server = cave_server(100.0);
     assert_eq!(spawn_z(&server, 108.0), 108.0);
+    // A scatter landing is open ground, not an authored point: the floor is used whatever the
+    // distance, so the same 8 m landing is forced down.
+    let z = scatter_z_at(&server, 500.0, 500.0, 108.0);
+    assert!((z - 100.0).abs() < 0.1, "{z}");
+}
+
+#[tokio::test]
+async fn scatter_landing_far_under_solid_terrain_is_lifted_to_the_floor() {
+    let server = cave_server(200.0);
+    // The authored-point rule keeps a deep no-floor position (probably a real cave). A scatter
+    // landing carries the authored Z onto an open point, so the terrain floor wins.
+    assert_eq!(spawn_z(&server, 150.0), 150.0);
+    let z = scatter_z_at(&server, 500.0, 500.0, 150.0);
+    assert!((z - 200.0).abs() < 0.1, "{z}");
+}
+
+#[tokio::test]
+async fn scatter_landing_over_a_hole_still_stays() {
+    let server = hole_server(200.0);
+    assert_eq!(scatter_z_at(&server, 500.5, 500.5, 197.0), 197.0);
 }
 
 #[tokio::test]
