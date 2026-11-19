@@ -107,6 +107,48 @@ fn same_world_and_range(server: &GameServer, caster: &WorldObject, tower: &House
     distance2.is_finite() && distance2 <= 30.0 * 30.0
 }
 
+/// Whether a plain client `CSStartSkill` is the game-issued guard-tower engraving cast.
+///
+/// Skill 20866 / plot 681 is named by no player source table (`doodad_funcs`, `crafts`, ...:
+/// only `skill_req_skills` mentions it), so `SkillData::is_client_sourced_skill` can never admit
+/// it. A plain cast can express the canonical tower interaction, so the generic client-source
+/// check admits this one skill in that context: the canonical
+/// template with its plot, a player casting as itself, and a live guard-tower house target in
+/// the caster's own world. Nothing else is decided here: role, range, tower state, plot and
+/// timing stay with [`check_skill`] / [`begin_plot`], which `use_skill` runs for the cast.
+pub fn is_engraving_cast(
+    server: &GameServer,
+    skill_id: u32,
+    caster: &WorldObject,
+    caster_caster: &SkillCaster,
+    target: &crate::systems::skills::types::SkillCastTarget,
+) -> bool {
+    if skill_id != ENGRAVING_SKILL {
+        return false;
+    }
+    let canonical = server.game_data.systems.skills.skill(ENGRAVING_SKILL);
+    if !canonical.is_some_and(|t| t.plot_id == Some(ENGRAVING_PLOT)) {
+        return false;
+    }
+    if caster.as_player().is_none()
+        || !matches!(caster_caster, SkillCaster::Unit(id) if *id == caster.obj_id())
+        || !target.is_unit_or_doodad()
+    {
+        return false;
+    }
+    let Some(tower) = server
+        .world
+        .world_of(caster)
+        .and_then(|world| world.object(target.obj_id()))
+        .and_then(|object| object.as_house().cloned())
+    else {
+        return false;
+    };
+    is_live_object(server, caster)
+        && is_live_object(server, &WorldObject::from(&tower))
+        && tower_identity(server, &tower).is_some()
+}
+
 /// Reject unauthorized engraving before the stock plot applies visual/channel buffs.
 pub fn check_skill(
     server: &GameServer,
@@ -987,7 +1029,8 @@ pub fn tick_once(server: &GameServer) {
 }
 
 /// The once-a-second participant sweep: the participant buffs, the siege-area snapshot, the
-/// participant seals and the eviction of non-participants. The order matters: the snapshot is
+/// participant seals, the eviction of non-participants and the closed-castle-zone exemption
+/// recheck (`Housing.OpenCastleZonesForParticipants`). The order matters: the snapshot is
 /// rebuilt before the eviction (and the hostility rule) read it. It touches item containers and
 /// the world, so it must never run while the economy operation scope or the housing operation
 /// lock is held; the spawned loop of [`start_tick`] is the only production caller.
@@ -996,6 +1039,10 @@ pub fn participant_sweep(server: &GameServer) {
     super::siege_area::refresh(server);
     super::seals::reconcile(server);
     super::siege_area::evict_non_participants(server);
+    // `Housing.OpenCastleZonesForParticipants`: reuses this cadence instead of a second
+    // periodic pass to catch a siege ending or a roster entry being removed while a
+    // participant stands still inside the zone.
+    crate::world::session::recheck_siege_participants(server);
 }
 
 pub fn start_tick(server: &Arc<GameServer>) {

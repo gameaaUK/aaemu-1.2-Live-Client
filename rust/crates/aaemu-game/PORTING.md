@@ -1488,6 +1488,13 @@ live acceptance remain pending.
 | `Models/Tasks/SaveTask/SaveTickStartTask` | `managers/save.rs` | done (by design) | The periodic save is a Tokio interval instead of a `TaskManager` task (not counted in `GetQueueCount`). |
 | `Utils/{MathUtil, NumericExtensions, Converters/*, DB/HoldablesSchemaCheck}` | `utils/` | done | `Utils/DB/SQLite*` = `data::sqlite`, `Utils/IdManager` = `managers::id`. `SphereCommandUtil` / `QuestCommandUtil`: `services::commands::scripts::{sphere, quest_cmd}`. |
 
+#### Fish finder phase visibility
+
+`DoodadData` retains `doodad_func_groups.model` for the freshwater and saltwater school
+templates (6447 and 6448). The finder checks each live school's current phase for a fish
+school prefab. The chummed and unchummed prefabs both contain fish and birds. The setup and
+expiry phases use an invisible prefab and are omitted from the snapshot.
+
 #### Character rename (`SCCharacterRenamed` 0x05a, WP-AC2)
 
 Rust only: the 1.2 client has no packet or UI that starts a character rename (the only client
@@ -5424,6 +5431,10 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
   store, so no sender is implemented; **capture-pending** for the moderation area
   (`ACCOUNT-SCRESTRICTINFO-1`).
 
+* systems::services (fish finder): The C# loader discarded the phase model and the finder
+  could report a live doodad still in its invisible setup phase. See
+  [fish finder phase visibility](#fish-finder-phase-visibility).
+
 ### Ranking boards (Rust only)
 
 The 1.2 C# never answered `CSRankCharacterPacket` (empty, log-only) and has no `CSRankSnapshotPacket` (0x130, unnamed in the opcode tables, `ranking_packets.rs`). The Rust server answers both from a global store (`systems::social::ranking_manager`, `server.systems.social.ranking`):
@@ -5439,6 +5450,14 @@ The 1.2 C# never answered `CSRankCharacterPacket` (empty, log-only) and has no `
 - **`FamilyIdManager` and family 0.** `characters.family` is 0 for a character without a family. The C# `FamilyIdManager` passes `Exclude = []`, so every start logged "Object ID 0 in DB is less than 1". `IdManagerSpec` now carries the C# `_exclude` list (checked before the first-id warning, as in `IdManager.Initialize`) and `FAMILY_ID` excludes 0. Every other manager keeps an empty list and still warns about ids below its first id.
 - **Orphan tower defense waves.** The shipped `compact.sqlite3` has `tower_def_progs` rows for `tower_def_id` 9, 22 and 33 with no `tower_defs` parent (20 waves). The C# `return`s at the first one; the Rust loader skips them (see the instances section) and now logs one info summary with the count and the distinct parent ids; the per-row line is `debug`.
 - **Client sources not found.** `Configurations/ClientData.json` lists four default sources and array settings merge by index (as in Microsoft.Extensions.Configuration), so a `Config.Local.json` with two sources leaves the last two defaults in place. `ClientFileManager::from_sources` logs a source that does not exist at `info` while at least one source is valid, and at `warn` for each (plus the existing error) when none is. `add_source` itself only logs not-found at `debug`.
+
+### Guard-tower engraving
+
+* systems::housing: The r208022 client sends skill 20866 through `CSStartSkill` to start
+  plot 681. The skill has no ordinary player-source row, so the source gate accepts a player
+  casting as itself on a live guard tower in the same world. The dominion runtime checks
+  roster, expedition, range, tower state and siege timing before the cast starts and checks
+  eligibility again when the plot begins. The authored AnyUnit target type uses this path.
 
 ## Client FeatureSet configuration (Rust only, 2026-11-06)
 
@@ -6312,6 +6331,95 @@ and in NPC wandering / buff remaining times.
   the_calendar_clock_moves_the_siege_area_window,
   a_mounted_non_participant_is_dismounted_before_the_move}` and the config binder test
   `housing::config::tests::siege_evict_non_participants_defaults_on_and_binds_booleans_or_strings`.
+* world::zone_access / systems::housing (siege participant closed-zone access, 2026-11-18):
+  the owner decision flagged above ("whether the castle zones should open for the siege window
+  is an open owner decision") is now a switch, `Housing.OpenCastleZonesForParticipants`
+  (default **false**, keeping the prior behaviour: castle zones are `closed='t'` in the
+  r208022 data and `world/zone_access.rs` evicts every non-GM after 10 s regardless of siege
+  state or roster). When on, `zone_access::siege_participant_exempt` is asked by both
+  `zone_access_allowed` (the explicit-destination checks: portal use, teleport skills, worldgate
+  skills, open-portal skills) and `needs_return` (the walking/zone-change path) before either
+  treats a zone as closed; it exempts a character only while all of these hold at once: the
+  zone's own `zone_group_id` names a `DominionState` (`server.systems.housing.dominions`); that
+  state's `siege` is `Some` and `SiegeState::active_at(now)` (so registration alone during the
+  warmup period before `starts_at` does not exempt); the state's tower
+  `TowerIdentity.instance_id` equals the world instance the check is for (so a player in a
+  different instance of the same template, or a same-named zone key of an unrelated dominion,
+  is not exempted); and `dominion::participants::participant_side` accepts the character for
+  that siege (the one shared "registered participant" rule the buffs, the siege-area eviction
+  and the participant seals already use: a roster entry whose side's expedition is still the
+  character's current `unit.expedition_id`, so a member who left or was kicked is not exempted
+  even though the roster entry itself is never removed). GMs keep the unconditional
+  `access_level >= 100` bypass checked above this rule, unaffected by the switch either way.
+  Continued occupancy after entry is re-evaluated by the same two functions on every zone
+  change (walking, a portal, a forced move) and, for a siege that ends or a roster entry that is
+  removed while a participant stands still, by a new `zone_access::recheck_siege_participants`
+  called from the existing once-a-second participant sweep
+  (`dominion::runtime::participant_sweep`) rather than a second periodic pass; it is a no-op scan
+  while the switch is off. Tests: `world::session::zone_access_tests::siege_participant_exemption::{
+  default_off_still_evicts_a_registered_participant_during_battle,
+  registration_alone_during_warmup_does_not_exempt,
+  registered_attacker_and_defender_enter_and_stay_during_battle,
+  unrelated_nonparticipant_and_unrelated_closed_zone_are_unaffected,
+  expiry_ends_the_exemption_through_the_existing_participant_sweep,
+  roster_removal_ends_the_exemption_through_the_existing_participant_sweep,
+  gm_bypass_is_unaffected_by_the_switch}` and the config binder test
+  `housing::config::tests::open_castle_zones_for_participants_defaults_off_and_binds_booleans_or_strings`.
+  **Capture-pending:** there is still no 1.2 server evidence either way for opening the zones
+  themselves (only the 2014 period-guide wording cited above for the *eviction of
+  non-participants* from the open siege area, a separate rule); this switch only lets an owner
+  who wants the castle interior reachable during the siege turn it on without touching the
+  authored `closed` data.
+* world::zone_access / systems::housing::dominion::declarer_access (declarer closed-zone
+  access, 2026-11-18): the six castle zone groups are authored closed, so a non-GM captain is
+  evicted after 10 s, exactly the length of the genuine camp cast (skill 16918); the
+  participant switch above needs an active siege and cannot apply before one exists. New
+  default-**false** switch `Housing.OpenCastleZonesForDeclarers`. `zone_access::
+  siege_declarer_exempt` asks `declarer_access::permit` (same two call sites as the participant
+  exemption: `zone_access_allowed` for explicit destinations, `needs_return` for standing).
+  Gates, cheapest first: switch; the zone's group has an owned dominion and `tower.instance_id`
+  equals the world instance; guild alive, not the owner, character's current rank has the
+  siege-master policy and not pirate (`declare::{has_siege_master_rank, is_pirate_declarer}`,
+  extracted from `handle_camp_use`, which now calls the same functions); the weekly calendar is
+  enabled and `view_for_declaration` (the declaration's own cycle when one exists, GM clock
+  `calendar.now()`) reports `PERIOD_DECLARE`; the registered tower is live and still the
+  dominion's; only then the item scan. Basis 1 (camp item): no declaration, no unfinished
+  siege (`SiegeStatus != Finished`) on the territory, the guild in no other unfinished siege
+  (`declare::guild_in_unfinished_siege`, the 639 rule), and the character owns an unlocked,
+  not `expired_at` stack of `siege_zones[group].declare_item_id` whose template `use_skill_id`
+  is 16918, in the bag or equipment (what `take_cast_source_item` can take). Basis 2
+  (accepted declaration): `declaration.attacker_expedition_id` is the character's guild, its
+  cycle is the running one, and the character was already admitted on basis 1 for that same
+  `(zone group, cycle)` (`ZoneAccessState::declarer_admitted`, recorded only by a *standing*
+  evaluation whose actual world position (not a stale saved zone id) is in that zone and
+  instance, never by a destination check, and forgotten by `zone_access::update` as soon as
+  the actual position is no longer in a closed zone of that group in the tower's instance, so
+  walking back in needs the item again) because the cast takes the item when it completes
+  (`skill.rs` source-item debit before effects) and `handle_camp_use` records the declaration
+  right after; without basis 2 the captain would be evicted the moment the declaration is
+  accepted. Basis 2 never admits (a destination check is basis 1 only; the declaration has no
+  declarer character, so it cannot identify who cast). The permit ends, and the existing
+  participant sweep (`participant_sweep` -> `recheck_siege_participants`, now also gated by this
+  switch) starts the ordinary eviction timer, on: the declare period ending (the declaration
+  materialises into the warmup siege or is dropped), a GM cancel, item loss/expiry without a
+  declaration, a lost rank or membership, the territory changing hands, or a rival claim /
+  unfinished siege appearing. Warmup and siege are not covered here: from the siege start the
+  participant switch applies to registered members. Locks: the check takes only `dominions`,
+  `expeditions`, one container lock at a time and the player lock briefly (never held across
+  the permit); it takes neither the housing operation lock nor the economy scope, so it cannot
+  invert `handle_camp_use`'s economy -> housing order. A one-tick race remains: between the cast
+  taking the item and `declare` recording the declaration a sweep can start the eviction timer
+  (one stray 287 warning); the timer's next 2 s recheck cancels it. Tests: `world::session::
+  zone_access_tests::siege_declarer_exemption::*` (positive 10 s hold, default off, auction and
+  warmup phases, absent/other-zone/no-skill/expired/locked/banked items, wrong rank/owner/
+  pirate/no guild/left guild, rival declaration, unfinished siege here and elsewhere, stay after
+  the item is taken, loss of item/period/declaration/rank/roster through the sweep, declaration
+  alone and rival declaration, unrelated zone/instance/player, destination checks) and
+  `housing::config::tests::open_castle_zones_for_declarers_defaults_off_and_binds_booleans_or_strings`.
+  **Capture-pending:** no 1.2 server evidence for opening the zones; this is an opt-in
+  deviation. **Design decision to report:** the declaration stores no declaring character, so
+  basis 2 is bound to the character's own admission mark, not to the declaration; another
+  siege master of the declaring guild only stays if it was itself admitted on an item.
 * systems::housing (siege flow audit, 2026-11-10, owner's source vs the code): the owner's
   flow points were checked against the implementation and the 1.2 data. Auction scroll: the
   automatic camp-lot posting (WP-SD1c, `auction_post.rs`) matches "every 3 weeks, starting bid
