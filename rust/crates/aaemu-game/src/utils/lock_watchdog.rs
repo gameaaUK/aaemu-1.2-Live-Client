@@ -544,14 +544,17 @@ mod tests {
 
     #[test]
     fn reentrant_state_allows_same_thread_reentry() {
-        let state: ReentrantState<u32> = ReentrantState::new(&TEAM_LOCK);
+        // Own watchdog domain: the global TEAM_LOCK is shared with parallel
+        // deadlock tests, which can clear the holder between acquire and assert.
+        let domain: &'static WatchedLock = Box::leak(Box::new(WatchedLock::new("reentry test lock")));
+        let state: ReentrantState<u32> = ReentrantState::new(domain);
         let outer = state.lock();
         let inner = state.lock(); // same thread: must not park
         assert_eq!(*inner, 0);
         drop(inner);
-        assert_ne!(TEAM_LOCK.holder.load(Ordering::Relaxed), 0); // outer still held
+        assert_ne!(domain.holder.load(Ordering::Relaxed), 0); // outer still held
         drop(outer);
-        assert_eq!(TEAM_LOCK.holder.load(Ordering::Relaxed), 0);
+        assert_eq!(domain.holder.load(Ordering::Relaxed), 0);
     }
 
     #[test]
