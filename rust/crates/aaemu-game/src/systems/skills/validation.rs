@@ -13,6 +13,7 @@ use crate::systems::economy::inventory::Inv;
 pub(crate) const DOODAD_RANGE_ALLOWANCE: f64 = 15.0;
 /// Extra range for a slave target (large ships are centred far from their hull edge).
 const SLAVE_RANGE_ALLOWANCE: f64 = 40.0;
+pub(super) const RED_DRAGON_EGG_SKILL: u32 = 23_150;
 /// How far above the source and the destination the obstacle ray is cast. This was the Rust/C#-era
 /// height (`+ 1.0` at both ends); 28286101a (2026-10-27) dropped it to feet level to follow the
 /// client's "unit position height", and the feet-level ray then refused casts the 1.2 client
@@ -23,6 +24,42 @@ pub(crate) const OBSTACLE_RAY_HEIGHT: f32 = 1.0;
 
 fn fail(key: &str) -> Result<(), (u8, u32)> {
     Err((skill_result_for_key(key), 0))
+}
+
+/// The egg's authored skill uses Dancing Goddess's Hunt as an effect-level
+/// cost. The bow is required for the whole cast, including its spawn effect.
+pub(super) fn check_red_dragon_egg(
+    server: &GameServer,
+    caster: &WorldObject,
+    target: &Target,
+) -> Result<(), (u8, u32)> {
+    const RED_DRAGON_EGG: u32 = 7056;
+    const READY_PHASE: u32 = 18_936;
+    const DANCING_GODDESS_HUNT: u32 = 29_301;
+
+    let Some(player) = caster.as_player() else {
+        return fail("skill_invalid_source");
+    };
+    let ready = target
+        .as_obj()
+        .and_then(WorldObject::as_doodad)
+        .is_some_and(|egg| {
+            let egg = egg.data();
+            egg.template_id == RED_DRAGON_EGG && egg.func_group_id == READY_PHASE
+        });
+    if !ready {
+        return fail("skill_invalid_target");
+    }
+    let items = server.systems.skills.ext.items();
+    if items.item_count(server, player, DANCING_GODDESS_HUNT) > 0 {
+        return Ok(());
+    }
+    let result = if Inv::of(player).items_count(DANCING_GODDESS_HUNT, -1) > 0 {
+        skill_result::ITEM_LOCKED
+    } else {
+        skill_result_for_key("skill_need_reagent")
+    };
+    Err((result, DANCING_GODDESS_HUNT))
 }
 
 /// Item-caster tags belong to the owned item's server-side template, never the wire hint.
@@ -303,6 +340,9 @@ pub(super) fn check(
     target: &Target,
 ) -> Result<(), (u8, u32)> {
     let template = &skill.template;
+    if template.id == RED_DRAGON_EGG_SKILL {
+        check_red_dragon_egg(server, caster, target)?;
+    }
     // Like the other cast restrictions, this also applies to administrators. A GM's
     // cooldown override does not grant permission to use forbidden tags.
     if caster.as_player().is_some()
@@ -326,6 +366,22 @@ pub(super) fn check(
             .is_some_and(|doodad| {
                 let d = doodad.data();
                 d.template_id == 4499 && d.func_group_id == 10_996
+            })
+    {
+        return fail("skill_invalid_target");
+    }
+    // Leave Burnt Castle Armory also applies Return directly. It is offered on the
+    // entrance exit and on the rear exit only after skill 18024 reveals it.
+    if template.id == crate::systems::instances::indun::ARMORY_EXIT_SKILL
+        && !target
+            .as_obj()
+            .and_then(WorldObject::as_doodad)
+            .is_some_and(|doodad| {
+                let d = doodad.data();
+                matches!(
+                    (d.template_id, d.func_group_id),
+                    (3673, 8794) | (4923, 12257)
+                )
             })
     {
         return fail("skill_invalid_target");
@@ -376,7 +432,13 @@ pub(super) fn check(
         let Some(buff) = server.game_data.systems.skills.buff(id) else {
             continue;
         };
-        if !template.source_stun && (buff.stun || buff.sleep || buff.knockdown) {
+        // The ship's "Anchor Lowered" and "Anchor" statuses use the generic stun
+        // flag. Only the anchor and ship utilities can bypass these two statuses.
+        let anchored_utility = matches!(id, 615 | 1983)
+            && caster.as_slave().is_some()
+            && matches!(skill.id, 13608 | 13609 | 14766 | 17649 | 20704);
+        if !template.source_stun && !anchored_utility && (buff.stun || buff.sleep || buff.knockdown)
+        {
             return fail("skill_cannot_cast_in_stun");
         }
         if buff.blank_minded && !template.source_stun {
@@ -386,13 +448,13 @@ pub(super) fn check(
     // A skill cast from a corpse (`source_dead`, e.g. an `OnDeath` np_skill such as Muddy
     // Sarracenia's seed plot 11478) is aimed at the dying caster itself; its `target_alive`
     // flag describes the plot's later targets, so the corpse target is not held to it.
-    let corpse_self_cast = template.source_dead
-        && target
-            .as_obj()
-            .is_some_and(|o| o.obj_id() == caster.obj_id());
+    // Harpoon Bomb and Deadly Toxin Shot start plots 355 and 356 on the living operator.
+    // Their corpse-only flag does not describe the initial self target.
+    let scripted_self_cast = (template.source_dead || matches!(skill.id, 17737 | 17738))
+        && target.as_obj().is_some_and(|o| o.same(caster));
     if let Some(target_hp) = target
         .as_obj()
-        .filter(|_| !corpse_self_cast)
+        .filter(|_| !scripted_self_cast)
         .and_then(|o| o.with_unit(|u| u.unit().hp))
     {
         if target_hp <= 0 && template.target_alive && !template.target_dead {
@@ -410,6 +472,10 @@ pub(super) fn check(
         if target_hp > 0 && template.target_dead && !template.target_alive {
             return fail("skill_target_alive");
         }
+    }
+    if crate::systems::vehicles::slaves::ship_repair_target_at_full_health(server, skill.id, target)
+    {
+        return fail("skill_urk_target_health_less_than");
     }
     if template.target_only_water && !target_in_water(server, target) {
         return fail("skill_invalid_location");

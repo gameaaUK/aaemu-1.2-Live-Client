@@ -1294,13 +1294,14 @@ fn portal_zone_check(
     c: &crate::world::PlayerRef,
     skill_object: Option<&SkillObject>,
 ) -> Option<u8> {
-    let (access, district, faction, instance) = {
+    let (access, district, faction, instance, zone_id) = {
         let d = c.data();
         (
             d.access_level,
             d.return_district_id,
             d.unit.faction_id,
             d.unit.transform.instance_id,
+            d.unit.transform.zone_id,
         )
     };
     if access >= 100 {
@@ -1315,6 +1316,14 @@ fn portal_zone_check(
         let destination = match data.effect(kind, id) {
             Some(EffectTemplate::Special(s)) if s.special_effect_type_id == 25 => {
                 if s.value1 > 0 {
+                    if crate::systems::instances::indun::is_armory_exit(
+                        template.id,
+                        s.value1 as u32,
+                        instance,
+                        zone_id,
+                    ) {
+                        destination_instance = crate::models::character::DEFAULT_INSTANCE_ID;
+                    }
                     crate::systems::npcs::portal::world_gates_by_id(server, s.value1 as u32)
                         .cloned()
                         .or_else(|| {
@@ -2324,6 +2333,14 @@ pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
     let player = caster.as_player().cloned();
     let caster_t = Target::Obj(caster.clone());
     let target_self = &ctx.target;
+    // Serialize the egg's readiness check, phase change, spawn and bow
+    // consumption. A second cast can finish after the egg has closed.
+    let egg_cast = t.id == super::validation::RED_DRAGON_EGG_SKILL;
+    let _egg_operation = egg_cast.then(|| server.systems.economy.operation_scope());
+    if egg_cast && super::validation::check_red_dragon_egg(server, caster, target_self).is_err() {
+        skill.state().cancelled = true;
+        return;
+    }
     let selection = SkillTargetSelection::from_raw(i64::from(t.target_selection));
     // Native 1.2 sub_398A01B0 attribute 3 / sub_39420B30: radius is in meters.
     let area_radius = apply_skill_modifiers(
@@ -2438,6 +2455,20 @@ pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
         }
     }
     if t.target_area_count > 0 && possible.len() > t.target_area_count as usize {
+        if caster.as_npc().is_some()
+            && t.target_type == SkillTargetType::SelfTarget as i32
+            && t.target_area_radius > 0
+            && t.effects.is_empty()
+        {
+            // Encounter signals such as Raise Calleil's Water have no unit effects.
+            // Reserve their limited area slots for props that respond to the signal.
+            let npcs = server.systems.skills.ext.npcs();
+            possible.retain(|target| {
+                target
+                    .as_obj()
+                    .is_some_and(|object| npcs.accepts_doodad_skill_hit(server, object, t.id))
+            });
+        }
         let mut with_d: Vec<(f32, Target)> = possible
             .into_iter()
             .map(|p| (distance_to(server, &p, target_self, false), p))

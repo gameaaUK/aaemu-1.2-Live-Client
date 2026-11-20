@@ -1,8 +1,10 @@
 # aaemu-game porting status
 
 Reference: `AAEmu.Game` at upstream `develop` 6e2f40734 (1.2 client, `client_12_r208022`).
-Status: **done** = ported for its current C# scope, **partial** = only what the lobby / world
-entry / movement path needs, **todo** = not started.
+This file records port decisions and their follow-ups. In the original port tables, **done**
+means the C# scope was ported, **partial** means the port covered the lobby, world entry, or
+movement path, and **todo** means work had yet to start. For open work against the 1.2 client,
+see the [feature backlog](../../../FEATURE-GAP-TASKS.md).
 
 Layout rules, the object model API and testing conventions: `CONTRIBUTING-PORT.md`.
 
@@ -1415,7 +1417,7 @@ Rules (all **INFERRED** from the client decompile; no 1.2-server capture):
 | `CSMoveUnitPacket` vehicle branches (ship request, vehicle, mate xp, riding, standing on objects) | `systems/vehicles/movement.rs`, `world/session.rs` | done | Ship-deck support accepts the actor standing flag independently of the movement header, preserving valid GC-relative positions and the current-parent sentinel during controller updates. This corrects the mirrored C# header-only attachment test; clearing both support flags still disembarks. A unit no longer hanging (`HangingFromObject` unset) loses its sticky parent unless it is boarded on a transfer. Mate-movement authority is enforced in `world::session::move_unit` (only the character itself or its owned mate may submit unit motion), before `on_mate_unit_move`. |
 | `BaseUnit.GetDistanceTo` for shipyard targets (skill range check, `Skill.cs` `max_range`) | `systems/skills/geometry.rs` (`distance_to`), `systems/vehicles/shipyards.rs` (`shipyard_radius`) | deviation | **Deviation:** the C# measured skill range to the shipyard's center point (shipyard models are prefab models without an actor radius, so `ModelSize` was 0), which made the shipyard build skills (`min_range 0`, `max_range 4`) unusable anywhere but the exact center of a drydock ("Target is too far"). The Rust subtracts the shipyard template's `build_radius * Scale`, like the house `GardenRadius` rule. |
 | Mate / slave / transfer / shipyard C2G and G2C packets | `systems/vehicles/packets.rs` | done | 18 C->S, 16 S->C (byte-exact tests). `CSChangeSlaveTargetPacket` has no 1.2 opcode (0xfff). |
-| `CSSpawnSlavePacket` 0x02e | `systems/vehicles/{packets,slaves}.rs` | done / entry point UNKNOWN | The C# only logged the packet. The 1.2 client sends it from its placement-preview click handler (`FUN_393459b0` <- `FUN_394d31a0` <- `FUN_394d8c70` <- `FUN_39366480`, when the previewed kind `+0x48` is 8); which item/UI enters that mode is UNKNOWN (capture-pending). The Rust synthesizes the item-use cast the client sends for a summon item: `itemId` must be the sender's inventory `SummonSlave` item whose template's `slave_id` is the packet's `slaveId` (missing / foreign / wrong-template / zero items start no cast and only warn), and the cast is the item's `use_skill_id` with a `SummonPos` position target at the client position / `zRot` plus an internal `SkillObject::Unk5(hideSpawnEffect)` marker. It runs through `handlers::start_skill` -> `skill::use_skill`, so every item-cast gate applies (ownership, item-only skill, `item_use_zone_allowed` 440 / zone tag 58, actability, dead / stunned / swimming, cast time and interrupt, cooldown / GCD, reagents, item consumption). The `SpawnSlave` effect sees the marker and validates the placement with `validated_client_spawn` (the client yaw and the 1.2 10 m land rule); the spawn itself still runs `create_for_owner`, so the active-vehicle replacement, repair, item-update (once) and one-active checks are exactly the item path's. Placement refusals answer `SlaveSpawnErrorInvalidArea` 583; the 1.2 full placement check answers `SLAVE_SPAWN_SHIP_NEED_MORE_SPACE` 100. Tests: `csspawnslave_spawns_at_the_client_position_and_commits_once`, `csspawnslave_refuses_dead_stunned_and_cooldown_senders`, `csspawnslave_refuses_a_zone_banned_item`, `csspawnslave_refuses_a_far_high_or_wrong_surface_spot`, `csspawnslave_boat_on_water_spawns_on_the_surface`, `csspawnslave_refuses_a_hull_box_blocked_spot_with_100`, `csspawnslave_without_an_owned_matching_item_spawns_nothing`, `csspawnslave_keeps_the_item_path_one_active_vehicle_refusal`, `a_refused_land_summon_keeps_the_old_vehicle_and_binding`, `an_ownerless_spawn_at_a_cliff_skips_the_item_height_rule`, `a_client_placement_over_the_sea_floor_is_refused`. |
+| `CSSpawnSlavePacket` 0x02e | `systems/vehicles/{packets,slaves}.rs` | done / entry point UNKNOWN | The C# only logged the packet. The 1.2 client sends it from its placement-preview click handler (`FUN_393459b0` <- `FUN_394d31a0` <- `FUN_394d8c70` <- `FUN_39366480`, when the previewed kind `+0x48` is 8); which item/UI enters that mode is UNKNOWN (capture-pending). The Rust synthesizes the item-use cast the client sends for a summon item: `itemId` must be the sender's inventory `SummonSlave` item whose template's `slave_id` is the packet's `slaveId` (missing / foreign / wrong-template / zero items start no cast and only warn), and the cast is the item's `use_skill_id` with a `SummonPos` position target at the client position / `zRot` plus an internal `SkillObject::Unk5(hideSpawnEffect)` marker. It runs through `handlers::start_skill` -> `skill::use_skill`, so every item-cast gate applies (ownership, item-only skill, `item_use_zone_allowed` 440 / zone tag 58, actability, dead / stunned / swimming, cast time and interrupt, cooldown / GCD, reagents, item consumption). The `SpawnSlave` effect sees the marker and validates the placement with `validated_client_spawn` (the client yaw and the 1.2 10 m land rule); the spawn itself still runs `create_for_owner`, so the active-vehicle replacement, repair, item-update (once) and one-active checks are exactly the item path's. Basic placement refusals answer `InvalidLocation` 215 (583 describes a cargo-loaded vehicle recalled from a particular spot); the 1.2 full placement check answers `SLAVE_SPAWN_SHIP_NEED_MORE_SPACE` 100. Tests: `csspawnslave_spawns_at_the_client_position_and_commits_once`, `csspawnslave_refuses_dead_stunned_and_cooldown_senders`, `csspawnslave_refuses_a_zone_banned_item`, `csspawnslave_refuses_a_far_high_or_wrong_surface_spot`, `csspawnslave_boat_on_water_spawns_on_the_surface`, `csspawnslave_refuses_a_hull_box_blocked_spot_with_100`, `csspawnslave_without_an_owned_matching_item_spawns_nothing`, `csspawnslave_keeps_the_item_path_one_active_vehicle_refusal`, `a_refused_land_summon_keeps_the_old_vehicle_and_binding`, `an_ownerless_spawn_at_a_cliff_skips_the_item_height_rule`, `a_client_placement_over_the_sea_floor_is_refused`. |
 | `SpawnEffect` slave dir ids (`PosDirId` / `OriDirId`) | `systems/vehicles/effects.rs` | done / partial | Dir 1 = relative to the effect target (a position target falls back to the caster as the NPC branch does), dir 2 = relative to the caster; the position is `relative unit position + AddDistanceToFront(pos_distance)` along `relative unit yaw + pos_angle` (the C# slave branch moved along the caster's rotation; unlike the NPC branch's absolute `PosAngle`), and the orientation is the orientation-relative unit's yaw + `ori_angle`. Every 1.2 slave `spawn_effects` row uses pos dir 1/2 and ori dir 1/2/3; ori dir 3 and `mate_state_id` have no evidenced slave meaning (UNKNOWN), so they keep the caster-relative orientation / are ignored and are logged once. The C# `PosDistance = 2` default and the doubled roll / pitch are unchanged. Gated real-data test: `real_spawn_effect_slave_dirs_and_templates`. |
 | `CSTurretStatePacket` 0x036 (turret / cannon aim) | `packets/c2g_misc.rs`, `systems/vehicles/slaves.rs` (`set_turret_state`), `world/unit_state.rs`, `systems/npcs/npc/packets.rs` | deviation / capture-pending | **Deviation:** the C# `CSTurretStatePacket.Read` only logged the three fields and `Unit.ModelPosture` always wrote pitch/yaw 0, so no client ever saw a crewed cannon turn. The Rust decodes `bc unitId, f32 pitch, f32 yaw` (1.2 client writer `397c7640`), accepts it only from a character attached to any seat of the slave named by `unitId`, stores it on that slave and relays the same values to the other players in range as `SCUnitModelPostureChanged` 0x103 posture type 8 (`u8 type, bool isLooted, f32 pitch, f32 yaw`; client reader `397bda20` -> `397b1df0` applies it through `390bdec0`). A viewer that arrives later gets the stored aim in the slave's `SCUnitState` posture block. The server clamps the model-frame radians to the slave's `vehicle_models` turret limits before storing / relaying (degrees -> radians, and a full-circle yaw wraps into +/-pi like the client's key aim); a non-numeric limit (the text `'f'` the real rows store in `turret_yaw_angle_max`) is no limit, and a reversed window is sorted instead of panicking; it ignores a slave whose model is not a `VehicleModel` (the client only sends turret aim for a `VehicleUnitModel`, `FUN_390b3750`). The 1.2 client itself sends `CSTurretState` at most once per 200 ms and only when the aim changes (`39356990`: `DAT_3a169940 + 200 <= now`), and the server additionally never relays an unchanged aim and delays a changed aim that arrives less than 150 ms after the last relayed one for that slave; the newest aim is always stored on the slave at once (a late viewer's `SCUnitState` reads it) and the slave tick relays a pending aim once the window ends, so a final update inside the window is not lost. The stored aim is not cleared when the gunner leaves the seat, so late viewers keep seeing the last posture (as the two-client live run showed). **Capture-pending (S12):** the 1.2 *server* side is not proven. Capture with two clients: A mans a ship cannon (GM `/slave spawn 22` spawns a hull with eight cannons; `/slave spawn 25` a ground cannon) and pans / fires while B records 0x103; confirm whether the original server relays the aim, the packet's unit id (cannon child vs hull vs gunner), whether the gunner also receives the echo, that the angles are model-local radians and whether the original server clamps them, and whether a passenger seat (tank gunner, point 2) is a valid aim path. Record the result here and in the S12 research. |
 | `SpawnEffect` Mate branch | `systems/vehicles/effects.rs:44-49` | no reachable content | The `BaseUnitType::Mate` arm only breaks. Four `spawn_effects` rows reach it: 1986 and 1998 (NPC skill 23588, monster summon), 2014 (skill 24045 "walking pet summon", cow 9323, no item uses it) and 2245 (horse 3599, no skill uses it). None is player-reachable in the shipped data, so the arm stays empty (score 2; do not reopen). |
@@ -1950,6 +1952,18 @@ the dead NPC after `DoDie` cleared them (`OnDamageReceived` runs after `ReduceCu
 is no longer mirrored (see "Known deviations", dead NPC returned and healed).
 
 ## Known deviations from the C#
+
+* systems::vehicles / skills (ship interactions, 2026-11-19): recall stops publishing
+  hull motion and releases the deck rider into world-space before starting the
+  native portal effect. The hull's viewers receive the effect, and the owner
+  receives the removal notice. Dry terrain blocks steering and permits throttle
+  back toward the water. Repair points follow the ship's exact HP bands, and
+  repair skills refuse full health before taking resources. The server allows
+  the telescope and Owner's Mark through the two anchor statuses while continuing
+  to enforce ordinary combat stuns. The portable harpoon plots (355/356) start
+  on the living operator and keep their equipped-cannon requirements. The
+  [r208022 client data patch](../../LIVE-TESTING.md#r208022-ship-skill-data)
+  updates client prechecks for those skills and the cannon pickup.
 
 * systems::social (blocked users): `CharacterBlocked` was stored and sent at login but never
   read, so a blocked player could still whisper, invite (party / raid / area, expedition,
@@ -3012,7 +3026,7 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
   signatures, CONTRIBUTING-PORT section 3; every server-side
   `SCTeleportUnit` sender —
   same-instance portal, NPC teleporter, dominion headquarters / siege area, instant game,
-  GM `/move` / nudge / sphere / jail, move-guard correction, deck standers, skill displacements
+  GM `/move` / nudge / sphere / jail, move-guard correction, skill displacements
   — and `SCNaviTeleport`), so neither a same-zone teleport nor a client that never answers
   `CSTeleportEnded` can leave the trade open. The server also runs the client's own
   `UpdateTradeChecks` (`FUN_394fd9a0`) every 1000 ms (`trade::check_running_trades`, started by
@@ -3681,6 +3695,22 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
 * systems::instances / systems::social (RPA-09 temporary factions): duel Red / Blue team and battlefield corps factions are temporary. `UnitBase::faction_temporary` marks them, `SCUnitFactionChangedPacket.temp` is `true`, and they skip `Character.SetFaction`'s housing update, guild kick and party removal. `db_character::persisted_faction` writes the origin faction, so an autosave, logout or crash during a duel / battlefield never stores the temporary faction; the faction is also restored on duel end, battlefield leave and departure/save (`world::session::save_and_remove_from_world`). A duel applies the same temporary faction to each participant's active mates and owned slaves and restores it with the owner's (they copy the owner's faction at spawn and are not covered by `Character.SetFaction`). Tested by `duel::tests::temporary_team_factions_keep_guild_and_restore`, `disconnect_during_a_duel_restores_the_origin_faction`, `mate_and_slave_follow_the_duel_faction_and_get_it_back`, `instances::flow_tests::battlefield_entered_requires_actual_instance_and_subscribes_kills_once` and `db_character::tests::a_temporary_faction_is_never_persisted`.
 * systems::instances (tower defense): the C# command only sent packets to its caller and hard-coded zone group 5. The Rust runtime reserves controller positions from the existing NPC JSON by compact spawner membership; these controllers no longer spawn permanently. Manual controls affect the caller's instance/group. Automatic schedules validate every selected event at startup. Orphan waves/targets no longer truncate later valid rows. Kill notifications use only `DoDie`, deduplicate the NPC handle and retain id-reuse semantics. Timers use monotonic real seconds; `tod` uses the accelerated game clock, whose epoch-derived game day also gates `tod_day_interval` (a restart keeps the day parity and does not replay an event whose `tod` already passed before the boot; see the `TimeManager` deviation). Spawn effects carry explicit event ownership for cleanup even when Unit.OwnerId is zero. Unsupported `DoodadAlmighty` kill targets and spawner templates without authored positions remain unavailable rather than being synthesized (the rift waves, group sites and victory follow-ups are in the next entry).
 * systems::instances (tower defense, rift waves; observed with player bots on Crimson Rift, definition 3): the waves never reached their target and most definitions could not run.
+  * **Wave notices.** The r208022 client uses a zero-based `SCTowerDefWaveStart`
+    index to select the localized notice. In Hasla, sending index 5 displayed the
+    sixth wave's notice, index 0 displayed the opening wave's notice, and index 12
+    displayed the announcement for the final boss. The runtime converts its
+    one-based wave number when sending the notice. The lifecycle test checks the
+    wire indices for the first two waves.
+  * **Hasla wave placements.** Definition 12's controller skills call 36 world
+    placement IDs. They were missing at runtime because the existing scorpion
+    and Yaksa locations were registered as regular spawns. The five timed
+    combat waves now get 5, 5, 5, 5, and 10 strong scorpions through those IDs.
+    The six Yaksa sites produce two captains and two expedition leaders each,
+    using the compact Yaksa spawner population of four. The assignment of IDs
+    to sites within each wave is inferred from the matching placement counts
+    and NPC templates in the 1.2 data. The positions come from the shipped
+    spawn file. The real-data readiness test checks all 36 IDs and the Yaksa
+    population against the live event definitions.
   * **AI settling cancelled the wave plot.** The rift summoners (`AiKind::Flytrap`, ai file 18) cast their wave plot as their `OnSpawn` skill (every 2 s, 25 tickets, `SpawnEffect` of the wave monsters). The AI walks `Spawning` -> `RunCommandSet` -> `Idle` -> `HoldPosition` within that time and the C# `Idle`/`HoldPosition` `Enter` call `InterruptSkills` (the Rust behaviors mirror them), which cancels the plot before the first tick. `ai/behaviors.rs` `interrupt_unless_event_controller` skips the interrupt for NPCs the running event owns (`tower_def::owns_npc`); every other NPC is interrupted as before.
   * **`SpawnEffect` at a plot location.** The plots place the wave monsters through a plot `Location` target (`PlotTargetUpdateMethod` RandomArea, 15 m ring, 500 m above the landing point). The C# spawner reads the target's transform; the Rust bridge used the caster as stand-in for a position target, so the monsters appeared on the summoner. `npcs/bridges.rs` `spawn_effect` now spawns at the position (`SpawnManager::get_npc_spawner_at_pos`), on the ground below it for non-flying templates (`ground_level_for`).
   * **Rift flight speed.** `Data/Path/razlomPPZden1-3.path` (the rifts' fly-in, ai 17) had no `Speed` action, so the path walker used the 1.0 m/s default and a rift needed 14+ minutes for its ~800 m although the first wave starts after 170 s (`tower_defs.first_wave_after`). The three files now start with `Speed|x|y|z|5` (same x/y/z as the first point): about 155-165 s, so the target reaches its stand before wave 1. The retail speed is not in the data; 5 m/s is derived from path length / `first_wave_after`.
@@ -4480,7 +4510,10 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
    `MainWorldPosition`: this is the C# `Return.cs` TODO behaviour and the single recorded
    deviation (retail's fallback rule is UNKNOWN). Retail resolves a Return gate in the caster's
    own world (instance worlds ship their own `return_point.g`) and never falls back to the main
-   world.
+   world. The 1.2 Armory's two interactive exits deliberately use skill 15667 and gate
+   320 to leave zone 236 for the exterior in zone 257. This cast requires one of the
+   authored interactive doodad phases and uses dungeon leave cleanup, with closed-zone
+   checks against the exterior before casting and moving.
    The C# closed-zone check of `Return` / `OpenPortal` (`Skill.cs`, inline) is ported as
    `portal_zone_check` (`systems/skills/skill.rs:928-1029`): for access level < 100 it resolves
    the same destination the effect would use (world gate, district return point or private
@@ -5080,15 +5113,15 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
   Pavitra's Spirit 10393, Arcane Soul 13725, Century Root 7152, the three Alliance
   Quartermasters 13649/13652/13663 and the five capital Arena Managers 13792). A global rule
   emptied the two mall worlds and removed those `main_world` NPCs. `instance_library` is
-  excluded too: its activating indun action is `IndunActionNpcSpawner`, which only logs in the
-  C# and here, only 3 of its 49 'f' spawner ids carry a `game_schedule_spawners` binding, and
+  excluded too: only 3 of its 49 'f' spawner ids carry a `game_schedule_spawners` binding, and
   no `npc_spawner_spawn_effects` / `quest_components.npc_spawner_id` row names the other 46, so
   skipping would leave the whole dungeon without its 143 all-'f' rows. The `'f'` part of the
   rule is direct in Sharpwind (its event spawners are activated by `NpcSpawnerSpawnEffect`
   skills that name the spawner id, e.g. Vera's death effect 24094 -> 94694, which is tested);
-  the other instance worlds mark the skipped rows `비활성_...` ("inactive") but their indun
-  scripts are not implemented yet (`IndunActionNpcSpawner` only logs), so skipping keeps them
-  dormant instead of standing in the instance until those scripts arrive. That retail also
+  the other instance worlds mark the skipped rows `비활성_...` ("inactive"). Dungeon spawn actions
+  activate the placements named by their effects, such as the Sanctuary of Darkness chest in
+  Serpentis. The Library Defense boss-death action references spawner 136935, which has no shipped
+  placement. Other inactive rows stay dormant until their own triggers run. That retail also
   starts these spawners inactive is **Inferred** (no 1.2 server capture). Caveat for later:
   `instance_training_camp`'s Red/Blue Army Defense Cannons 13347/13348 (4 rows),
   `instance_burntcastle_armory`'s Bloodhand Watcher 3086, `instance_nachashgar`'s Jehsen 14413
@@ -5119,6 +5152,21 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
   `real_data_start_active_rule_counts_per_world` and
   `real_data_open_worlds_keep_inactive_at_start_npcs` (guards the mall vendors and the
   `main_world` quest givers).
+* systems::npcs (Red Dragon's Egg, Karkasse Ridgelands): fake use 2583 on doodad 7056 starts
+  skill 23150. Compact skill effect 25658 consumes one Dancing Goddess's
+  Hunt (29301) and advances the egg from phase 18936 to 18937. Effect 26027
+  activates level spawner 120194. The main-world placement registers NPC
+  12411 under that event spawner at its existing position. The server checks
+  the ready egg and the bow when starting the cast and before applying its
+  effects, so only the first successful cast pays and starts the encounter.
+  Phase 18937 keeps its authored cooldown of about three real days while the
+  server runs. The final respawn timer is currently in memory. A restart
+  recreates the egg. The phase notice uses the nearby-object broadcast because
+  the 1.2 phase has `is_msg_to_zone=false`.
+  Trion's 2.9 Build 9.0 introduced fixed Wednesday and Saturday Karkasse spawns.
+  The publisher's 2022 schedule lists Red Dragon's Keep as a raid instance.
+  [Archived Trion patch notes](https://archeage.fandom.com/wiki/Updates#ArcheAge_Version_2.9_Build_9.0_-_Part_II_-_The_Blue_Salt_Festival)
+  [Publisher's 2022 schedule](https://store.steampowered.com/news/posts/?appids=304030&enddate=1652889645&feed=steam_community_announcements)
 * systems::npcs (Kroloal Cradle scripted data, 2026-11-12): the 1.2-era spawn files held only
   the start placements, so the dungeon's scripted waves never appeared (the skills'
   `NpcSpawnerSpawnEffect` / `NpcControlEffect` lookups found no spawner / tag target) and the
@@ -5804,6 +5852,13 @@ and in NPC wandering / buff remaining times.
 * systems::economy: mail — opening a mailbox re-sends a "got mail" per unread received
   mail; FinalizeForBidFail still uses AucOffFail; receiver lookup is case-sensitive.
   The old return failure and sender unread-count bug are corrected below.
+  The first recipient read or successful attachment claim sends
+  `SCMailReceiverOpenedPacket` to the online sender. A receipt carries the same
+  open time as the stored mail row. Deletion, return and terminal expiry send
+  `SCMailRemovedPacket` for the sender's row. On return, that update precedes
+  `SCGotMailPacket` for the returned letter in the inbox. Client r208022 handlers
+  `FUN_391dad60` and `FUN_391db100` dispatch `OnMailReceiverOpened` and
+  `OnMailRemoved` respectively.
 * `systems::instances`: `RegisterIndunEvents` runs in the `Dungeon` constructor and again in the loader, so every indun event handler is subscribed twice; a dungeon kill raises `OnUnitKilled` (and the victim's `OnDeath`) in `PostUpdateCurrentHp` and again in `DoDie` — NPC-killed action chains run four times; `IndunEventDoodadSpawneds.UnSubscribe` adds the handler (`+=`); `AreaClearTick` stops at the first cleared room (`return`); a new dungeon verifies the requirements twice (the entry item is consumed twice) and the creator gets `SCProcessingInstancePacket` twice; `Transform.CloneDetached(character)` / `MainWorldPosition.Clone()` fire `OnZoneChange(0, zone)` (the instance zone chat is never left); `ApplyWorldSpawnPosition` stores the spawn rotation in degrees; leaving an instance sends the (radian) return rotation through `DegToRad` again and `SCLoadInstancePacket` names `MainWorldPosition.WorldId`; `DestroyDungeon` removes the players from the instance without moving them out; `InstantGame.RemovePlayer` looks the corps lists up by 0 / 1 instead of the faction ids (never cleaned); `AddScore` always sends `Corps1` / `score2 = 0`; the kill packet's victim count is the victim corps' kills; entering a battlefield set the corps faction through `Character.SetFaction`, which kicked guild members of another mother faction from their guild and party (no longer mirrored: the corps faction is temporary, see the RPA-09 deviation above); offline queue applicants are never pruned (`CharObj` is never null); `RemoveGame` leaves the game in the queue list; battlefields.json loops stop (`return`) at the first orphan row.
 * systems::housing (2026-10-31, placement validation): the server now applies the original
   1.2 client's builder checks to `CSCreateHouse` (`ops::build` -> `placement::validate_house`),
@@ -6900,11 +6955,19 @@ Additional world-side fixes from the same audit:
   the fish onto the seabed. Direct character damage to owned FISH NPCs requires the character
   owner and the loaded fishing exception tag; this conservative FISH-specific rule does not
   infer generic creator/skill-tag exception semantics. Buff caster identity remains the fish.
-* Sport-fish movement now uses its authored skill controllers exclusively. Between controllers,
-  FISH NPCs stop without changing position or heading. The former experimental C# override
-  added continuous movement toward global 10,000-metre offsets (including horizontal drift
-  for Dive), beyond the 1.2 Carp's bounded relative endpoints. Regular and real-data tests
-  cover cue pauses, controller ownership, subsequent heading and ordinary NPC movement.
+* Sport-fish movement uses its skill controllers. The hooked fish's side swims and slack
+  moves are measured relative to the angler. Reel offsets pull toward the rod and raise the
+  fish toward the surface. Side swims and dives use the 1.2 plot offsets of 2 m and 8 m as
+  depths below the water surface. The 30 m cast range bounds additional line payout, with
+  existing slack preserved when the angler moves. Jumps use the same range limit and
+  finish near the surface. These are server approximations of hooked-fish motion.
+  Swim packets include vertical velocity and the swimming stance.
+  Between controllers, FISH NPCs keep their position and heading. Landing retains its plot.
+* Freshwater and saltwater schools anchor their School of Fish clout to the school doodad.
+  The 1.2 rows set `use_origin_source`, which previously let the server pick a nearby ship
+  fitting as the origin and attach the buff area to the moving ship. Phase cleanup now
+  removes the school-owned trigger on expiry. Tests cover chumming near a fitting, sailing
+  away and back, and expiry with the angler still inside.
 * Ship replication preserves the physical quaternion instead of rebuilding it through the
   legacy Euler conversion, including mixed yaw/tilt and positive-W packet reconstruction.
   Solid hull and bottom boxes use transformed authored collision-proxy bounds independently
@@ -7711,8 +7774,11 @@ two bots before the fix (a foreign `Mount` caster, an NPC-only skill and a far d
   `ItemSkillHooks::take_cast_source_item` (see the 2026-10-30 section below): the item is
   checked and taken under one container lock before the result, and a cancelled effect refunds
   it. Plot-only item skills verify the same owned item before the plot runs.
-- **SavePortal creation.** `SpecialEffect` 30 `SavePortal` only records a new book entry when the
-  casting skill pays a reagent (`skill_reagents` or an effect-level `consume_item_id` /
+  - **SavePortal creation.** The native r208022 Record dialog opened by a lit house fireplace
+    sends 11215 with the owned Teleport Book (4045) as its caster. The book's normal use
+    skill is 11216. The item-cast handler accepts 11215 for that book only on a self cast
+    with a new-entry `SavePortalInfo`. `SpecialEffect` 30 `SavePortal` only records a new
+    book entry when the casting skill pays a reagent (`skill_reagents` or an effect-level `consume_item_id` /
   `consume_source_item`). Skill 16841 "Editing Location in Teleport Book..." has no reagent and
   may only rename an existing portal of the character; 11215 pays its `skill_reagents` Memory
   Ink, and 16387 pays an effect-level Memory Ink taken atomically by the effect and only when
@@ -8214,15 +8280,15 @@ at the cast start, through `skills::validation::check` (both `Skill.Use` and `Sk
 before the mount/rider branch of `CSStartSkill` for player casters:
 
 - `DoodadFuncConsumeChanger` (trade-pack storage, Hang Fish, Store Fish in Water Tank, tic-tac-toe):
-  the equipped `slot_id` item missing -> `SCErrorMsg(UNKNOWN_ITEM 213)`; an item not in
-  `doodad_func_consume_changer_items` -> `SCErrorMsg(STORE_INVALID_ITEM 87)`.
+  the equipped `slot_id` item missing -> the skill result `skill_urk_equip_item` (69); an item
+  outside `doodad_func_consume_changer_items` -> `INVALID_TARGET` (34).
 - `DoodadFuncRemoveItem`: the bag must hold `item_id` x `count`.
 - `DoodadFuncBuyFish` / `DoodadFuncConvertFish`: the backpack slot must hold a pack ->
   `SCErrorMsg(STORE_BACKPACK_NOGOODS 361)`.
 - `DoodadFuncPurchase` / `DoodadFuncRecoverItem` stay effect-time only: their reasons (bag space,
   ownership) were not shown to be cast-start checks.
 
-The refusal result is `NEED_REAGENT` (0x24) with the item template id as its value where one is
+For the remaining item gates, the refusal result is `NEED_REAGENT` (0x24) with the item template id as its value where one is
 known; the 1.2 client's result handler (`FUN_39390900`) names that item for 0x24. **Inferred:** the
 10.x zone decompile (`x2game-dev_dedicate.dll.c`) contains only the `DoodadFuncConsumeChanger`
 descriptor loader and factory (2841893-2842045 and 2605824-2606182) and no use / can-use check, so
@@ -8265,9 +8331,9 @@ consumer was not located; the 1.2 ordering/result is therefore not proven there.
   (rider 12815) were refused with result 20 and no visible error after the rider had walked up
   to the mount. The check and `UnitSkillState.moving` are removed; the template field stays
   loaded. Walk mode is client state.
-- ConsumeChanger refusals now carry the first accepted `doodad_func_consume_changer_items` id and
-  BuyFish carries the func's fish item id as the `NEED_REAGENT` value (they were 0), so the 1.2
-  client's item-name lookup (`x2game.dll.c:742315`) always finds a template. The doodad gate runs
+- BuyFish carries the func's fish item id as the `NEED_REAGENT` value so the client's item-name
+  lookup (`x2game.dll.c:742315`) finds a template. ConsumeChanger emits one equipment/target
+  failure without using an arbitrary pack as a reagent. The doodad gate runs
   after `gathering::allows_skill` (a disallowed skill keeps `INVALID_TARGET`) and is skipped for
   Mount casters, whose effect caster is the slave.
 - **Departure saves write only the departing and financially dirty characters.** C# `Character.Save`

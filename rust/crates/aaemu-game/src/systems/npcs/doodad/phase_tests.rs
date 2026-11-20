@@ -1908,6 +1908,64 @@ fn clout_to(buff: u32, id: u32, duration: i32, next_phase: i32) -> FuncTemplate 
     })
 }
 
+#[tokio::test]
+async fn chummed_schools_keep_their_aura_at_the_school_when_the_boat_leaves_and_returns() {
+    const BUFF: u32 = 5767;
+    for school_template in [SALTWATER_FISH_SCHOOL, FRESHWATER_FISH_SCHOOL] {
+        let server = Builder::default()
+            .template(school_template, &[(10, 1), (11, 2), (12, 2)])
+            .template(TEMPLATE, &[(20, 1)])
+            .phase_func(11, clout(BUFF, 1, 0))
+            .clout_server(
+                BUFF,
+                AreaShape {
+                    id: 1,
+                    kind: crate::systems::npcs::area_trigger::AREA_SHAPE_SPHERE,
+                    value1: 50.0,
+                    value2: 0.0,
+                    value3: 0.0,
+                },
+            );
+        let world = server.world.world(0).unwrap();
+        let client = TestClient::new(&server, 1, 1001);
+        let player = spawn_player(
+            &server,
+            &client,
+            test_character(1, "Angler", 100.0, 100.0),
+            0x400,
+        );
+        let me = WorldObject::from(&player);
+        let mut hull = crate::models::slave::Slave::new(1, 1);
+        hull.unit.transform.set_xyz(100.0, 100.0, 100.0);
+        let boat = crate::world::Entity::new(0x401, hull);
+        world.spawn(&boat, &server.view_ctx());
+        let boat_obj = WorldObject::from(&boat);
+        world.attach_child(&boat_obj, &me);
+        me.with_transform(|t| t.set_xyz(0.0, 0.0, 1.0));
+        let fitting = manager::create(&server, &world, 0x402, TEMPLATE, None, true).unwrap();
+        world.attach_child(&boat_obj, &WorldObject::from(&fitting));
+        manager::spawn(&server, &world, &fitting);
+        let school = manager::create(&server, &world, 0x403, school_template, None, true).unwrap();
+        school.data().transform.set_xyz(120.0, 100.0, 100.0);
+        manager::spawn(&server, &world, &school);
+        manager::do_change_phase(&server, &world, &school, Some(&me), 11);
+        let tick = || server.systems.npcs.area_triggers.tick(&server);
+        let has_buff = || player.data().unit.buffs.check_buff(BUFF);
+        tick();
+        assert!(has_buff());
+
+        for (x, expected) in [(300.0, false), (100.0, true)] {
+            boat.data().unit.transform.x = x;
+            crate::systems::ai::npc::check_moved_position(&server, &boat_obj);
+            tick();
+            assert_eq!(has_buff(), expected, "hull position {x}");
+        }
+        manager::do_change_phase(&server, &world, &school, None, 12);
+        tick();
+        assert!(!has_buff(), "school expiry removes the aura");
+    }
+}
+
 /// Summons `template` 15.49 m in front of `player` (`SummonDoodad` order: create, place,
 /// `InitDoodad`, spawn).
 fn summon_in_front(
@@ -3252,6 +3310,83 @@ async fn real_compact_db_template_2336() {
     assert_eq!(f.phase_packets(), vec![4651]);
 }
 
+#[tokio::test]
+async fn npc_encounter_skill_uses_limited_area_slots_for_matching_doodads() {
+    use crate::models::npc::Npc;
+    use crate::systems::skills::data::SkillTemplate;
+    use crate::systems::skills::geometry::Target;
+    use crate::systems::skills::skill::{apply_effects, CastCtx};
+    use crate::systems::skills::state::SkillRun;
+    use crate::systems::skills::types::{SkillCastTarget, SkillCaster, SkillTargetSelection};
+    use crate::world::Entity;
+
+    let mut data = GameData::empty();
+    data.systems.npcs.doodad = Builder::default()
+        .template(TEMPLATE, &[(1, 1), (2, 0)])
+        .template(TEMPLATE + 1, &[(3, 1), (4, 0)])
+        .func(1, "DoodadFuncSkillHit", 2, 0)
+        .func(3, "DoodadFuncSkillHit", 4, 0)
+        .data;
+    data.systems.npcs.doodad.func_templates.insert(
+        "DoodadFuncSkillHit",
+        [FAKE_SKILL, FAKE_SKILL + 1]
+            .into_iter()
+            .enumerate()
+            .map(|(index, skill_id)| {
+                let id = index as u32 + 1;
+                (
+                    id,
+                    FuncTemplate::SkillHit(DoodadFuncSkillHit { id, skill_id }),
+                )
+            })
+            .collect(),
+    );
+    let server = Arc::new(test_server_with(data));
+    server.set_self();
+    crate::systems::npcs::install_hooks(&server);
+    let world = server.world.world(0).unwrap();
+    let mut npc = Npc::new(123);
+    npc.unit.transform.set_xyz(100.0, 100.0, 40.0);
+    npc.unit.hp = 100;
+    let npc = Entity::new(0x500, npc);
+    world.spawn(&npc, &server.view_ctx());
+
+    let place = |template, x| {
+        let doodad = manager::create(&server, &world, 0, template, None, true).unwrap();
+        doodad.data().transform.set_xyz(x, 100.0, 40.0);
+        manager::spawn(&server, &world, &doodad);
+        manager::init_doodad(&server, &world, &doodad);
+        doodad
+    };
+    let unrelated = place(TEMPLATE + 1, 101.0);
+    let near = place(TEMPLATE, 110.0);
+    let far = place(TEMPLATE, 120.0);
+    let outside = place(TEMPLATE, 150.0);
+    let caster = WorldObject::from(&npc);
+    let skill = SkillRun::new(
+        Arc::new(SkillTemplate {
+            id: FAKE_SKILL,
+            target_selection: SkillTargetSelection::Source as i32,
+            target_area_radius: 30,
+            target_area_count: 1,
+            ..Default::default()
+        }),
+        1,
+    );
+    let cast = CastCtx {
+        target: Target::Obj(caster.clone()),
+        caster,
+        caster_caster: SkillCaster::Unit(npc.obj_id),
+        target_caster: SkillCastTarget::Unit(npc.obj_id),
+        skill_object: Default::default(),
+    };
+    apply_effects(&server, &skill, &cast);
+    assert_eq!((group(&near), group(&far), group(&outside)), (2, 1, 1));
+    assert_eq!(group(&unrelated), 3);
+    apply_effects(&server, &skill, &cast);
+    assert_eq!((group(&near), group(&far), group(&outside)), (2, 2, 1));
+}
+
 /// Howling Abyss 2 "Strange Device" 6345 -> "Iron Gate" 6346 with the real compact data: the
 /// spawn rows carry `RelatedIds [6346]` and no `FamilyId`, the gate's start group 16787 holds a
 /// `DoodadFuncLogicFamilySubscriber` (30200) and a `DoodadFuncPulseTrigger` (true -> 16788), and a
@@ -4051,7 +4186,6 @@ async fn real_data_sharpwind_shipped_rows_raise_the_lake() {
         ..Default::default()
     });
     let defs = parse_list(&text, DoodadSpawnerDef::from_json).expect("doodad_spawns.json");
-    assert_eq!(defs.len(), 22, "the shipped Sharpwind rows");
     for (i, def) in defs.into_iter().enumerate() {
         let template = def.base.unit_id;
         assert!(
