@@ -13,7 +13,8 @@ use crate::data::world_templates::{WorldTemplate, CELL_SIZE, REGION_SIZE, SECTOR
 use crate::systems::skills::controllers::{calculate_distance, Vec3};
 
 use super::bai::{
-    length, sub, BaiFiles, BaiWorld, BaseBaiLoader, LinkDescriptor, NodeRef, UsedAreaNames,
+    length, sub, AreasMission, BaiFiles, BaiWorld, BaseBaiLoader, LinkDescriptor, NodeRef,
+    PolygonArea, UsedAreaNames,
 };
 use super::graph::NavGraph;
 
@@ -98,6 +99,8 @@ pub struct GeoState {
     pub zone_loaded: bool,
     /// `WorldCell.BaiLoader[4, 4]` per loaded cell (`x * cell_y + y`).
     pub cells: Vec<Option<[[Option<BaiRef>; 4]; 4]>>,
+    /// Designer patrol paths cached per zone (`areasmission0.bai`, #153).
+    pub zone_designer_paths: HashMap<u32, Vec<PolygonArea>>,
 }
 
 /// So existing `graph().nodes` / `.stats` / `.enclosing` call sites keep working on the guard.
@@ -195,6 +198,7 @@ impl AiGeoData {
                 zone_bai: Vec::new(),
                 zone_loaded: false,
                 cells: (0..count).map(|_| None).collect(),
+                zone_designer_paths: HashMap::new(),
             }),
             contended_warned: std::sync::atomic::AtomicBool::new(false),
         }
@@ -264,6 +268,37 @@ impl AiGeoData {
         let mut s = self.lock();
         self.load_zone(&mut s);
         s.zone_bai.clone()
+    }
+
+    /// Read a named patrol from the client in the NPC's own zone. Explicit patrols are
+    /// independent of GeoDataMode, which controls navigation meshes and height lookups
+    /// (#153; cache kept inside the single lock domain — `areasmission0.bai` reads go
+    /// through `files`, never a second lock).
+    pub(crate) fn designer_path(&self, name: &str, near: Vec3) -> Vec<Vec3> {
+        let zone = self.zone_key_of(near);
+        let mut s = self.lock();
+        let paths = s.zone_designer_paths.entry(zone).or_insert_with(|| {
+            let file = format!(
+                "game/worlds/{}/zone/{zone}/areasmission0.bai",
+                self.world_name
+            );
+            let (x, y) = self.zone_origins.get(&zone).copied().unwrap_or_default();
+            let offset = Vec3::new(
+                x as f32 * CELL_SIZE as f32,
+                y as f32 * CELL_SIZE as f32,
+                0.0,
+            );
+            self.files
+                .read_file(&file)
+                .and_then(|data| {
+                    AreasMission::read(&data, zone, offset, &UsedAreaNames::default()).ok()
+                })
+                .map_or_else(Vec::new, |areas| areas.designer_paths)
+        });
+        paths
+            .iter()
+            .find(|path| path.name == name)
+            .map_or_else(Vec::new, |path| path.points.clone())
     }
 
     /// The state guard (`graph()` keeps its historical name; `GeoState` derefs to `NavGraph`).
