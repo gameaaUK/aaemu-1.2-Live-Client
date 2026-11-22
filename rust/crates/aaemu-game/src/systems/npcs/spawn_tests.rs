@@ -5016,6 +5016,55 @@ async fn shared_respawn_lands_20_to_100_metres_from_the_shared_point() {
     assert_eq!((s.x, s.y), (450.0, 450.0), "unshared respawns at its own point");
 }
 
+/// Instance worlds never take the 20-100 m shared-respawn scatter (2026-11-22 Howling
+/// Abyss report: hall brushes are floors, so a scatter landing is forced INSIDE the hall -
+/// respawns popped out of walls next to the player). A shared point inside an instance
+/// re-creates on its authored point (only the 0.5-3 m ring may move it).
+#[tokio::test]
+async fn instance_shared_respawn_stays_on_its_authored_point() {
+    let server = server();
+    server.config.update(|cfg| {
+        cfg.world.spawn_shared_respawn_radius_min = 20.0;
+        cfg.world.spawn_shared_respawn_radius_max = 100.0;
+    });
+    let mut template = server
+        .game_data
+        .worlds
+        .get_world_template_by_id(0)
+        .unwrap()
+        .clone();
+    template.xml_world.is_instance = 1;
+    let world = server.world.create_world_instance(std::sync::Arc::new(template), 110);
+    crate::systems::instances::dungeon::register_test_dungeon(&server, &world, true, false);
+    let m = server.systems.npcs.spawns.get_or_create(&world);
+    m.add_npc_spawner(&server, npc_def(4000, 100.0, 100.0)).unwrap();
+    m.add_npc_spawner(&server, npc_def(4000, 100.4, 100.0)).unwrap();
+    server.systems.npcs.spawns.compute_shared_spawners(&server);
+    let sp = |id: u32| {
+        m.get_all_spawners()
+            .values()
+            .flatten()
+            .find(|s| s.id == id)
+            .unwrap()
+            .clone()
+    };
+    assert!(server.systems.npcs.spawns.is_shared_spawner(1));
+    sp(1).do_spawn(&server);
+    let live: Vec<_> = world.all_npcs().into_iter().filter(|n| n.data().unit.hp > 0).collect();
+    let t = live[0].data().unit.transform;
+    assert_eq!((t.x, t.y), (100.0, 100.0), "first spawn at the authored point");
+    live[0].data().unit.hp = 0;
+    sp(1).do_spawn(&server);
+    let respawned: Vec<_> = world.all_npcs().into_iter().filter(|n| n.data().unit.hp > 0).collect();
+    assert_eq!(respawned.len(), 1);
+    let r = respawned[0].data().unit.transform;
+    let d = f64::from((r.x - 100.0).powi(2) + (r.y - 100.0).powi(2)).sqrt();
+    assert!(
+        d < 5.0,
+        "instance respawn landed {d:.1} m from the authored point (scatter must not apply)"
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // SpawnClusterSkip (Rust only)
 // ---------------------------------------------------------------------------------------------

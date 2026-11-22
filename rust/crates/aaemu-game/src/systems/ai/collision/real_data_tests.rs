@@ -1946,3 +1946,107 @@ async fn real_bloodhand_cannons_stand_on_the_rampart_in_range_of_the_docks() {
         );
     }
 }
+
+/// Probe for the Howling Abyss Bomber spawn stuck in the wall geometry
+/// (row Id 73711, (614.52, 684.248, 193.8413)): sweep candidates and report the
+/// nearest points that (a) have a collision floor within 2 m of the authored Z and
+/// (b) have horizontal clearance at body height in all four directions (not inside
+/// a wall). Prints ranked candidates; asserts nothing (placement diagnostic).
+/// `AAEMU_GAME_PAK=<game_pak> cargo test -p aaemu-game real_howling_bomber_spawn_probe -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "needs AAEMU_GAME_PAK"]
+async fn real_howling_bomber_spawn_probe() {
+    let Some(e) = env_with(true) else { return };
+    let server = std::sync::Arc::new(real_server_with(&e, true));
+    let template = server
+        .game_data
+        .worlds
+        .get_world_template_by_name("instance_howling_abyss")
+        .unwrap_or_else(|| panic!("instance_howling_abyss"))
+        .clone();
+    server.world.create_world_instance(Arc::new(template), 100);
+    let (ax, ay, az) = (614.52f32, 684.248f32, 193.8413f32);
+
+    let clear = |x: f32, y: f32, z: f32| -> bool {
+        for (dx, dy) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let hit = crate::systems::ai::collision::raycast(
+                &server,
+                100,
+                [x, y, z + 0.9],
+                [x + dx * 1.6, y + dy * 1.6, z + 0.9],
+                crate::systems::ai::collision::query::mask::STATIC_TERRAIN,
+                crate::systems::ai::collision::query::ray_flags::DEFAULT,
+            );
+            if hit.flatten().is_some() {
+                return false;
+            }
+        }
+        true
+    };
+
+    let mut cands: Vec<(f32, f32, f32, f32)> = Vec::new();
+    let mut gx = -4.0f32;
+    while gx <= 4.001 {
+        let mut gy = -4.0f32;
+        while gy <= 4.001 {
+            let (x, y) = (ax + gx, ay + gy);
+            if let Some(floor) = crate::systems::ai::collision::ground_height_probe(
+                &server, 100, x, y, az, 2.0, 12.0,
+            )
+            .flatten()
+            {
+                if (floor - az).abs() <= 2.0 && clear(x, y, floor) {
+                    let d = (gx * gx + gy * gy).sqrt();
+                    cands.push((d, x, y, floor));
+                }
+            }
+            gy += 0.5;
+        }
+        gx += 0.5;
+    }
+    cands.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    println!("authored ({ax},{ay},{az}); clean candidates (dist, x, y, floor):");
+    for c in cands.iter().take(8) {
+        println!("  {:.2}  {:.2}, {:.2}, floor {:.2}", c.0, c.1, c.2, c.3);
+    }
+    println!("total clean candidates: {}", cands.len());
+}
+
+/// Owner-aware audit of the two flagged Howling Abyss spawn rows:
+/// 73711 (Bomber 11266 at 614.52, 684.248, 193.8413) and
+/// 98832 (Soldier 11750 at 610.894, 681.41, 178.4313).
+/// Reports terrain height, the collision floor with its owner (Brush vs terrain),
+/// and the runtime spawn Z decision - enough to tell 'walkway' from 'wall top'.
+/// `AAEMU_GAME_PAK=<game_pak> cargo test -p aaemu-game real_howling_flagged_spawn_audit -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "needs AAEMU_GAME_PAK"]
+async fn real_howling_flagged_spawn_audit() {
+    let Some(e) = env_with(true) else { return };
+    let server = std::sync::Arc::new(real_server_with(&e, true));
+    for name in ["instance_howling_abyss"] {
+        let template = server
+            .game_data
+            .worlds
+            .get_world_template_by_name(name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .clone();
+        server.world.create_world_instance(Arc::new(template), 100);
+        for (label, x, y, z) in [
+            ("73711 bomber", 614.52f32, 684.248, 193.8413),
+            ("98832 soldier", 610.894, 681.41, 178.4313),
+            ("98832 soldier +/-1m", 611.9, 682.4, 178.4313),
+            ("bomber row sibling 61937", 619.082, 651.204, 193.3321),
+        ] {
+            let terrain = super::terrain_height(&server, 100, x, y);
+            let probe = crate::systems::ai::collision::ground_height_probe(
+                &server, 100, x, y, z, 2.0, 12.0,
+            );
+            println!(
+                "{label} ({x},{y},{authored}): terrain={terrain:?} probe={probe:?}",
+                authored = z
+            );
+        }
+        server.world.remove_world(100);
+        server.systems.ai.collision.remove(100);
+    }
+}

@@ -2400,8 +2400,17 @@ fn spawn_npc_template(
     // `World.SpawnSharedRespawnRadius*` (Rust only): a respawn re-creation on a shared point
     // lands on a random spot 20-100 m from the authored position instead of back on the pile;
     // the first spawn pass still uses the authored point with the scatter ring.
+    // Instance worlds are excluded (2026-11-22 Howling Abyss report): an instance hall's
+    // brushes count as floors, so a 20-100 m scatter landing gets forced INSIDE the hall -
+    // respawns appeared on walls or right on the player. Dungeon spawns stay on their authored
+    // points (C# parity: the scatter is a main-world spacing tool only).
     let mut respawn_offset_applied = false;
-    if base.is_none() && offset.is_none() && spawner.is_placement() && !is_first_fill(spawner) {
+    if base.is_none()
+        && offset.is_none()
+        && spawner.is_placement()
+        && !is_first_fill(spawner)
+        && world.template.xml_world.is_instance == 0
+    {
         let cfg = &server.config.world;
         let min = cfg.spawn_shared_respawn_radius_min;
         let max = cfg.spawn_shared_respawn_radius_max;
