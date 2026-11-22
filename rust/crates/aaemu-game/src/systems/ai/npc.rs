@@ -131,6 +131,14 @@ pub fn real_movement_flags(move_speed: f64) -> u8 {
 
 /// `Npc.BaseMoveSpeed` (`returning` = the current behavior is `ReturnStateBehavior`).
 pub fn base_move_speed(server: &GameServer, npc: &NpcRef, returning: bool) -> f32 {
+    movement_speed(server, npc, returning, false)
+}
+
+pub fn running_move_speed(server: &GameServer, npc: &NpcRef) -> f32 {
+    movement_speed(server, npc, false, true)
+}
+
+fn movement_speed(server: &GameServer, npc: &NpcRef, returning: bool, force_run: bool) -> f32 {
     let (template_id, stance, running_in_combat) = {
         let n = npc.data();
         (
@@ -160,7 +168,7 @@ pub fn base_move_speed(server: &GameServer, npc: &NpcRef, returning: bool) -> f3
     if returning {
         return stance.ai_move_speed_sprint;
     }
-    if running_in_combat {
+    if force_run || running_in_combat {
         return stance.ai_move_speed_run.min(stance.max_speed);
     }
     stance.ai_move_speed_walk.min(stance.max_speed)
@@ -548,16 +556,26 @@ pub fn move_towards(
             new.z,
             zone_id,
         );
+        if template_id == 11363
+            && zone_id == 262
+            && in_stonebrother_arena(Vec3::new(new.x, new.y, pos.z))
+        {
+            // Keep the large ground actor on the room's level if a ray hits the
+            // floor beneath the arena or the collision mesh above its feet.
+            if let Some(floor) = spawner_z.filter(|_| !(149.0..=156.0).contains(&target_z)) {
+                target_z = floor;
+            }
+        }
         // The Armory's prison mesh exposes the plinth's base to ground rays.
-        // Retain Winters's authored stage height while stepping over that base.
-        // Once he steps past the front edge he can descend to the room floor.
+        // The authored Winters path remains at platform height through x 284.724.
         if template_id == 12190
             && zone_id == 236
-            && (288.0..=291.5).contains(&new.x)
+            && (284.7..=291.5).contains(&new.x)
             && (233.0..=239.5).contains(&new.y)
-            && spawner_z.is_some_and(|stage| pos.z >= stage - 0.1 && target_z < stage)
         {
-            target_z = pos.z;
+            if let Some(stage) = spawner_z {
+                target_z = target_z.max(stage);
+            }
         }
         Vec3::new(new.x, new.y, target_z)
     };
@@ -588,7 +606,7 @@ pub fn move_towards(
         rotation_y: ry,
         rotation_z: rz,
         actor_flags: MoveTypeActorFlags(actor_flags),
-        delta_movement: [0, 127, 0],
+        delta_movement: [0, if actor_flags == 5 { 63 } else { 127 }, 0],
         stance,
         alertness,
         ..UnitMove::default()
@@ -674,6 +692,72 @@ pub fn reference_height(
 /// ground under the walker.
 pub const WALKER_MAX_DROP: f32 = 12.0;
 
+/// The Colossus room around the authored spawn, above the passages underneath.
+pub(crate) fn in_stonebrother_arena(pos: Vec3) -> bool {
+    (pos.x - 614.4).hypot(pos.y - 423.4) <= 31.0 && (149.0..=160.0).contains(&pos.z)
+}
+
+/// The raised passages have another walkable floor only a few meters underneath.
+pub(crate) fn walker_max_drop(zone_id: u32) -> f32 {
+    if matches!(zone_id, 240 | 265 | 280) {
+        2.5
+    } else {
+        WALKER_MAX_DROP
+    }
+}
+
+/// How far (m) past a missing floor [`step_leaves_ledge`] looks for the walker's floor going on.
+pub const LEDGE_GAP_REACH: f32 = 1.5;
+
+/// How far (m) above or below the walker the floor past a gap may lie.
+const LEDGE_GAP_LEVEL: f32 = 1.0;
+
+/// Whether a walker at level `world_z` stepping in direction `dir` (a horizontal unit vector)
+/// would step off a ledge at `at`: the collision floor there lies deeper below it than
+/// [`walker_max_drop`], and its floor does not go on at its level within [`LEDGE_GAP_REACH`]
+/// beyond. [`reference_height_in`] keeps such a walker at its level (or takes a navigation
+/// height), so a chaser following its victim over the edge walked through the air. `false`
+/// without the collision service or without any floor.
+///
+/// A narrow gap is not a ledge: Calleil's north gate (Greater Howling Abyss, gate 6360 at
+/// (329.5, 523.9)) has a strip about a metre wide with no collision floor along the gate line,
+/// which the players and the waypoint graph cross. Calleil stopped there and gave up a victim
+/// standing in the corridor behind it.
+pub fn step_leaves_ledge(
+    server: &GameServer,
+    instance_id: u32,
+    zone_id: u32,
+    world_z: f32,
+    at: (f32, f32),
+    dir: (f32, f32),
+) -> bool {
+    use crate::systems::ai::collision::{ground_height_probe, GROUND_PROBE_DOWN, GROUND_PROBE_UP};
+    let drop = walker_max_drop(zone_id);
+    let floor = |x: f32, y: f32| {
+        ground_height_probe(
+            server,
+            instance_id,
+            x,
+            y,
+            world_z,
+            GROUND_PROBE_UP,
+            GROUND_PROBE_DOWN,
+        )
+    };
+    if !matches!(floor(at.0, at.1), Some(Some(g)) if g < world_z - drop) {
+        return false;
+    }
+    let mut reach = 0.5;
+    while reach <= LEDGE_GAP_REACH {
+        let (x, y) = (at.0 + dir.0 * reach, at.1 + dir.1 * reach);
+        if matches!(floor(x, y), Some(Some(g)) if (g - world_z).abs() <= LEDGE_GAP_LEVEL) {
+            return false;
+        }
+        reach += 0.5;
+    }
+    true
+}
+
 /// [`reference_height`] with the zone's ground: an NPC that walks (not flying, not holding /
 /// idling at its spawner) stands on the physics ground (static geometry + terrain, the
 /// collision service) under its position, like the zone's NPC living entities; the C#
@@ -700,7 +784,7 @@ pub fn reference_height_in(
         return reference_height(server, Some(a), x, y, z, zone_id);
     }
     let step_limit = a.world_z + crate::systems::ai::collision::GROUND_PROBE_UP;
-    let drop_limit = a.world_z - WALKER_MAX_DROP;
+    let drop_limit = a.world_z - walker_max_drop(zone_id);
     // Prefer the actual collision floor below / within the step range: the probe starts at
     // the current level + 2 m, so a hit is always reachable, and a hit at Z = 0 is a valid
     // surface. A missed probe is not a floor; its terrain fallback (in a cave the surface

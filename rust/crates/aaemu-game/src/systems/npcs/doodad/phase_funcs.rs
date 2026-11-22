@@ -201,7 +201,10 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
         }
         FuncTemplate::RatioChange(f) => {
             let mut d = ctx.doodad.data();
-            if d.phase.phase_ratio + d.phase.cumulative_phase_ratio <= f.ratio {
+            let prev = d.phase.cumulative_phase_ratio;
+            let cumulative = prev.saturating_add(f.ratio.max(0));
+            d.phase.cumulative_phase_ratio = cumulative;
+            if d.phase.phase_ratio >= prev && d.phase.phase_ratio < cumulative {
                 d.phase.override_phase = f.next_phase;
                 return true; // interrupt the phase functions and switch to NextPhase
             }
@@ -214,15 +217,20 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
                 .spawns
                 .doodad_spawner_of(ctx.doodad.obj_id)
                 .filter(|s| s.id > 0);
-            let phase_ratio = ctx.doodad.data().phase.phase_ratio;
-            if let (true, Some(spawner)) = (phase_ratio <= f.ratio, spawner) {
+            let hit = {
+                let mut d = ctx.doodad.data();
+                let prev = d.phase.cumulative_phase_ratio;
+                let cumulative = prev.saturating_add(f.ratio.max(0));
+                d.phase.cumulative_phase_ratio = cumulative;
+                d.phase.phase_ratio >= prev && d.phase.phase_ratio < cumulative
+            };
+            if let (true, Some(spawner)) = (hit, spawner) {
                 if !ctx.data().exist(f.spawn_doodad_id) {
                     tracing::error!(
                         "DoodadFuncRatioRespawn: Spawn template {} does not exist (spawner={}).",
                         f.spawn_doodad_id,
                         spawner.id
                     );
-                    ctx.doodad.data().phase.cumulative_phase_ratio -= f.ratio;
                     return false;
                 }
                 let (template_id, func_group_id) = {
@@ -249,7 +257,6 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
                             limit = reject.limit,
                             "DoodadFuncRatioRespawn: replacement chain rejected; keeping the current doodad"
                         );
-                        ctx.doodad.data().phase.cumulative_phase_ratio -= f.ratio;
                         return false;
                     }
                 };
@@ -264,7 +271,6 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
                 }
                 return true; // Interrupt the PhaseFunc because we swapped the doodad
             }
-            ctx.doodad.data().phase.cumulative_phase_ratio -= f.ratio;
             false
         }
         FuncTemplate::RequireItem(f) => match DoodadCtx::as_player(caster) {
@@ -363,6 +369,18 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
         // documented there (capture-pending).
         FuncTemplate::SiegePeriod(_) => false,
         FuncTemplate::SpawnGimmick(f) => {
+            if ctx.doodad.data().template_id == 5951 && f.gimmick_id == 56 {
+                if crate::systems::npcs::gimmick::manager::detonate_powder_keg(
+                    server,
+                    &ctx.world,
+                    &ctx.obj(),
+                    f,
+                ) {
+                    ctx.doodad.data().phase.override_phase = 15332;
+                    return true;
+                }
+                return false;
+            }
             if crate::systems::npcs::gimmick::manager::spawn_from_doodad(
                 server,
                 &ctx.world,
@@ -431,6 +449,20 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
         }
         FuncTemplate::Clout(f) => {
             use_clout(ctx, caster, f);
+            false
+        }
+        FuncTemplate::WaterVolume(f)
+            if matches!(ctx.doodad.data().template_id, 5336 | 6288)
+                && matches!(f.id, 20 | 21 | 24 | 25) =>
+        {
+            let pos = ctx.world.world_pos_rot(&ctx.obj());
+            let water = crate::systems::ai::physics::world_water(server, &ctx.world);
+            water.set_calleil_level(
+                crate::systems::skills::controllers::Vec3::new(pos.x, pos.y, pos.z),
+                pos.rot_z,
+                f.level_change.max(0.0),
+                f.duration,
+            );
             false
         }
         // Phase funcs whose C# `Use` only logs (and returns false).
@@ -545,37 +577,63 @@ fn use_clout(ctx: &DoodadCtx<'_>, caster: Option<&WorldObject>, f: &DoodadFuncCl
         .npcs
         .area_trigger
         .get_area_shape_by_id(f.aoe_shape_id);
-    let is_fish_school =
-        super::super::fish_school::is_school_template(ctx.doodad.data().template_id);
-    let howl_ward = ctx.doodad.data().template_id == 4626 && f.buff_id == 3615;
-    let owner =
-        if f.use_origin_source && !is_fish_school && !howl_ward && ctx.doodad.core().is_visible() {
-            // `WorldManager.GetAround<Doodad>(caster, 4f)`: a doodad within 4 m of the caster
-            // anchors the trigger. A doodad initialised before its `Spawn` (the summon path, also
-            // a delayed `SpawnDoodad`) is not visible yet and keeps its own transform: the C#
-            // anchor moved the area away from the summon, which left the caster outside it when a
-            // planted doodad stood next to them (Comet's Boon 5017: caster 2.002 m off the clout's
-            // 2.0 m half-length).
-            caster
-                .and_then(|c| {
-                    let cpos = ctx.world.world_pos_rot(c);
-                    ctx.world
-                        .around(c, |o| o.as_doodad().cloned())
-                        .into_iter()
-                        .find(|d| {
-                            let p = ctx.world.world_pos_rot(&WorldObject::from(d));
-                            let (dx, dy) = (p.x - cpos.x, p.y - cpos.y);
-                            dx * dx + dy * dy <= 16.0
-                        })
-                })
-                .unwrap_or_else(|| ctx.doodad.clone())
-        } else {
-            // Chumming from a ship must not attach the school's aura to a nearby fitting.
-            // The school owns the area and releases it when its chummed phase expires.
-            ctx.doodad.clone()
-        };
+    let template_id = ctx.doodad.data().template_id;
+    let is_fish_school = super::super::fish_school::is_school_template(template_id);
+    let howl_ward = template_id == 4626 && f.buff_id == 3615;
+    let howling_hazard = matches!(template_id, 5170 | 5383 | 5706 | 5708 | 6261 | 6273);
+    // The poison puddles and tombstones are anchored at the encounter's
+    // summoned doodad. Timed phases can arrive without an explicit caster.
+    let hadir_hazard = matches!(template_id, 3874 | 3956);
+    let frozen_zone = template_id == 5150 && f.id == 1152;
+    // The Cellar flame follows the brazier's phase, even when the bucket is used
+    // beside a different prop. Phase changes must remove the previous fire area.
+    let palace_flame = matches!(template_id, 4109 | 4741) && f.buff_id == 2783;
+    let owner = if f.use_origin_source
+        && !is_fish_school
+        && !howl_ward
+        && !howling_hazard
+        && !hadir_hazard
+        && !palace_flame
+        && ctx.doodad.core().is_visible()
+    {
+        // `WorldManager.GetAround<Doodad>(caster, 4f)`: a doodad within 4 m of the caster
+        // anchors the trigger. A doodad initialised before its `Spawn` (the summon path, also
+        // a delayed `SpawnDoodad`) is not visible yet and keeps its own transform: the C#
+        // anchor moved the area away from the summon, which left the caster outside it when a
+        // planted doodad stood next to them (Comet's Boon 5017: caster 2.002 m off the clout's
+        // 2.0 m half-length).
+        caster
+            .and_then(|c| {
+                let cpos = ctx.world.world_pos_rot(c);
+                ctx.world
+                    .around(c, |o| o.as_doodad().cloned())
+                    .into_iter()
+                    .find(|d| {
+                        let p = ctx.world.world_pos_rot(&WorldObject::from(d));
+                        let (dx, dy) = (p.x - cpos.x, p.y - cpos.y);
+                        dx * dx + dy * dy <= 16.0
+                    })
+            })
+            .unwrap_or_else(|| ctx.doodad.clone())
+    } else {
+        // Chumming from a ship must not attach the school's aura to a nearby fitting.
+        // The school owns the area and releases it when its chummed phase expires.
+        ctx.doodad.clone()
+    };
+    let caster = if hadir_hazard || frozen_zone {
+        let owner_obj_id = ctx.doodad.data().owner_obj_id;
+        ctx.world
+            .object(owner_obj_id)
+            .filter(|o| o.as_npc().is_some())
+    } else {
+        caster.cloned()
+    };
+    if frozen_zone && caster.is_none() {
+        return;
+    }
     let trigger_caster = match caster {
-        Some(c) if c.as_player().is_some() => c.clone(),
+        Some(c) if hadir_hazard || frozen_zone => c,
+        Some(c) if c.as_player().is_some() || (howling_hazard && c.as_npc().is_some()) => c,
         _ => ctx.obj(),
     };
     let inside_buff_id = server
@@ -599,7 +657,7 @@ fn use_clout(ctx: &DoodadCtx<'_>, caster: Option<&WorldObject>, f: &DoodadFuncCl
     trigger.inside_buff_id = inside_buff_id;
     // Miasma and spear injuries last beyond the contact that applies them.
     // Fire Pillar expires between hits while a victim remains in the flame.
-    trigger.contact_buff = matches!(f.id, 1139 | 1295) || f.buff_id == 3996;
+    trigger.contact_buff = matches!(f.id, 1139 | 1295 | 1334 | 1336) || f.buff_id == 3996;
     trigger.requires_submersion = ctx.world.template.name == "instance_cradle_of_destruction"
         && matches!(f.buff_id, 4483 | 4683);
     trigger.effects_per_buff = match inside_buff_id {
@@ -609,6 +667,10 @@ fn use_clout(ctx: &DoodadCtx<'_>, caster: Option<&WorldObject>, f: &DoodadFuncCl
         // beneficial buffs now reach the units inside (key 0, see `AreaTrigger::apply_effects`):
         // Lake Bubbles (4336) gives Air Bubble 3036 at the Soundless Lake sealstone. Its damage,
         // debuff and hidden-buff effects (traps, boss mechanics) stay off until verified.
+        // These encounter clouts carry their payload without an inside buff.
+        None if hadir_hazard || frozen_zone || matches!(f.id, 1415 | 1542) => {
+            HashMap::from([(0, f.effects.clone())])
+        }
         None => HashMap::from([(0, good_buff_effects(server, &f.effects))]),
     };
     trigger.tick_rate = f.tick;
@@ -617,7 +679,7 @@ fn use_clout(ctx: &DoodadCtx<'_>, caster: Option<&WorldObject>, f: &DoodadFuncCl
     // The spear's active window is 100 ms, shorter than the 200 ms area tick.
     // Test contact the instant a placed trap enters its active phase.
     if f.duration > 0
-        && (f.duration as u128) < area_trigger::TICK_DELAY.as_millis()
+        && (f.duration as u128) <= area_trigger::TICK_DELAY.as_millis()
         && ctx.doodad.core().is_visible()
     {
         trigger.tick(server);

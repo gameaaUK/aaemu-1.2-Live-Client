@@ -288,6 +288,11 @@ fn add_buff_inner(
     forced_duration: i32,
     transform_chain: &mut Vec<u32>,
 ) {
+    if buff.template.id == super::water::AKMIT_ROAR_BUFF
+        && super::water::water_extinguishes_akmit_roar(server, owner)
+    {
+        return;
+    }
     let data = &server.game_data.systems.skills;
     let now = now_ms();
     let template = full_template(server, &buff.template);
@@ -915,6 +920,9 @@ fn on_removed(server: &GameServer, owner: &WorldObject, b: &Buff) {
         // 10x CancelTauntedBy, after Dispelled has run (10x-ONLY; see PORTING.md).
         combat::cancel_taunted_by(server, owner, b.caster_obj_id);
     }
+    if is_nerta_bomb_drop(owner, b.template.id) && !nerta_bomb_drop_active(owner) {
+        combat::set_invisible(server, owner, false);
+    }
     super::stats::refresh_cached_stats(server, owner);
 }
 
@@ -1061,6 +1069,19 @@ fn stop_effect_task(server: &GameServer, owner: &WorldObject, index: u32, timed_
     }
     owner.with_base_unit(|u| u.buffs_mut().remove_effect_by_index(index));
     crate::systems::dispatch_buff_events(server, owner);
+}
+
+fn is_nerta_bomb_drop(owner: &WorldObject, buff_id: u32) -> bool {
+    matches!(buff_id, 4099 | 4631)
+        && owner
+            .as_npc()
+            .is_some_and(|npc| npc.data().unit.template_id == 11362)
+}
+
+pub(super) fn nerta_bomb_drop_active(owner: &WorldObject) -> bool {
+    is_nerta_bomb_drop(owner, 4099)
+        && owner
+            .with_base_unit(|unit| unit.buffs().check_buff(4099) || unit.buffs().check_buff(4631))
 }
 
 /// `Buff.Exit(replace)`.
@@ -1247,9 +1268,12 @@ pub fn start(server: &GameServer, owner: &WorldObject, index: u32) {
         let p = buff_created_packet(server, owner, &b);
         broadcast(server, owner, &p, true);
     }
-    // Buff-driven SkillController for non-character owners (pull / lift / fear / leap / dash);
-    // characters move themselves from the buff payload.
-    let caster = (owner.is_unit() && owner.as_player().is_none())
+    if is_nerta_bomb_drop(owner, template.id) {
+        combat::set_invisible(server, owner, true);
+    }
+    // The Rotten Flesh Golem's Slam needs the server to finish its lift and
+    // fall. Other character controllers run from the client buff payload.
+    let caster = (owner.is_unit() && (owner.as_player().is_none() || template.id == 2659))
         .then(|| find_obj(server, b.caster_obj_id))
         .flatten();
     if let Some(caster) = caster {
@@ -2285,10 +2309,17 @@ fn execute_trigger(
         && caster
             .as_ref()
             .and_then(WorldObject::as_doodad)
-            .is_some_and(|doodad| doodad.data().template_id == 5516);
+            .is_some_and(|doodad| matches!(doodad.data().template_id, 5516 | 5706 | 5708));
+    // The tombstone marks its victim, but Lady Velarre casts the follow-up
+    // skill that owns the hostile souls.
+    let velarre_tombstone = b.template.id == 2586
+        && caster
+            .as_ref()
+            .and_then(WorldObject::as_npc)
+            .is_some_and(|npc| npc.data().unit.template_id == 9792);
     let mut target = Some(owner.clone());
     let mut source = Some(owner.clone());
-    if t.use_original_source || floor_spear {
+    if t.use_original_source || floor_spear || velarre_tombstone {
         source = caster.clone();
     }
     if t.effect_on_source {
@@ -2350,6 +2381,8 @@ fn execute_trigger(
         caster: effect_caster,
         caster_caster: if floor_spear {
             SkillCaster::Doodad(b.caster_obj_id)
+        } else if velarre_tombstone {
+            SkillCaster::Unit(b.caster_obj_id)
         } else {
             SkillCaster::Unit(owner.obj_id())
         },

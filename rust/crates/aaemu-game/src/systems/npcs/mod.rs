@@ -220,11 +220,25 @@ mod flow_tests;
 #[cfg(test)]
 mod hadir_dungeon_tests;
 #[cfg(test)]
+mod howling_boss_tests;
+#[cfg(test)]
+mod howling_dungeon_tests;
+#[cfg(test)]
+mod howling_event_tests;
+#[cfg(test)]
+mod howling_nav_tests;
+#[cfg(test)]
+mod howling_world_tests;
+#[cfg(test)]
 mod manager_tests;
+#[cfg(test)]
+mod palace_cellar_tests;
 #[cfg(test)]
 mod quest_spawn_tests;
 #[cfg(test)]
 mod schedule_item_session_tests;
+#[cfg(test)]
+mod sharpwind_combat_tests;
 #[cfg(test)]
 mod sharpwind_doodad_tests;
 #[cfg(test)]

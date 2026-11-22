@@ -27,7 +27,7 @@ use crate::systems::skills::{buffs, combat as skills_combat};
 use crate::world::{now_ms, WorldObject};
 
 use super::combat::{self, add_unit_aggro, can_attack, clear_aggro_of_unit, set_in_battle};
-use super::framework::{AiCtx, ArcherPhase, BehaviorKind, ChasePath, NpcIntervalSite};
+use super::framework::{AiCtx, ArcherPhase, BehaviorKind, ChasePath, LedgeBlock, NpcIntervalSite};
 use super::npc::{self, MoveAi};
 use super::params::{AiParamType, AiParams, AiParamsKind, AiSkill, AiSkillList, SkillList};
 use super::path_handler::{AiPathPoint, AiPathPointAction, PathStep, TARGET_STALL_TIMEOUT_MS};
@@ -97,6 +97,35 @@ pub fn enter(c: &mut AiCtx<'_>, k: BehaviorKind) {
 
 /// `behavior.Tick(delta)` (`delta_ms` = the AI manager's tick delta).
 pub fn tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_ms: i64) {
+    if let Some(start) = (k != B::Spawning
+        && c.npc.data().unit.template_id == 12014
+        && c.obj.transform().zone_id == 262)
+        .then(|| {
+            c.obj.with_base_unit(|unit| {
+                unit.buffs()
+                    .effects
+                    .iter()
+                    .find(|buff| buff.template.id == 4225 && !buff.is_ended())
+                    .map(|buff| buff.start_time_ms)
+            })
+        })
+        .flatten()
+    {
+        // The event spawners place each vortex on a different side of the arena.
+        // Traverse toward the center and back while its authored hazard buff is active.
+        let home = c.ai.idle_position;
+        let center = Vec3::new(613.275, 634.419, home.z);
+        let elapsed = (now_ms() - start).max(0) as f32 / 1000.0;
+        let phase = elapsed / 15.0;
+        let fraction = 1.0 - (phase.rem_euclid(2.0) - 1.0).abs();
+        let waypoint = Vec3::new(
+            home.x + (center.x - home.x) * fraction,
+            home.y + (center.y - home.y) * fraction,
+            home.z,
+        );
+        npc_move_towards(c, waypoint, 3.0 * delta_seconds(delta_ms) as f32, 4, 0.05);
+        return;
+    }
     match k {
         B::Alert => alert_tick(c, k),
         B::AlmightyAttack => almighty_attack_tick(c, k, delta_ms),
@@ -438,8 +467,8 @@ pub fn use_skill(
     if target_dist > skill.template.max_range as f32 {
         return skill_result::TOO_FAR_RANGE;
     }
-    // Wild Lightning's self-target plots project their strikes from the caster's heading.
-    let directional = matches!(skill.id, 15935 | 19980);
+    // These self-target plots project their strikes from the caster's heading.
+    let directional = matches!(skill.id, 15935 | 19980 | 18374 | 18401 | 18406 | 19248);
     if !ai_skills::is_self_target(&skill.template) || directional {
         if cast_path_blocked(c, &skill.template, target) {
             return skill_result::OBSTACLE;
@@ -529,6 +558,21 @@ fn unit_dead(u: &WorldObject) -> bool {
         .unwrap_or(false)
 }
 
+/// Howling Abyss NPCs whose rooms sit under a raised walkway: the Medusa packs, their
+/// Guardians and the Knights on the ledges above them (Normal 265 and Greater 280). They only
+/// notice, or answer a help call against, a unit on their own floor.
+fn howling_floor_bound(zone_id: u32, template_id: u32) -> bool {
+    matches!(zone_id, 265 | 280)
+        && matches!(
+            template_id,
+            11258 | 11264 | 11757 | 11759 | 12765 | 12784 | 12785
+        )
+}
+
+/// The height difference (m) at which [`howling_floor_bound`] NPCs treat a unit as being on
+/// another floor.
+const HOWLING_FLOOR_GAP: f32 = 3.0;
+
 /// The shared scan of `CheckAggression` / `CheckAlert`.
 fn scan_for_enemy(
     c: &AiCtx<'_>,
@@ -538,16 +582,20 @@ fn scan_for_enemy(
     near_mul: f32,
 ) -> Option<WorldObject> {
     let t = template_scalars(c);
-    let (can_fly, scale) = {
+    let (can_fly, scale, separate_floors) = {
         let n = c.npc.data();
-        (n.can_fly, n.unit.scale)
+        (
+            n.can_fly,
+            n.unit.scale,
+            howling_floor_bound(n.unit.transform.zone_id, n.unit.template_id),
+        )
     };
     let model_size = npc::model_size(c.server, &c.obj);
     let origin = npc::world_pos_and_rot(c.server, &c.obj);
     let my_z = origin.z;
     for (unit, range, pos) in units_by_distance(c, radius) {
-        if unit_dead(&unit) {
-            continue; // not counting dead Npc
+        if unit_dead(&unit) || (separate_floors && (my_z - pos.z).abs() > HOWLING_FLOOR_GAP) {
+            continue;
         }
         // Arbitrary value
         let max_height_gap = if can_fly {
@@ -870,6 +918,13 @@ pub fn update_aggro_help(c: &mut AiCtx<'_>, abuser: &WorldObject, radius: f32) {
         )
     };
     let link_data = &c.server.game_data.systems.npcs.npc.aggro_links;
+    let nearby_dungeon_help = c.server.world.world_of(&c.obj).is_some_and(|world| {
+        matches!(
+            world.template.name.as_str(),
+            "instance_cuttingwind_deadmine" | "instance_hadir_farm"
+        )
+    });
+    let attacker_pos = nearby_dungeon_help.then(|| npc::world_pos(c.server, abuser));
     let npcs: Vec<WorldObject> =
         npc::around(c.server, &c.obj, t.attack_start_range_scale * radius, false)
             .into_iter()
@@ -920,6 +975,30 @@ pub fn update_aggro_help(c: &mut AiCtx<'_>, abuser: &WorldObject, radius: f32) {
         };
         if npc::distance_to(c.server, &other, &c.obj, false) > help_dist {
             continue;
+        }
+        // The help distance is horizontal: the Howling Abyss Medusa packs (30 m) answered the
+        // Knights fighting on the walkway 15 m above their room.
+        if howling_floor_bound(other.transform().zone_id, ot.id)
+            && (npc::world_pos(c.server, &other).z - npc::world_pos(c.server, abuser).z).abs()
+                > HOWLING_FLOOR_GAP
+        {
+            continue;
+        }
+        // Keep incidental assistance near the pull. Authored groups have their own rules.
+        if let Some(attacker) = attacker_pos.filter(|_| !group_link) {
+            let helper = npc::world_pos(c.server, &other);
+            if (helper.z - attacker.z).abs() > 4.0
+                || calculate_distance(helper, attacker, true) > help_dist.max(10.0)
+                || !npc::can_see_target(c.server, &other, abuser)
+                || super::collision::line_of_sight(
+                    c.server,
+                    other.transform().instance_id,
+                    [helper.x, helper.y, helper.z + 1.0],
+                    [attacker.x, attacker.y, attacker.z + 1.0],
+                ) == Some(false)
+            {
+                continue;
+            }
         }
         // The template path is the C# `UpdateAggroHelp` (Behavior.cs, `a2ab80abd^`): the
         // special-rule branch requires `aggro_link_sight_check` to be enabled AND the abuser
@@ -1092,6 +1171,34 @@ fn is_armory_wave_add(c: &AiCtx<'_>) -> bool {
     npc.unit.transform.zone_id == 236 && (8964..=8969).contains(&npc.unit.template_id)
 }
 
+fn advance_armory_wave_from_portal(c: &mut AiCtx<'_>, k: BehaviorKind, delta_ms: i64) -> bool {
+    if !is_armory_wave_add(c) || c.st(k).armory_portal_cleared {
+        return false;
+    }
+    let pos = owner_pos(c);
+    let center = Vec3::new(200.0, 312.0, pos.z);
+    if calculate_distance(pos, center, false) <= 34.0 {
+        c.st(k).armory_portal_cleared = true;
+        return false;
+    }
+    // Ranged adds can otherwise begin their attacks from the portal recess.
+    // All three entrances have a clear approach toward the center.
+    if !is_using_skill(c)
+        && !npc::is_shackled_or_snared(c.server, &c.obj)
+        && !npc::skill_controller_running(&c.obj)
+    {
+        let speed = npc::real_movement_speed(&c.obj, f64::from(base_move_speed(c)));
+        npc_move_towards(
+            c,
+            center,
+            (speed * delta_seconds(delta_ms)) as f32,
+            npc::real_movement_flags(speed),
+            1.0,
+        );
+    }
+    true
+}
+
 /// `BaseCombatBehavior.ShouldReturn`.
 ///
 /// Deviation: the C# returned only while the NPC was within `absolute_return_distance` of its
@@ -1117,9 +1224,16 @@ fn should_return(c: &AiCtx<'_>) -> bool {
             |p: Vec3| (p.x - 200.0).hypot(p.y - 312.0) <= 50.0 && (18.0..=26.0).contains(&p.z);
         return !in_arena(me) || !in_arena(target_position);
     }
+    if is_stonebrother(c) {
+        return !npc::in_stonebrother_arena(me) || !npc::in_stonebrother_arena(target_position);
+    }
     let distance_to_target = calculate_distance(me, target_position, true);
     let distance_to_idle = calculate_distance(me, c.ai.idle_position, true);
     distance_to_target > return_distance || distance_to_idle > return_distance
+}
+
+fn is_stonebrother(c: &AiCtx<'_>) -> bool {
+    c.npc.data().unit.template_id == 11363 && c.obj.transform().zone_id == 262
 }
 
 /// The template's `(return_distance, absolute_return_distance)`, defaulting to 50 m / 200 m.
@@ -1297,6 +1411,8 @@ fn reset_chase_path(c: &mut AiCtx<'_>) {
     c.ai.path_node.found_path.clear();
     c.ai.path_node.end_point_pos = Vec3::default();
     c.ai.chase_path = None;
+    // A wait at a ledge belongs to that chase as well; a later fight starts its own.
+    c.ai.ledge_block = None;
 }
 
 /// Flying and swimming NPCs (`ActorModel.MovementId == 2` / `bUnderwaterCreature`) move in
@@ -1493,9 +1609,17 @@ fn move_in_range(c: &mut AiCtx<'_>, k: BehaviorKind, target: Option<&WorldObject
             skill.max_range > MELEE_ATTACK_RANGE as i32 && cast_path_blocked(c, skill, target)
         });
         if !needs_line_of_sight {
+            // The victim is in reach again: a wait at a ledge is over.
+            c.ai.ledge_block = None;
             npc::stop_movement(c.server, &c.npc);
             return;
         }
+    }
+    if is_stonebrother(c) && npc::in_stonebrother_arena(target_pos) {
+        // The Colossus's footprint cannot use the small-NPC corridor route.
+        // Chase on the arena floor while the room leash permits it.
+        npc_move_towards(c, target_pos, speed as f32, move_flags, 1.0);
+        return;
     }
     if geo_data_mode(c) && moves_freely(c) {
         // Flyers and swimmers chase in a straight 3D line; drop any route left over.
@@ -1526,14 +1650,157 @@ fn move_in_range(c: &mut AiCtx<'_>, k: BehaviorKind, target: Option<&WorldObject
         const WAYPOINT_TOLERANCE: f32 = 0.25;
         while let Some(next) = c.ai.path_node.found_path.front().copied() {
             if calculate_distance(pos, next, false) > WAYPOINT_TOLERANCE {
-                npc_move_towards(c, next, speed as f32, move_flags, WAYPOINT_TOLERANCE);
+                // Every corner before the last is a step along the planned route; the last one
+                // is the victim's position when the route was planned.
+                let route_corner = c.ai.path_node.found_path.len() > 1;
+                chase_move(
+                    c,
+                    target,
+                    next,
+                    ChaseStep {
+                        distance: speed as f32,
+                        flags: move_flags,
+                        tolerance: WAYPOINT_TOLERANCE,
+                        route_corner,
+                    },
+                );
                 return;
             }
             c.ai.path_node.current_target_pos = next;
             c.ai.path_node.found_path.pop_front();
         }
     }
-    npc_move_towards(c, target_pos, speed as f32, move_flags, 1.0);
+    chase_move(
+        c,
+        target,
+        target_pos,
+        ChaseStep {
+            distance: speed as f32,
+            flags: move_flags,
+            tolerance: 1.0,
+            route_corner: false,
+        },
+    );
+}
+
+/// How long (ms) a chaser may wait at a ledge without getting closer to its victim before it
+/// gives the victim up.
+const LEDGE_GIVE_UP_MS: i64 = 3_000;
+
+/// How much closer (m) to its victim a chaser waiting at a ledge must get for that to count
+/// as progress (a possible step sideways along the edge does not).
+const LEDGE_PROGRESS: f32 = 1.0;
+
+/// One chase step of [`chase_move`].
+#[derive(Debug, Clone, Copy)]
+struct ChaseStep {
+    /// Step length (m) before the speed modifier.
+    distance: f32,
+    flags: u8,
+    /// Arrival tolerance (m).
+    tolerance: f32,
+    /// The goal is a corner of the planned route, not the victim.
+    route_corner: bool,
+}
+
+/// A chase step towards `goal` (the victim or a route corner). A walker does not step off a
+/// ledge ([`npc::step_leaves_ledge`]): it waits at the edge (deviation from the C#, which
+/// walked it on at its own height through the air, see `PORTING.md`).
+///
+/// The wait ends only with progress: a step along the planned route, the chaser getting
+/// [`LEDGE_PROGRESS`] closer to the victim than it was at the edge, or the victim coming back
+/// within the walker's drop limit (a reachable chase again). A chaser that has made no
+/// progress for [`LEDGE_GIVE_UP_MS`] drops the victim it cannot reach, even when some steps
+/// in between were possible: a step sideways along the edge, or towards a victim that moves
+/// about below, used to restart the wait, so it could pace the edge for the whole fight.
+fn chase_move(c: &mut AiCtx<'_>, victim: &WorldObject, goal: Vec3, step: ChaseStep) {
+    let now = now_ms();
+    let victim_id = victim.obj_id();
+    if c.ai.ledge_block.is_some_and(|b| b.victim != victim_id) {
+        c.ai.ledge_block = None;
+    }
+    let own = owner_pos(c);
+    let victim_pos = npc::world_pos(c.server, victim);
+    let to_victim = calculate_distance(own, victim_pos, true);
+    if chase_step_leaves_ledge(c, goal, step.distance) {
+        let block = *c.ai.ledge_block.get_or_insert(LedgeBlock {
+            since_ms: now,
+            victim: victim_id,
+            distance: to_victim,
+        });
+        if c.npc.data().last_move_ms != 0 {
+            npc::stop_movement(c.server, &c.npc);
+        }
+        if now - block.since_ms >= LEDGE_GIVE_UP_MS {
+            give_up_unreachable_victim(c, victim);
+        }
+        return;
+    }
+    if let Some(block) = c.ai.ledge_block {
+        let zone_id = c.obj.transform().zone_id;
+        let victim_below = victim_pos.z < own.z - npc::walker_max_drop(zone_id);
+        if ledge_wait_over(&block, &step, to_victim, victim_below) {
+            c.ai.ledge_block = None;
+        } else if now - block.since_ms >= LEDGE_GIVE_UP_MS {
+            give_up_unreachable_victim(c, victim);
+            return;
+        }
+    }
+    npc_move_towards(c, goal, step.distance, step.flags, step.tolerance);
+}
+
+/// Whether a possible chase `step` ends the wait at a ledge `block`: a step along the planned
+/// route, getting [`LEDGE_PROGRESS`] closer to the victim (`to_victim`, 3D), or a victim no
+/// longer below the walker's drop limit (`victim_below` false: it climbed back up to the
+/// walker's floor, so this is a reachable chase again, even when the victim keeps its
+/// distance on a direct route). A step sideways towards a victim still below does not end it.
+fn ledge_wait_over(
+    block: &LedgeBlock,
+    step: &ChaseStep,
+    to_victim: f32,
+    victim_below: bool,
+) -> bool {
+    step.route_corner || !victim_below || to_victim < block.distance - LEDGE_PROGRESS
+}
+
+/// The end of a wait at a ledge: the victim leaves the aggro table and the route is dropped.
+fn give_up_unreachable_victim(c: &mut AiCtx<'_>, victim: &WorldObject) {
+    tracing::debug!(
+        npc = c.npc.obj_id,
+        victim = victim.obj_id(),
+        "chase: victim below a ledge, giving up"
+    );
+    npc::stop_movement(c.server, &c.npc);
+    reset_chase_path(c);
+    clear_aggro_of_unit(c.server, &c.obj, victim);
+}
+
+/// Whether the next chase step towards `goal` would take a walker off a ledge.
+fn chase_step_leaves_ledge(c: &AiCtx<'_>, goal: Vec3, distance: f32) -> bool {
+    if moves_freely(c) {
+        return false;
+    }
+    let pos = owner_pos(c);
+    let remaining = calculate_distance(pos, goal, false);
+    let step = distance * npc::move_speed_mul(&c.obj);
+    if remaining < 0.01 || step < 0.01 {
+        return false;
+    }
+    // Look at least half a metre ahead so a short step cannot creep over the edge.
+    let t = step.max(0.5).min(remaining) / remaining;
+    let (instance_id, zone_id) = {
+        let tr = c.obj.transform();
+        (tr.instance_id, tr.zone_id)
+    };
+    let dir = ((goal.x - pos.x) / remaining, (goal.y - pos.y) / remaining);
+    npc::step_leaves_ledge(
+        c.server,
+        instance_id,
+        zone_id,
+        pos.z,
+        (pos.x + t * (goal.x - pos.x), pos.y + t * (goal.y - pos.y)),
+        dir,
+    )
 }
 
 /// `RequestAvailableAiSkillList` / `RequestAvailableSkillList` (same filter on both list kinds).
@@ -1854,6 +2121,9 @@ fn attack_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_ms: i64) {
     let Some(target) = current_target(c) else {
         return;
     };
+    if advance_armory_wave_from_portal(c, k, delta_ms) {
+        return;
+    }
     if can_strafe(c, k) && !is_using_skill(c) {
         move_in_range(c, k, Some(&target), delta_ms);
     }
@@ -1924,9 +2194,9 @@ fn follow_path_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_ms: i64) {
     if !c.st(k).enter {
         return;
     }
-    // A player who triggers the intro may already be within melee range. Let the boss
-    // finish the authored descent and follow-up commands before switching to combat.
-    if c.running_armory_boss_intro() {
+    // These paths lead into a boss spawn. Let the actor finish the route
+    // and run the remaining commands before responding to nearby combat.
+    if c.running_encounter_intro() {
         run_current_path(c, delta_ms);
         return;
     }
@@ -1991,8 +2261,9 @@ fn run_current_path(c: &mut AiCtx<'_>, delta_ms: i64) -> bool {
             actor_flags,
             result,
         } => {
-            let mut move_speed = npc::real_movement_speed(&c.obj, f64::from(speed));
-            move_speed *= delta_seconds(delta_ms);
+            let pace = npc::real_movement_speed(&c.obj, f64::from(speed));
+            let actor_flags = actor_flags.unwrap_or_else(|| npc::real_movement_flags(pace));
+            let move_speed = pace * delta_seconds(delta_ms);
             // Stop within the same radius that counts as an arrival (`Template.Scale`, at least
             // the movement default 1 m); a smaller tolerance kept the NPC short of the point.
             npc_move_towards(c, target, move_speed as f32, actor_flags, scale.max(1.0));
@@ -2507,12 +2778,6 @@ fn run_command_set_tick(c: &mut AiCtx<'_>, delta_ms: i64) {
         return;
     }
     super::interaction::release(c);
-    // The wave receives its threat table during Spawning. Finish its OnSpawn
-    // skills before transitioning from RunCommandSet to combat.
-    if is_armory_wave_add(c) && !c.npc.data().unit.skill_state.aggro_table.is_empty() {
-        c.on_aggro_target_changed();
-        return;
-    }
     // A summon can gain aggro during Spawning, before an aggro change has a
     // transition. Honor it here before running the idle reset skills.
     let has_aggro = !c.npc.data().unit.skill_state.aggro_table.is_empty();
@@ -2605,6 +2870,10 @@ fn tick_current_ai_command(c: &mut AiCtx<'_>, delta_ms: i64) {
                 });
             }
             c.go_to_follow_path();
+            if name.starts_with("aipath_alistair") {
+                c.ai.path_handler.ai_path_speed = npc::running_move_speed(c.server, &c.npc);
+                c.ai.path_handler.ai_path_actor_flags = Some(4);
+            }
             if cmd.param1 == 1 {
                 // An empty Param2 walked the current route (see above): keep its name.
                 if !cmd.param2.trim().is_empty() {
@@ -2640,11 +2909,14 @@ fn tick_current_ai_command(c: &mut AiCtx<'_>, delta_ms: i64) {
         Cmd::Timeout => {
             c.ai.ai_time_out = cmd.param1;
             let wait = i64::from(c.ai.ai_time_out);
-            c.ai.current_command_run_time_ms = if matches!(cmd.cmd_set_id, 102 | 103 | 106 | 107) {
-                wait * 1000
-            } else {
-                wait
-            };
+            // The last-room cinematics give the actor three seconds to play
+            // its cue before the next command removes it.
+            c.ai.current_command_run_time_ms =
+                if matches!(cmd.cmd_set_id, 102 | 103 | 106 | 107 | 189 | 282) {
+                    wait * 1000
+                } else {
+                    wait
+                };
         }
         Cmd::Other(v) => {
             tracing::error!("AI command {v}: NotSupportedException");
@@ -3025,6 +3297,13 @@ fn big_monster_attack_enter(c: &mut AiCtx<'_>, k: BehaviorKind) {
     set_in_battle(c.server, &c.obj, true);
     super::npc_events::on_combat_started(c);
     c.ai.param = template_ai_params(c);
+    let template_id = c.npc.data().unit.template_id;
+    if let Some(skill) = matches!(template_id, 11110 | 11111 | 11358 | 11363 | 11582)
+        .then(|| ai_skills::new_skill(c, template_scalars(c).base_skill_id as u32))
+        .flatten()
+    {
+        set_weapon_range(c, k, &skill);
+    }
     c.st(k).enter = true;
 }
 
@@ -3080,7 +3359,11 @@ fn big_monster_attack_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_ms: i64) {
         .collect();
     // PickSkill
     let t = template_scalars(c);
-    let selected = if !available.is_empty() {
+    // At half health the Illusionist splits once the authored cooldown permits it.
+    let illusion = available.iter().find(|skill| skill.skill_type == 18485);
+    let selected = if let Some(illusion) = illusion {
+        Some(illusion.clone())
+    } else if !available.is_empty() {
         Some(available[rand::thread_rng().gen_range(0..available.len())].clone())
     } else if !ai_skills::on_cooldown(c, t.base_skill_id as u32) {
         Some(super::params::BigMonsterCombatSkill {
@@ -3095,7 +3378,17 @@ fn big_monster_attack_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_ms: i64) {
     let Some(selected) = selected else {
         // If skill list is empty, get Base skill
         if let Some(target) = target {
+            // The fallback pick sets the weapon range from whatever template skill it chose.
+            // A big monster's chase range must not follow it: Viboros kept the 30 m of a
+            // ranged pick and stood 15 m from the party for the rest of the fight.
+            let (min_range, max_range) = {
+                let s = c.st(k);
+                (s.min_weapon_range, s.max_weapon_range)
+            };
             pick_skill_and_use_it(c, k, SkillUseConditionKind::InCombat, &target, target_dist);
+            let s = c.st(k);
+            s.min_weapon_range = min_range;
+            s.max_weapon_range = max_range;
         }
         return;
     };

@@ -456,76 +456,6 @@ fn real_server_with(e: &Env, geo_data_mode: bool) -> crate::server::GameServer {
     server
 }
 
-/// Read-only batch scan: for every `npc_spawns*.json` entry of `main_world` (file order =
-/// server order, duplicate filter applied), report the probe floor and terrain height under the
-/// authored position so walker entries can be bucketed: probe-hit floors are authoritative
-/// (roofs/decks/porches), no-hit entries outside the snap windows are data errors. Writes a CSV
-/// to `AAEMU_OUT` when set; prints nothing else.
-#[tokio::test]
-#[ignore = "needs AAEMU_GAME_PAK"]
-async fn real_collision_walker_scan_csv() {
-    use crate::systems::npcs::json;
-    let Some(e) = env() else { return };
-    let out_env = std::env::var("AAEMU_OUT").ok();
-    let Some(out_path) = out_env else { return };
-    let server = real_server(&e);
-    let dir = app_path().join("Data/Worlds/main_world");
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .expect("dir")
-        .filter_map(Result::ok)
-        .filter(|f| {
-            let n = f.file_name().to_string_lossy().to_ascii_lowercase();
-            n.starts_with("npc_spawns") && n.ends_with(".json")
-        })
-        .map(|f| f.path())
-        .collect();
-    files.sort();
-    files.reverse();
-    let mut stored: HashMap<u32, Vec<[f64; 3]>> = HashMap::new();
-    let mut out = String::from("file,unit_id,x,y,z,hit_z,terrain_z,hole,inside_building\n");
-    for path in &files {
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(_) => continue,
-        };
-        let doc = match json::parse(&text) {
-            Ok(d) => d,
-            Err(_) => continue,
-        };
-        for entry in doc.as_array().unwrap_or(&vec![]).iter() {
-            let uid = entry.get("UnitId").and_then(|v| v.as_u64()).map(|u| u as u32);
-            let pos = entry.get("Position");
-            let (Some(uid), Some(pos)) = (uid, pos) else { continue };
-            let g = |k| pos.get(k).and_then(|v| v.as_f64());
-            let (Some(x), Some(y), Some(z)) = (g("X"), g("Y"), g("Z")) else { continue };
-            if stored.get(&uid).is_some_and(|v| {
-                v.iter().any(|s| (s[0] - x).abs() < 2.0 && (s[1] - y).abs() < 2.0 && (s[2] - z).abs() < 2.0)
-            }) {
-                continue;
-            }
-            stored.entry(uid).or_default().push([x, y, z]);
-            let hit = super::ground_height_probe(&server, 0, x as f32, y as f32, z as f32, super::GROUND_PROBE_UP, super::GROUND_PROBE_DOWN);
-            let terrain = super::terrain_height(&server, 0, x as f32, y as f32);
-            let hole = super::terrain_is_hole(&server, 0, x as f32, y as f32) == Some(true);
-            let building = super::inside_brush_bounds(&server, 0, x as f32, y as f32, z as f32) == Some(true);
-            let hit_z = hit.flatten().map(|h| h as f64);
-            out.push_str(&format!(
-                "{},{},{},{},{},{},{},{},{}\n",
-                path.file_name().unwrap().to_string_lossy(),
-                uid,
-                x,
-                y,
-                z,
-                hit_z.map(|v| format!("{v:.6}")).unwrap_or_default(),
-                terrain.map(|v| format!("{v:.6}")).unwrap_or_default(),
-                hole,
-                building
-            ));
-        }
-    }
-    std::fs::write(&out_path, out).expect("write csv");
-}
-
 /// Walking height resolution for the six Mistfiend (NPC 4227) spawns of Blackbreath Cave
 /// (`Data/Worlds/main_world/npc_spawns.json`): their authored Z sits below the heightmap
 /// surface, so the production `systems::ai::npc::reference_height_in` must never lift a
@@ -931,6 +861,68 @@ async fn real_instance_walkers_keep_the_floor_of_their_hall() {
     }
 }
 
+#[tokio::test]
+#[ignore = "needs AAEMU_GAME_PAK"]
+async fn real_palace_cellar_corridors_and_akmits_pool() {
+    use crate::systems::npcs::heightmap::ReferenceHeightAi;
+    use crate::systems::skills::controllers::Vec3 as UnitVec3;
+
+    let Some(e) = env_with(true) else { return };
+    let server = Arc::new(real_server_with(&e, true));
+    crate::systems::ai::geodata::start(&server);
+    let name = "instance_sal_temple";
+    let template = server
+        .game_data
+        .worlds
+        .get_world_template_by_name(name)
+        .unwrap()
+        .clone();
+    let world = server.world.create_world_instance(Arc::new(template), 100);
+    let _ = super::ground_height(&server, world.id, 615.5, 434.4, 148.8);
+    let water = crate::systems::ai::physics::world_water(&server, &world);
+    assert!(water
+        .is_water(UnitVec3::new(633.23, 451.13, 147.62))
+        .is_some());
+    assert!(water
+        .is_water(UnitVec3::new(615.54, 434.44, 148.84))
+        .is_none());
+    for (from, to) in [
+        ([510.8, 289.5, 148.22], [510.8, 286.5, 148.22]),
+        ([537.5, 300.0, 148.30], [540.5, 300.0, 148.30]),
+    ] {
+        let hit = super::raycast(
+            &server,
+            world.id,
+            from,
+            to,
+            mask::SOLID_TERRAIN,
+            ray_flags::SKILL_OBSTACLE,
+        );
+        assert_eq!(hit, Some(None), "corridor ray from {from:?} to {to:?}");
+    }
+    for (x, y, z, floor) in [
+        (510.8, 288.0, 149.1, 147.22),
+        (511.0, 267.9, 147.4, 147.0),
+        (541.5, 250.0, 144.0, 144.04),
+        (539.0, 298.0, 149.2, 147.30),
+        (557.7, 300.4, 150.0, 150.05),
+        (589.8, 331.3, 147.0, 147.03),
+    ] {
+        let ai = ReferenceHeightAi {
+            can_fly: false,
+            hold_or_idle: false,
+            spawner_z: Some(z),
+            world_z: z,
+        };
+        let height =
+            crate::systems::ai::npc::reference_height_in(&server, world.id, Some(ai), x, y, z, 240);
+        assert!(
+            (floor - height).abs() < 0.2,
+            "corridor ({x}, {y}, {z}) resolves to {height}"
+        );
+    }
+}
+
 /// The Profane Temple (`instance_sal_temple`) end boss Akmit (12189) knocked back in its hall: the
 /// ground probe only finds the terrain far under the hall, which testers saw the boss land on
 /// (2026-11-08). The displaced position must stay at the hall level.
@@ -1031,9 +1023,81 @@ async fn real_burnt_winters_steps_off_his_plinth_without_sinking_through_it() {
     for _ in 0..16 {
         move_towards(&server, &winters, move_ai, target, 0.25, 0, 0.05);
     }
+    let platform_front = winters.data().unit.transform;
+    assert!((platform_front.x - 285.0).abs() < 0.1);
+    assert_eq!(platform_front.z, z);
+    let target = crate::systems::skills::controllers::Vec3::new(282.0, y, 20.54);
+    for _ in 0..16 {
+        move_towards(&server, &winters, move_ai, target, 0.25, 0, 0.05);
+    }
     let on_floor = winters.data().unit.transform;
-    assert!((on_floor.x - 285.0).abs() < 0.1);
-    assert!((on_floor.z - 20.54).abs() < 0.1);
+    assert!((on_floor.x - 282.0).abs() < 0.1);
+    let floor_z = super::ground_height(&server, 100, target.x, target.y, z).unwrap();
+    assert!((on_floor.z - floor_z).abs() < 0.1);
+}
+
+#[tokio::test]
+#[ignore = "needs AAEMU_GAME_PAK"]
+async fn real_howling_npc_movement_stays_on_the_raised_passages() {
+    use crate::models::npc::Npc;
+    use crate::systems::ai::npc::{move_towards, MoveAi};
+    use crate::systems::skills::controllers::Vec3 as SkillVec3;
+    use crate::world::Entity;
+
+    let Some(e) = env_with(true) else { return };
+    let server = std::sync::Arc::new(real_server_with(&e, true));
+    for (i, world_name) in ["instance_howling_abyss", "instance_howling_abyss_2"]
+        .into_iter()
+        .enumerate()
+    {
+        let template = server
+            .game_data
+            .worlds
+            .get_world_template_by_name(world_name)
+            .unwrap()
+            .clone();
+        let zone = template.zone_keys[0];
+        let instance = 100 + i as u32;
+        let world = server
+            .world
+            .create_world_instance(std::sync::Arc::new(template), instance);
+        // Upper corridor and the approach to the Wailing Ranch, from level placements.
+        for (j, (x, y, z)) in [(660.784, 645.674, 193.717), (655.366, 548.2, 197.05)]
+            .into_iter()
+            .enumerate()
+        {
+            let npc = Entity::new(0x400 + i as u32 * 2 + j as u32, {
+                let mut npc = Npc::new(11757);
+                npc.unit.hp = 1000;
+                npc.unit.transform.set_xyz(x, y, z);
+                npc.unit.transform.zone_id = zone;
+                npc.unit.transform.instance_id = instance;
+                npc.unit.transform.world_id = instance;
+                npc.spawner_z = Some(z);
+                npc
+            });
+            world.spawn(&npc, &server.view_ctx());
+            for _ in 0..18 {
+                move_towards(
+                    &server,
+                    &npc,
+                    Some(MoveAi {
+                        hold_or_idle: false,
+                    }),
+                    SkillVec3::new(x + 6.0, y, z - 8.0),
+                    0.25,
+                    0,
+                    0.05,
+                );
+                let t = npc.data().unit.transform;
+                assert!(t.z > z - 2.5, "{world_name} at ({}, {}, {})", t.x, t.y, t.z);
+            }
+            assert!(
+                npc.data().unit.transform.x > x,
+                "the NPC moved along the passage"
+            );
+        }
+    }
 }
 
 /// Every `visareas.dat` and `object.dat` of every world parses strictly (no leftover bytes) and

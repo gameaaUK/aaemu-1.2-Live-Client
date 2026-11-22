@@ -268,6 +268,14 @@ fn burnt_scripted_rows_are_placed_once() {
 
 /// A server with the real skills / npcs / quests / AI tables and a synthetic Burnt world.
 fn real_server(db: &str) -> (Arc<GameServer>, Arc<WorldInstance>) {
+    real_encounter_server(db, WORLD, ZONE)
+}
+
+pub(super) fn real_encounter_server(
+    db: &str,
+    world_name: &str,
+    zone: u32,
+) -> (Arc<GameServer>, Arc<WorldInstance>) {
     let conn =
         rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .expect("compact db");
@@ -292,14 +300,14 @@ fn real_server(db: &str) -> (Arc<GameServer>, Arc<WorldInstance>) {
     data.systems.quests = crate::systems::quests::Data::load(&ctx).expect("quests data");
     data.systems.ai = crate::systems::ai::Data::load(&ctx).expect("ai data");
     data.systems.instances = crate::systems::instances::Data::load(&ctx).expect("instance data");
-    let template = WorldTemplate::synthetic(0, WORLD, 32, 32, ZONE);
+    let template = WorldTemplate::synthetic(0, world_name, 32, 32, zone);
     let server = Arc::new(test_server_with_world(data, template));
     server.set_self();
     let template = server
         .game_data
         .worlds
-        .get_world_template_by_name(WORLD)
-        .expect("Burnt world template")
+        .get_world_template_by_name(world_name)
+        .expect("encounter world template")
         .clone();
     let world = server
         .world
@@ -611,12 +619,147 @@ async fn real_data_burnt_sorvell_stacks_petrify_and_earthen_grip_holds_the_playe
         .find(|skill| skill.skill_type == 15592)
         .unwrap();
     assert_eq!((grip.health_range_min, grip.health_range_max), (0, 33));
+    let npc = sorvell.as_npc().unwrap();
+    let full_hp = npc.data().unit.max_hp;
+    npc.data().unit.hp = full_hp / 4;
+    assert_eq!(
+        skill::unit_use_skill(&server, &sorvell, 15592, &victim),
+        skill_result::NO_TARGET,
+        "a nearby player does not trigger Grip before Sorvell has aggro"
+    );
+    crate::systems::ai::npc::set_current_aggro_target(npc, Some(&victim));
+    crate::systems::skills::combat::add_unit_aggro(
+        &server,
+        &sorvell,
+        crate::systems::skills::state::AggroKind::Damage,
+        &victim,
+        1,
+    );
+    npc.data().unit.hp = full_hp;
+    assert_eq!(
+        skill::unit_use_skill(&server, &sorvell, 15592, &victim),
+        skill_result::NO_TARGET,
+        "Grip cannot bypass its health window through the basic attack fallback"
+    );
+    npc.data().unit.hp = full_hp / 4;
     assert_eq!(
         skill::unit_use_skill(&server, &sorvell, 15592, &victim),
         skill_result::SUCCESS
     );
     tokio::time::sleep(Duration::from_millis(3_250)).await;
     assert_eq!(player.data().unit.buffs.buff_count_by_id(2411), 1);
+}
+
+/// Sorvell (at his placement, 199.8 / 180.4 / 20.5) inside his Earthen Grip health window
+/// with `victim` as his aggro target, on a synthetic collision floor at his height.
+fn sorvell_gripping(server: &Arc<GameServer>, victim: &WorldObject) -> WorldObject {
+    let sorvell = force_spawn_unit(server, 8960);
+    crate::systems::ai::collision::flow_tests::enable_collision(
+        server,
+        sorvell.data().unit.transform.z,
+    );
+    let boss = WorldObject::from(&sorvell);
+    crate::systems::ai::npc::set_current_aggro_target(&sorvell, Some(victim));
+    crate::systems::skills::combat::add_unit_aggro(
+        server,
+        &boss,
+        crate::systems::skills::state::AggroKind::Damage,
+        victim,
+        1,
+    );
+    let max_hp = sorvell.data().unit.max_hp;
+    sorvell.data().unit.hp = max_hp / 4;
+    boss
+}
+
+/// A 3 m wall cube standing on the Armory floor west of Sorvell (x 195.5-198.5,
+/// y 178.9-181.9), or none.
+fn sorvell_west_wall(server: &Arc<GameServer>, wall: bool) {
+    let boxes = [(
+        0xA11,
+        aaemu_physics::math::Vec3::new(197.0, 180.4, 22.0),
+        1.5,
+    )];
+    crate::systems::ai::collision::flow_tests::add_wall_boxes(
+        server,
+        if wall { &boxes } else { &[] },
+    );
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_data_burnt_sorvell_earthen_grip_needs_sight_of_its_aggro_target() {
+    use std::time::Duration;
+
+    use crate::systems::skills::{skill, types::skill_result};
+
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let (server, _) = real_server(&db);
+    load_burnt(&server);
+    let (_client, player) = place_player(&server, 1, 193.5, 180.4, 20.5);
+    player.data().unit.hp = 30_000;
+    let victim = WorldObject::from(&player);
+    let sorvell = sorvell_gripping(&server, &victim);
+    sorvell_west_wall(&server, true);
+    assert_eq!(
+        skill::unit_use_skill(&server, &sorvell, 15592, &victim),
+        skill_result::NO_TARGET,
+        "a wall between Sorvell and his aggro target refuses the cast"
+    );
+    tokio::time::sleep(Duration::from_millis(3_250)).await;
+    assert_eq!(player.data().unit.buffs.buff_count_by_id(2411), 0);
+
+    sorvell_west_wall(&server, false);
+    assert_eq!(
+        skill::unit_use_skill(&server, &sorvell, 15592, &victim),
+        skill_result::SUCCESS,
+        "the same target in the open is gripped"
+    );
+    tokio::time::sleep(Duration::from_millis(3_250)).await;
+    assert_eq!(player.data().unit.buffs.buff_count_by_id(2411), 1);
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_data_burnt_sorvell_earthen_grip_skips_players_behind_a_wall() {
+    use std::time::Duration;
+
+    use crate::systems::skills::{skill, types::skill_result};
+
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let (server, _) = real_server(&db);
+    load_burnt(&server);
+    // The aggro target east of Sorvell, a second visible player north of him and a hidden
+    // player behind the wall to the west, all well inside the 30 m radius.
+    let (_target_client, target) = place_player(&server, 1, 203.0, 180.4, 20.5);
+    let (_open_client, open) = place_player(&server, 2, 199.8, 185.4, 20.5);
+    let (_hidden_client, hidden) = place_player(&server, 3, 193.5, 180.4, 20.5);
+    for p in [&target, &open, &hidden] {
+        p.data().unit.hp = 30_000;
+    }
+    let victim = WorldObject::from(&target);
+    let sorvell = sorvell_gripping(&server, &victim);
+    sorvell_west_wall(&server, true);
+    assert_eq!(
+        skill::unit_use_skill(&server, &sorvell, 15592, &victim),
+        skill_result::SUCCESS
+    );
+    tokio::time::sleep(Duration::from_millis(3_250)).await;
+    assert_eq!(target.data().unit.buffs.buff_count_by_id(2411), 1);
+    assert_eq!(
+        open.data().unit.buffs.buff_count_by_id(2411),
+        1,
+        "a visible player beside the aggro target is still gripped"
+    );
+    assert_eq!(
+        hidden.data().unit.buffs.buff_count_by_id(2411),
+        0,
+        "the wall shields the player behind it"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -649,6 +792,102 @@ async fn real_data_burnt_sorvell_drops_both_barrels_over_his_victim() {
             let t = barrel.gimmick.data().unit.transform;
             assert!(close(t.x, 203.0) && close(t.y, 180.4) && t.z > 20.5);
         }
+    }
+}
+
+/// Sorvell's barrels (gimmick 39, `barrel_oak_b.cgf`, `spawn_gimmick_effects` 99 / 105) tumble
+/// down at the authored (5, 10, 5) rad/s. The model stands on its origin, so the floor must
+/// stop the tumbling proxy's lowest point: with the origin on the floor a barrel landing on its
+/// side was half in the floor, and one landing upside down was buried. Each barrel settles on
+/// an end or on its side with that face on the floor and does not slide.
+#[tokio::test(start_paused = true)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_data_burnt_sorvell_barrels_land_on_their_model_not_in_the_floor() {
+    use std::time::Duration;
+
+    use super::gimmick::manager::{gimmick_tick, OAK_BARREL_PROXY_CYLINDER};
+    use crate::systems::skills::{skill, types::skill_result};
+
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let (server, world) = real_server(&db);
+    load_burnt(&server);
+    let template = server
+        .game_data
+        .systems
+        .npcs
+        .gimmick
+        .get_gimmick_template(39)
+        .unwrap();
+    assert!(template.model_path.ends_with("barrel_oak_b.cgf"));
+    assert_eq!((template.mass, template.gravity), (0.7, 9.8));
+    let sorvell = force_spawn_unit(&server, 8960);
+    let boss = WorldObject::from(&sorvell);
+    let floor = 20.5;
+    let (_client, player) = place_player(&server, 1, 203.0, 180.4, floor);
+    let victim = WorldObject::from(&player);
+    crate::systems::ai::npc::set_current_aggro_target(&sorvell, Some(&victim));
+    for id in [15649, 15668] {
+        assert_eq!(
+            skill::unit_use_skill(&server, &boss, id, &victim),
+            skill_result::SUCCESS
+        );
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+    }
+    let barrels = server.systems.npcs.gimmicks.for_world(INSTANCE_ID).active();
+    assert_eq!(barrels.len(), 2);
+    // No client files here: the barrel_oak_b proxy (checked against the model by
+    // `howling_world_tests::real_barrel_proxies_match_the_client_models`).
+    let proxy = OAK_BARREL_PROXY_CYLINDER;
+    let start: Vec<_> = barrels
+        .iter()
+        .map(|b| {
+            let t = b.gimmick.data().unit.transform;
+            (t.x, t.y)
+        })
+        .collect();
+    let mut deepest_old_sink: f32 = 0.0;
+    // 4 s of 50 ms ticks: every barrel lands and settles well before its 5.9 s fuse.
+    for step in 1..=80 {
+        for (barrel, &(x, y)) in barrels.iter().zip(&start) {
+            gimmick_tick(
+                &server,
+                &world,
+                barrel,
+                Duration::from_millis(50),
+                1_000 + step * 50,
+            );
+            let t = barrel.gimmick.data().unit.transform;
+            let clearance = proxy.floor_clearance([t.rot_x, t.rot_y, t.rot_z]);
+            assert!(
+                t.z - clearance >= floor - 1e-3,
+                "barrel {} sinks: lowest point {} at {t:?}",
+                barrel.gimmick.obj_id,
+                t.z - clearance
+            );
+            assert_eq!((t.x, t.y), (x, y), "a vertical drop does not slide");
+            if (t.z - (floor + clearance)).abs() < 1e-4 {
+                // In contact: the origin-on-floor rule would have sunk it this far.
+                deepest_old_sink = deepest_old_sink.max(clearance);
+            }
+        }
+    }
+    assert!(
+        deepest_old_sink > 0.2,
+        "the barrels touch down tilted ({deepest_old_sink} m)"
+    );
+    for barrel in &barrels {
+        let data = barrel.gimmick.data();
+        let t = data.unit.transform;
+        assert_eq!((data.vel, data.ang_vel), ([0.0; 3], [0.0; 3]), "at rest");
+        let axis = t.local().to_quaternion().rotate(proxy.axis);
+        assert!(
+            axis[2].abs() > 0.999 || axis[2].abs() < 1e-3,
+            "on an end or its side: axis {axis:?}"
+        );
+        let clearance = proxy.floor_clearance([t.rot_x, t.rot_y, t.rot_z]);
+        assert!((t.z - (floor + clearance)).abs() < 1e-4, "{t:?}");
     }
 }
 
@@ -887,7 +1126,7 @@ async fn real_data_burnt_final_room_runs_the_son_sequence_and_reveals_the_exit_o
     };
     {
         let mut p = player.data();
-        p.unit.transform.set_xyz(x + 12.0, y, z);
+        p.unit.transform.set_xyz(x - 32.0, y, z);
         p.unit.max_hp = 100_000;
         p.unit.hp = p.unit.max_hp;
     }
@@ -926,7 +1165,13 @@ async fn real_data_burnt_final_room_runs_the_son_sequence_and_reveals_the_exit_o
         skill_result::SUCCESS
     );
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    let wave: Vec<_> = [46651, 46642]
+    // Include the ranged add with its victim only a few meters from the west
+    // portal. It must advance toward the arena before starting its skill.
+    let ranged = spawns.get_npc_spawner(46631)[0]
+        .force_spawn(&server, 0)
+        .unwrap();
+    crate::systems::ai::hooks::engage(&server, &ranged, &victim);
+    let wave: Vec<_> = [46651, 46642, 46631]
         .into_iter()
         .flat_map(|id| spawns.get_npc_spawner(id))
         .flat_map(|s| s.spawned_npcs().into_values().flatten())
@@ -935,7 +1180,7 @@ async fn real_data_burnt_final_room_runs_the_son_sequence_and_reveals_the_exit_o
             (add, start)
         })
         .collect();
-    assert_eq!(wave.len(), 2, "both portals supplied an add");
+    assert_eq!(wave.len(), 3);
     for (add, _) in &wave {
         assert!(
             add.data()
@@ -960,7 +1205,8 @@ async fn real_data_burnt_final_room_runs_the_son_sequence_and_reveals_the_exit_o
         let n = add.data();
         assert_eq!(n.current_aggro_target, player.obj_id);
         assert!(
-            (n.unit.transform.x - start.x).hypot(n.unit.transform.y - start.y) > 1.0,
+            (n.unit.transform.x - 200.0).hypot(n.unit.transform.y - 312.0)
+                < (start.x - 200.0).hypot(start.y - 312.0) - 1.0,
             "add {} advanced beyond its portal",
             n.unit.template_id
         );

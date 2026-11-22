@@ -650,6 +650,18 @@ fn initial_target(
     if !caster.is_unit() {
         return None;
     }
+    // The updated cannon UI sends its confirmed impact point. The shipped
+    // self-targeted data still supports the forward shot from older clients.
+    if super::validation::is_portable_harpoon_shot(skill.id)
+        && matches!(
+            target_caster,
+            SkillCastTarget::Position { .. }
+                | SkillCastTarget::Position2 { .. }
+                | SkillCastTarget::Position3 { .. }
+        )
+    {
+        return Some(set_initial_target(server, caster, target_caster));
+    }
     let mut target: Option<WorldObject> = Some(caster.clone());
     if matches!(
         skill_caster,
@@ -657,7 +669,11 @@ fn initial_target(
     ) {
         target = world_of(server, caster).and_then(|w| w.unit(skill_caster.obj_id()));
     }
-    let tt = SkillTargetType::from_raw(i64::from(skill.template.target_type));
+    let tt = if super::validation::is_portable_harpoon_shot(skill.id) {
+        Some(SkillTargetType::SelfTarget)
+    } else {
+        SkillTargetType::from_raw(i64::from(skill.template.target_type))
+    };
     let caster_t = Target::Obj(caster.clone());
     let lookup = |tc: &mut SkillCastTarget| -> Option<WorldObject> {
         let found = if tc.obj_id() > 0 {
@@ -832,6 +848,61 @@ pub fn use_skill(
     )
 }
 
+fn sorvell_earthen_grip(skill_id: u32, caster: &WorldObject) -> bool {
+    skill_id == 15592
+        && caster
+            .as_npc()
+            .is_some_and(|npc| npc.data().unit.template_id == 8960)
+}
+
+fn earthen_grip_line_of_sight(
+    server: &GameServer,
+    caster: &WorldObject,
+    target: &WorldObject,
+) -> bool {
+    let from = world_pos(server, &Target::Obj(caster.clone()));
+    let to = world_pos(server, &Target::Obj(target.clone()));
+    crate::systems::ai::collision::line_of_sight(
+        server,
+        caster.transform().instance_id,
+        [from.x, from.y, from.z + 1.0],
+        [to.x, to.y, to.z + 1.0],
+    ) != Some(false)
+}
+
+fn earthen_grip_has_aggro(server: &GameServer, caster: &WorldObject) -> bool {
+    let Some(npc) = caster.as_npc() else {
+        return false;
+    };
+    let target_id = {
+        let n = npc.data();
+        let target_id = n.current_aggro_target;
+        // The basic-attack fallback can pick a self-targeted combat skill
+        // without consulting the boss's authored health window.
+        if n.unit.max_hp <= 0
+            || n.unit.hp <= 0
+            || i64::from(n.unit.hp) * 100 >= i64::from(n.unit.max_hp) * 34
+            || !n.unit.skill_state.aggro_table.contains_key(&target_id)
+        {
+            return false;
+        }
+        target_id
+    };
+    world_of(server, caster)
+        .and_then(|world| world.unit(target_id))
+        .is_some_and(|target| {
+            crate::systems::ai::npc::can_see_target(server, caster, &target)
+                && target.with_unit(|unit| unit.unit().hp > 0) == Some(true)
+                && crate::systems::ai::npc::distance_to(server, caster, &target, false) <= 30.0
+                && can_attack(
+                    server,
+                    &Target::Obj(caster.clone()),
+                    &Target::Obj(target.clone()),
+                )
+                && earthen_grip_line_of_sight(server, caster, &target)
+        })
+}
+
 /// [`use_skill`] with a check-only mode: every refusal is returned exactly as a real use would
 /// return it, but a passing check stops before the first cast-state mutation.
 #[allow(clippy::too_many_arguments)]
@@ -851,6 +922,9 @@ fn use_skill_impl(
             "Skill use refused: the caster is not a unit"
         );
         return (skill_result::INVALID_SOURCE, 0);
+    }
+    if sorvell_earthen_grip(skill.id, caster) && !earthen_grip_has_aggro(server, caster) {
+        return (skill_result::NO_TARGET, 0);
     }
     if let Err(result) = super::validation::check_item_zone(server, caster, &caster_caster) {
         tracing::debug!(
@@ -1230,6 +1304,7 @@ fn use_skill_impl(
             skill.state().plot_cooldown_snapshot = snapshot;
             start_global_cooldown(server, skill, caster, now);
             start_skill_cooldown(server, skill, caster, now);
+            super::debug_casts::report(server, skill, &ctx, tl, 0);
         }
         super::plots::run_plot(server, plot_id, ctx.clone(), skill.clone());
         if template.plot_only {
@@ -1244,6 +1319,7 @@ fn use_skill_impl(
     let mut cast_time = cast_time_ms(server, skill, caster);
     let ctm = skill.state().cast_time_multiplier;
     cast_time = (f64::from(cast_time) * f64::from(ctm)).round_ties_even() as i32;
+    super::debug_casts::report(server, skill, &ctx, tl, cast_time.max(0));
     if cast_time > 0 {
         // The 1.2 client measures a player's global cooldown from the cast start, so start it
         // now; `cast` would only start it at the cast end, refusing a skill the client already
@@ -2316,6 +2392,44 @@ pub fn npc_tag_targets(data: &super::Data, template: &SkillTemplate) -> Option<V
     tagged.then_some(ids)
 }
 
+/// Route scripted door hits to the boss's own gate, even if it died in the sunken part
+/// of the room. The gates and their no-attack areas share templates. Melkina's
+/// pair is at Y 250, and Tushan's is at Y 328–331.
+fn route_palace_cellar_gate(
+    server: &GameServer,
+    caster: &WorldObject,
+    skill_id: u32,
+    units: &mut Vec<WorldObject>,
+) {
+    if !matches!(skill_id, 17421..=17423 | 20615) {
+        return;
+    }
+    let Some(npc) = caster.as_npc() else { return };
+    let north = match npc.data().unit.template_id {
+        9809 => false, // Melkina
+        9796 => true,  // Tushan
+        _ => return,
+    };
+    let Some(world) = world_of(server, caster).filter(|w| w.template.name == "instance_sal_temple")
+    else {
+        return;
+    };
+    // Door cues have ten target slots. Nearby jars, NPCs and other props can
+    // fill them before the gate, especially when the boss dies far inside.
+    // Melkina's chest effect targets the caster once and needs no area targets.
+    units.clear();
+    units.extend(
+        world
+            .all_doodads()
+            .into_iter()
+            .filter(|doodad| {
+                let d = doodad.data();
+                matches!(d.template_id, 4577 | 5947) && (d.transform.y > 300.0) == north
+            })
+            .map(WorldObject::from),
+    )
+}
+
 /// `Skill.ApplyEffects(caster, casterCaster, targetSelf, targetCaster, skillObject)`.
 pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
     let caster = &ctx.caster;
@@ -2333,18 +2447,58 @@ pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
     let player = caster.as_player().cloned();
     let caster_t = Target::Obj(caster.clone());
     let target_self = &ctx.target;
+    if t.id == 16600
+        && caster
+            .as_npc()
+            .is_some_and(|n| n.data().unit.template_id == 10073)
+    {
+        if let Some(world) =
+            world_of(server, caster).filter(|w| w.template.name == "instance_sal_temple")
+        {
+            if let Some(barrier) = world
+                .all_doodads()
+                .into_iter()
+                .find(|d| d.data().template_id == 4580)
+            {
+                // Melkina's exit completes the barrier's timed sequence immediately.
+                crate::systems::npcs::doodad::manager::do_change_phase(
+                    server,
+                    &world,
+                    &barrier,
+                    Some(caster),
+                    12282,
+                );
+            }
+        }
+    }
     // Earthen Grip is marked Others, which the area filter interprets as neutral only.
     // Both it and Sorvell's barrel barrage select enemies that can receive their effects.
     let sorvell_area = matches!(t.id, 15592 | 15668) && caster.as_npc().is_some();
+    let earthen_grip = sorvell_earthen_grip(t.id, caster);
+    if earthen_grip && !earthen_grip_has_aggro(server, caster) {
+        return;
+    }
     // Serialize the readiness check, phase change and reward or spawn. A
     // concurrent cast may finish after the first changed the doodad phase.
     let egg_cast = t.id == super::validation::RED_DRAGON_EGG_SKILL;
     let cradle_chest = t.id == super::validation::CRADLE_CHEST_SKILL;
     let _doodad_operation =
         (egg_cast || cradle_chest).then(|| server.systems.economy.operation_scope());
-    if (egg_cast && super::validation::check_red_dragon_egg(server, caster, target_self).is_err())
-        || (cradle_chest && super::validation::check_cradle_chest(server, target_self).is_err())
-    {
+    let ready = if egg_cast {
+        super::validation::check_red_dragon_egg(server, caster, target_self)
+    } else if cradle_chest {
+        super::validation::check_cradle_chest(server, caster, target_self)
+    } else {
+        Ok(())
+    };
+    if let Err((result, _)) = ready {
+        if let Some(player) = player.as_ref().filter(|_| result == skill_result::BAG_FULL) {
+            player.send(crate::packets::world::SCErrorMsgPacket::new(
+                crate::systems::economy::error_message::BAG_FULL,
+                0,
+                true,
+            ));
+        }
         skill.state().cancelled = true;
         return;
     }
@@ -2404,6 +2558,10 @@ pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
                         o.with_unit(|u| u.unit().hp).unwrap_or(0),
                     )
             });
+        }
+        route_palace_cellar_gate(server, caster, t.id, &mut units);
+        if earthen_grip {
+            units.retain(|unit| earthen_grip_line_of_sight(server, caster, unit));
         }
         possible.extend(units.into_iter().map(Target::Obj));
         if selection == Some(SkillTargetSelection::Source) && target_self.as_obj().is_none() {
@@ -2482,21 +2640,25 @@ pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
                 .is_some_and(|object| npcs.accepts_doodad_skill_hit(server, object, t.id))
         });
     }
-    if t.target_area_count > 0 && possible.len() > t.target_area_count as usize {
-        if caster.as_npc().is_some()
-            && t.target_type == SkillTargetType::SelfTarget as i32
-            && t.target_area_radius > 0
-            && t.effects.is_empty()
-        {
-            // Encounter signals such as Raise Calleil's Water have no unit effects.
-            // Reserve their limited area slots for props that respond to the signal.
-            let npcs = server.systems.skills.ext.npcs();
-            possible.retain(|target| {
-                target
-                    .as_obj()
-                    .is_some_and(|object| npcs.accepts_doodad_skill_hit(server, object, t.id))
-            });
-        }
+    let mut over_count = t.target_area_count > 0 && possible.len() > t.target_area_count as usize;
+    if over_count
+        && caster.as_npc().is_some()
+        && t.target_type == SkillTargetType::SelfTarget as i32
+        && t.target_area_radius > 0
+        && t.effects.is_empty()
+    {
+        // Encounter signals such as Raise Calleil's Water have no unit effects. Every prop
+        // that responds to the signal receives it, and the area count does not apply: sixteen
+        // props answer Calleil's ten-target cue.
+        let npcs = server.systems.skills.ext.npcs();
+        possible.retain(|target| {
+            target
+                .as_obj()
+                .is_some_and(|object| npcs.accepts_doodad_skill_hit(server, object, t.id))
+        });
+        over_count = false;
+    }
+    if over_count {
         let mut with_d: Vec<(f32, Target)> = possible
             .into_iter()
             .map(|p| (distance_to(server, &p, target_self, false), p))
@@ -2539,13 +2701,19 @@ pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
                     }
                 }
             }
-        } else if o.as_doodad().is_some() {
+        } else if let Some(doodad) = o.as_doodad() {
+            let hit_skill = if t.id == 20615 && doodad.data().template_id == 5947 {
+                // Both rooms' no-attack areas accept Melkina's original open cue.
+                17422
+            } else {
+                t.id
+            };
             server
                 .systems
                 .skills
                 .ext
                 .npcs()
-                .doodad_skill_hit(server, o, caster, t.id);
+                .doodad_skill_hit(server, o, caster, hit_skill);
         }
     }
 
@@ -2555,9 +2723,23 @@ pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
     let mut to_apply: Vec<(Target, &SkillEffect)> = Vec::new();
     let mut last_applied: Option<&SkillEffect> = None;
     for effect in &t.effects {
-        let method = if t.id == 17635 && effect.effect_id == 19275 {
-            // Hieronimus casts one Demon's Howl while the son brings up the ward.
-            // The ward's own effect still targets its marker across the room.
+        // These scripted cues run once from the caster. Hieronimus casts Howl
+        // while a separate effect places the ward. Godfrey's timed dialogue
+        // continuation would multiply across his audience. The final-room
+        // cinematic timer belongs to the invisible cue actor.
+        let method = if matches!(
+            (t.id, effect.effect_id),
+            (17635, 19275)
+                | (19372, 23742)
+                | (21422, 29282)
+                | (21423, 29284)
+                | (21426, 29291)
+                | (19442, 23953)
+                | (19535, 24195)
+                | (19019, 24232)
+                | (19022, 24231)
+                | (21477, 29402)
+        ) {
             Some(ApplicationMethod::Source)
         } else {
             ApplicationMethod::from_raw(i64::from(effect.application_method))

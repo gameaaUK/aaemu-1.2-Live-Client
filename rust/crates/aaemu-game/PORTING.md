@@ -1625,7 +1625,8 @@ the x2game / cry3dengine decompiles (addresses below). Config `Physics` (`Config
   of the trees sit on the terrain with it, 23 % with y-major).
 * **Models** (`collision::{cgf,models}`): every `MeshPhysicsData` slot of a node's mesh through
   `LoadPhysGeometry` (blobs that share the render mesh get its positions / u16 indices / subset
-  material ids); node transforms are not applied (`AddPhysGeom` 0x300400D0 does not). Material
+  material ids). `AddPhysGeom` 0x300400D0 applies no node transform; the server turns a part
+  by its node chain's rotation (deviation, see the Howling Abyss follow-up entry). Material
   mappings / surface types are not loaded (hits report surface −1 / 0).
 * **Doodads** (`collision::objects`): model class by prefix (`sub_39451CE0`: `cgf://`,
   `vegetation://`, `cga://`, `prefab://` = the Brush objects of the prefab library; else no geometry)
@@ -1964,6 +1965,15 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
   on the living operator and keep their equipped-cannon requirements. The
   [r208022 client data patch](../../LIVE-TESTING.md#r208022-ship-skill-data)
   updates client prechecks for those skills and the cannon pickup.
+* systems::vehicles / skills (ship interaction retest, 2026-11-21): the
+  CryPhysics hull uses scenery side contacts to remove thrust into a cliff
+  brush and limit lift while in contact. Along-wall steering and reverse
+  thrust can still move the hull away. Harpoon plots 355/356 accept an aim
+  point up to 45 m away (from the plot distance), with 4 m of muzzle clearance
+  inferred from the authored muzzle offsets. Gimmicks 45/46 use their authored
+  launch speed and gravity, sweeping through scenery, ship hulls, and water.
+  Older client self-casts retain the forward launch. The client data patch
+  enables the aiming selector and the telescope's Hold Binoculars variants.
 
 * systems::social (blocked users): `CharacterBlocked` was stored and sent at login but never
   read, so a blocked player could still whisper, invite (party / raid / area, expedition,
@@ -3657,11 +3667,253 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
   covers the eight-second Howl cast.
   Meteor Shower 15629 places fire circle 4874 and the damage at the same ground point.
   The client projectile launches above the circle, below any solid ceiling in the drop path.
+  Earthen Grip requires a live, visible combat target in its authored health window.
+  The cast and its impact check sight so it does not grab from outside the fight or
+  through a wall. Dominated adds first move inward from the portals before using
+  their regular combat ranges. The 34 m approach radius is inferred from the three
+  portal positions. Winters keeps his authored elevation through the raised part
+  of `8843_move_00.path`, including the west end near X 284.7. A scripted route
+  without explicit actor flags now uses the movement pace to select walk or run.
   The stray Sharpwind Mines exit 5723 at the entrance doorway was replaced by the real 3673
   (same doorway, 3 m apart); the secret chests 7659 are owned by the quest-spawns lane. The
   `real_data_start_active_rule_counts_per_world` snapshot for this world becomes 2 `'f'` /
   2 cutscene skips instead of 2 / 3 (the removed 8962 plain row no longer skips its 11694
   cutscene spawner); that shared test table still has the old counts (open item).
+* systems::npcs (Howling Abyss encounters): the Godfrey dialogue's broad-area stages
+  19372, 21422, 21423 and 21426 schedule the next dialogue cast once. The receiver-specific
+  bubbles still use the authored target filters. Per-target scheduling multiplied the
+  continuation and repeatedly queued Greater Howling's command set 280.
+  Viboros's egg waves and Calleil's fire elementals use the compact database's event IDs
+  at existing spawn-file coordinates. The ID-to-position associations are inferred.
+  The adds inherit the boss's combat target before their idle cleanup can remove them.
+  The boss charges use the chosen opponent as their endpoint and the authored first
+  controller value as their travel time. Bomber kegs and Trieste bolts use authored
+  velocity and gravity, along with swept collision. Keg rebound and damping are inferred.
+  The water chamber footprint and baseline come from r208022's
+  `interaction_e.xml/howling_abyss.boss02_watervolume_01`. Its phase functions move the
+  server surface independently in each instance. Hellfire's effect-only clout runs its
+  authored damage pulse, and the floor spikes preserve their two-second injury.
+  The final-room invisible actors cue `id_265_01` or `id_280_01` for nearby players at
+  room height. Greater's approach sphere selects its own cinematic command, and the
+  actor stays alive through the scripted cue. The playback range and height cutoff are
+  inferred. The Greater vine
+  room takes missing facings from matching Normal placements.
+  **Boss follow-up:** Calleil's lightning elementals (12384, 12912) come from a plain
+  `SpawnEffect`, which has no summoner-target column. Their idle skill (20111, 21114) is a
+  `KillNpcWithoutCorpse` of their own template. They now join the boss's live combat
+  target, as the hatchlings do. Musperosa's orbs (clouts 1253/1254, 1537/1538) pulse their
+  own inside buff, Unknown Power (stack rule 4, 20 stacks). The C# skipped a `BuffEffect`
+  whose buff the unit already had. That let the inside buff block every pulse, and the
+  only stack left with the orb. A stacking inside buff now gains a stack per pulse. Each
+  pulse stack keeps its authored 60 s, and only the inside stack leaves with the area.
+  The unit records the index of the stack its first entry added (`trigger_stack_index`).
+  The last exit removes that stack only. A re-entry while pulse stacks remain adds no
+  inside stack, so its exit removes none.
+  A gimmick's self-targeted skill starts on the gimmick itself. The Trieste bolt's
+  detonation 21126 was refused as `skill_target_died` because gimmicks have no health.
+  Its `target_alive` flag now applies to the units in the area only, so the bolt stuns
+  the frenzied spirit (5366) and dispels Frenzy (tag 754). A clout without an inside buff
+  (Hellfire 1415/1542) cast its effects as `CastSkill(0, tl 0)`. The r208022 client's
+  `SCUnitDamagedPacket` handler (x2game `0x39398c80`) looks the skill up by its timeline
+  and drops the hit (`damage: invalid skill id`). Live, Hellfire's damage appeared in
+  neither the combat log nor the floating text. Such a doodad-owned trigger now casts as
+  cast-action kind 4 (`CastAction::Doodad`, formerly the unused `CastUnk3`): u32 doodad
+  template id and bc doodad object id. The client names the hit after the doodad template
+  (`damage: invalid doodad type`).
+* systems::npcs / data (Howling Abyss world data, 2026-11-21, tests in
+  `npcs::howling_world_tests`):
+  - **One NPC per recorded spawn.** Plain `npc_spawns.json` rows that share an `Id` were one
+    NPC recorded at several points. The Gluttons roam (Glutton spawner 13724's comment ends
+    `로머임`, "is a roamer"). Greater's Gluttons and a few pulled NPCs appeared up to seven
+    times, so Gluttons stood in pairs where Normal's identical pack has one. The first row of
+    each `Id` is kept. Its
+    pack partners match Normal's placements; the dropped rows mostly do not (3 of 30 within
+    1.5 m, against 182 of 211 unique rows). Removed 30 Greater rows and 6 Normal rows. Event
+    rows (`NpcSpawnerIds`) are untouched.
+  - **Greater doodad facings.** 90 Greater placements with `Yaw` 0 that share a position and
+    model with a Normal placement take Normal's exact yaw. They include the Weeping Charnel
+    House gate (6360), the battle doors (6332, with their extra rows on each door's width
+    line), and the iron gates of the next rooms, which were 70-162° off. The client collision
+    confirms the restored facings: each gate's width axis now meets the doorway walls. The
+    Rising Water doodad 6288 also takes Normal's -1°, which turns Calleil's chamber polygon
+    with it.
+  - **Lion Gate helper.** Greater's Lion Gate 6364 has the model path
+    `경로: cgf://.../ndeco_do_invisible.cgf`, so the client draws its placeholder. Its placement
+    now uses Normal's identical invisible logic gate 5603 (function group 14424). Neither
+    gate's logic family (30115 / 30040) has a subscriber. That this is the reported white
+    prop "at the vines" needs a live check.
+  - **Bomber keg (gimmick 49) rolls.** `barrel_grape_e.cgf` is centred on its origin: its
+    `proxy` cylinder (r 0.661, half length 0.916, read from the client model, or these values
+    without client files) is upright. The keg now lies on its side across its heading and keeps
+    its centre one scaled radius off floors and walls. Hard impacts bounce as before. After a
+    slow landing it rolls with a 4 m/s² rolling resistance, and its pitch and angular velocity
+    (`v / r` about the cross axis) follow the distance. The resistance is inferred.
+* systems::npcs (gimmick barrel proxies, 2026-11-22, tests in `gimmick::manager` and the
+  `real_barrel_proxies_match_the_client_models` /
+  `real_data_burnt_sorvell_barrels_land_on_their_model_not_in_the_floor` real-data tests):
+  - **Proxies in model space.** A gimmick's cylinder proxy is read with its node's rotation
+    applied, as the collision applies it to placed models. The `barrel_grape_e.cgf` proxy node
+    is turned so the cylinder lies along model X; the render mesh is long along X too
+    (x ±0.911, y ±0.634, z ±0.640). The keg rule above read the raw axis (node Z), so its
+    roll 90° pointed the keg's length along its heading: it tumbled end over end, and at each
+    quarter turn it stood on its end up to 0.25 m in the floor. The keg now lies with model X
+    across its heading and rolls about it. Without client files the known proxies of
+    `barrel_grape_e.cgf` and `barrel_oak_b.cgf` are used, keyed by model file, not template id.
+  - **Rolling by data.** Any launched trap whose model has a cylinder proxy rolls (only the
+    keg 49 in 1.2: the cannon shells and the Trieste bolts are prefabs, and the Palace Cellar
+    boulder keeps its sphere motion).
+  - **Sorvell's barrel (gimmick 39) lands on its model.** `barrel_oak_b.cgf` stands on its
+    origin (proxy r 0.474, half length 0.529, centre z 0.529). The barrage rows 99 / 105 spin
+    it at (5, 10, 5) rad/s, and the floor used to stop the origin, so a barrel that came down
+    tilted sank up to its radius on its side and its full 1.06 m upside down. The floor now
+    stops the tumbling proxy's lowest point. When the last bounce is too slow, the barrel
+    settles on whichever is nearer: an end (axis within 45° of vertical, upright or upside
+    down) or its side. The settle rule is inferred: retail simulated the 0.7 mass barrel in
+    its zone physics. The drop has no horizontal velocity, so the barrel neither glides nor
+    rolls.
+* systems::npcs (Howling Abyss follow-up, 2026-11-21): the event, water and breath fixes below.
+  Their tests are in `howling_event_tests.rs`.
+  * A `SphereSkill` area counts once per sphere id. Moving from one circle of a sphere into
+    an overlapping circle of the same sphere is not a new entry. A refused cast (for example
+    while the trigger NPC has not spawned) stays owed while the character is inside any
+    circle of the sphere. Godfrey's approach sphere (1946 / 2184) is a chain of fifteen circles, so each player
+    restarted his event script several times on the walk in. The rule is inferred; the
+    authored `trigger_condition_time` is still not used as a period.
+  * An NPC's `DamageEffect` row with a `target_npc_tag_id` skips the relation check for the
+    tagged NPCs. Godfrey's finale (19394 / 21438) gives 999999 damage to his own invisible
+    event trigger (12133 / 12787, faction 1), which the friendly relation had kept alive. Every
+    later entry into the sphere then respawned Godfrey and his boss form. Hieronimus's pet
+    removal and the other tagged scripted kills follow the same rule. Player casters are
+    unchanged.
+  * Encounter signals (an NPC self-target area skill with no unit effects, such as Raise
+    Calleil's Water 18938 / 21092) reach every doodad that accepts the skill hit. The ten-target
+    area count no longer applies to them. Sixteen props answer Calleil's signal. The water
+    volume's anchor is a corner of the pool, so when she fought on the far side the closest-ten
+    cut dropped it, and the client never received the rising phase.
+  * In both Howling Abyss worlds a river water record is only its physics contour. Each 1.2
+    river sector is a quad whose shape and contour are the same four corners. The open-world
+    river heuristic dropped those contours as too small, and it added a 40 m corridor around
+    the corners instead. That put the first corridor past the entrance (181.9 m floor under a
+    184.6 m surface), Godfrey's room and the Wailing Ranch approach under water, so players got
+    a breath meter and could drown there. Other worlds keep the heuristic.
+  * Greater's spawn file no longer places Normal's ghost Godfrey 12134 at the boss spawn
+    (530.9, 478.75). 12134 is the friendly "Ghost State" quest giver for Normal's level 44
+    "Ancient Titan Musperosa" (4893). Greater has no ghost or quest equivalent, so it stood
+    beside Greater's boss for the whole run. Greater keeps Normal's event trigger 12133,
+    which tag 815 lists with Greater's 12787.
+  * `NpcControlEffect` logs at debug, since area-wide scripts apply it to every matching NPC.
+* systems::npcs / ai (Howling Abyss follow-up, 2026-11-21): five tester reports after #157.
+  - **Bridge collision (first corridor stairs).** `sal_temple_brige02.cgf` keeps its physics
+    proxy under a root node turned by 90 degrees. The loader ignored node transforms, so the
+    stairs from the first corridor up to the entrance platform and the platform itself had no
+    collision. Walkers took the floor underneath and went inside the platform.
+    **Deviation:** `collision::models::node_frame` turns each static brush / vegetation part
+    by the rotation of its node chain (`cgf::node_world_tm`), applied as `pe_geomparams.q`.
+    Node translations and scales stay unapplied. The 1.2 models carry exporter leftovers
+    there: LOD nodes 36 m beside the root, proxies offset in centimetres, and
+    `mari_oscarprop02.cgf` scales its proxy to 0.54. Applying them cost 60 main_world spawn
+    floors and broke `real_client_floor_fixes_stand_on_a_collision_floor`. Doodad and house
+    shapes are unchanged. Measured with the gated `real_spawn_floor_audit`: 27 149 to 27 174
+    of 29 147 spawns on a floor. Both Howling Abyss worlds and Sal Temple are now 100 %, and
+    main_world goes from 23 623 to 23 625. 2 180 of the 2 198 Greater Howling waypoints stand
+    on the collision floor, against 2 114 before.
+  - **Indoor routes.** The bai forbidden areas are 2D outlines of the outdoor triangulation.
+    Every indoor waypoint (navType 4) of the Howling Abyss lies inside the outline of the
+    terrain under the dungeon, so `CheckImpossibleWalk` rejected all of them and A* found no
+    indoor route. **Deviation:** A* tests only triangle nodes against forbidden areas. With the
+    collision service, `geodata::fallback_path` skips ahead only to route nodes a walker
+    reaches in a straight line (`walkable_reduction`): no wall, a floor every metre within the
+    2 m probe, and no climb steeper than 1 m per metre plus 0.25 m. The C# `ReducePath` skip
+    (10 nodes, slope and forbidden-area test only) cut the stairs and sent the corridor mobs
+    into the wall under the platform. The climb limit came from the live check: going up, the
+    probe climbed the platform's 56-degree side lip (180.1 to 184.75 m over 3 m) one sample at
+    a time, so the route skipped the stair waypoint and the mobs rose 4.4 m in 3.8 m beside
+    the stairs. A shortcut still has to clear the forbidden areas, forbidden boundaries and
+    designer forbidden areas, as in `ReducePath`, unless both of its ends are indoor (nearest
+    navigation node not a triangle, `AiGeoData::is_indoor`). Without collision the C#
+    `ReducePath` remains.
+  - **Chasers at a ledge.** A chasing walker whose next step lands on a floor deeper than
+    `walker_max_drop` below it (`npc::step_leaves_ledge`) stays at the edge. After 3 s it drops
+    the victim from its aggro table and returns. **Deviation:** the C# kept such a walker at its
+    height (or took a navigation height) and it walked through the air. The Knights on the
+    walkway above the Medusa room followed players who jumped down that way.
+  - **Medusa pack help calls.** `aggro_link_help_dist` is horizontal. The Medusa pack (30 m)
+    answered the Knights fighting on the walkway 15 m above its room. The #157 floor rule for
+    these templates (3 m, `howling_floor_bound`) now applies to help calls as well.
+  - **Viboros's chase range.** `BigMonsterAttack` falls back to `PickSkillAndUseIt` when no
+    combat skill is ready, and that sets the weapon range from the skill it picked. Viboros
+    kept the 30 m of a ranged pick and stood 15 m from the party for the rest of the fight.
+    **Deviation:** the big-monster fallback no longer changes the chase range.
+  - **Single-ticket self loops.** The C# ticket check limits only events with more than one
+    ticket. Six authored events repeat themselves with a single ticket (Musperosa's Hellfire
+    Breath 5793, plots 125, 184, 552, 558 and 1430), so the plot never ended and Musperosa
+    stood casting in the centre of her room. **Deviation:** a single-ticket event does not
+    schedule itself again.
+  Tests: `npcs::howling_nav_tests::*` (gated by `AAEMU_COMPACT_DB`; the ground tests also by
+  `AAEMU_GAME_PAK`) and `ai::collision::cgf::tests::physics_node_takes_the_rotation_of_its_parent_chain`.
+* systems::ai / data (Howling Abyss aggro follow-up, 2026-11-22): leftovers of the second live pass.
+  - **Cut A\* routes.** `PathNode::find_route` stops after `20 x distance + 500` iterations and
+    returns the node it reached; the C# followed such a cut route as well. When the goal lies
+    in a part of the graph the start cannot reach, a short distance cuts the search early, and
+    the last node is wherever the search was expanding. The Greater walkway Knight's victim fell
+    12 m into the Medusa room: the cut route ended 106 m from the victim, 550 m along the
+    walkway, and the Knight left the ledge after about 1 s and walked off until its 50 m leash.
+    **Deviation:** a cut route counts only when its last node is nearer the goal (2D) than its
+    first (`Route::approaches_goal`); otherwise `find_path_with_radius` returns no route.
+  - **Ledge wait.** The 3 s wait of a chaser at a ledge (#165) ended at the first step it could
+    take. Now only progress ends it: a step to a route corner, or getting 1 m closer to the
+    victim than at the edge (`framework::LedgeBlock`), or the victim coming back within the
+    walker's drop limit (it climbed back up, so a direct chase that never gains a metre on it
+    still keeps it; `behaviors::ledge_wait_over`). A wait without progress ends after 3 s
+    even if steps sideways or away were possible in between. Reaching the victim or a state
+    change clears it, so a later fight does not inherit an old wait.
+  - **Gaps are not ledges.** `npc::step_leaves_ledge` takes the step direction. A missing floor
+    with the walker's floor going on (within 1 m of its level) no more than 1.5 m beyond is a
+    gap, not a ledge. Calleil's north gate (6360 at (329.5, 523.9)) has a strip about a metre
+    wide without collision floor along the gate line. Players and the waypoint graph cross it,
+    but Calleil stopped there and gave up a victim standing in the corridor behind it. He
+    now follows the victim through, and his 40 m leash still sends him home.
+  - **Greater pack data.** The pack at (502, 506) in Greater had Normal's Blackscale Corps
+    Archer 11261 (level 44) and Combatant 11754 (level 41), recorded at Normal's placements of
+    that pack. They are now Greater's 12768 and 12773, the members at the same place in
+    Greater's group spawners (14442 / 14453 for Normal's 13197 / 13195, same names).
+  - **Unchanged:** a GM `/move` of 37 m from Viboros (`return_distance` 33) sends him home. That
+    is the C# `ShouldReturn` rule. 21039 is the shared idle "open the door" skill, not a combat
+    end.
+  Tests: `ai::geodata::astar::tests::a_cut_search_that_ends_farther_from_the_goal_is_no_route`,
+  `ai::npc::npc_height_tests::a_narrow_gap_in_the_floor_is_not_a_ledge`, gated
+  `npcs::howling_nav_tests::{real_howling_nav_walkway_knight_waits_three_seconds_at_the_ledge,
+  real_howling_nav_calleil_follows_a_victim_out_through_the_north_gate}` and
+  `npcs::howling_world_tests::real_howling_greater_hostile_spawns_are_greater_templates`.
+* Palace Cellar (zone 240, `instance_sal_temple`)
+  - **Entrance barrier** — Melkina's scripted departure (16600) sends Salphira's Barrier
+    4580 to its authored final phase 12282. The existing 20-second timer also clears it
+    if the actor's path or dialogue is interrupted.
+  - **First and second corridors** — the 2.5 m limit on a walker finding a lower floor
+    also applies to the Cellar's stacked passages. Open Chapel, Locked Gate and Hall
+    doors drop their server colliders when the client plays the open animation. Their
+    compact func groups reuse the closed model.
+  - **Western Ishvara Palace Cellar Machine** — the underwater lever's false pulse
+    reaches the Crimson Flame through family 30012, inferred from its provider row.
+  - **Door fire** — the brazier's own phase owns the damage clout. Bucket hits advance
+    11715 through 12709 and 12710 to the inactive 12711. Each phase releases its
+    previous clout, including when a different prop is near the bucket's caster.
+  - **Profane Temple** — Giant Fire Elemental 9810 comes from Melkina's combat skill
+    16219. Its start-active placement was removed.
+  - **Melkina's gate** — the boss's open and close skills target its arena door and
+    the paired no-attack area at their authored locations. Nearby props previously
+    filled the death skill's target slots. The death cue reopens the gate from the
+    sunken floor and leaves Tushan's arena alone.
+  - **Postulants' Nave** — Tushan's on-death plot 653 places treasure chest 6125 and
+    its Hall of Retribution Key (20046) at the corpse.
+  - **Burning Stone** — gimmick 42 starts on the landing above the ramp and uses the
+    authored launch velocity, gravity, lifetime and collision skill. The floor
+    support and rolling radius are inferred from the existing gimmick contact radius.
+  - **Akmit's entrance** — sphere 1291 starts the monk's command set 72 and the
+    cinematic cue sends playback for `id_240_01`.
+  - **Akmit's fire** — the indoor pool puts out the damaging roar buff 2574 on water
+    contact and prevents it from starting on players already in the pool. Contact
+    counts even while the character's head remains above water.
 * systems::npcs (2026-10-13): corpse timers read the current despawn field, so fully looting
   an NPC applies the existing shorter deadline instead of retaining the five-minute loot
   extension captured at death. Only living NPCs count towards spawner population limits;
@@ -5119,6 +5371,25 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
   doodad.g`); the 1.2 templates and start groups are from `compact.sqlite3`. Tests:
   `npcs::sharpwind_doodad_tests::sharpwind_scripted_doodad_spawn_placements` and (gated by
   `AAEMU_COMPACT_DB`) `real_compact_db_sharpwind_scripted_doodad_spawn_templates`.
+* systems::npcs (Sharpwind encounters, 2026-11-21): Allistair runs his command-set paths using
+  his actor stance's run speed. The Sniper, Fortuneteller, and Illusionist use the range of their
+  base attack. Illusion (18485) takes priority at its authored half-health threshold. Frozen
+  Zone (5150) uses the summoner's faction for its clout. The healing and mana staff interactions
+  cast their area restoration skills from the player even though the staff despawns first.
+  Incidental help in Sharpwind and Hadir Farm checks the attacker's floor, distance, and line of
+  sight. Members of the same authored spawn batch still share their scripted aggro.
+  Nerta is untargetable through the two authored Bomb Drop buffs. The Colossus uses a room
+  leash, takes steps on the arena's floor, and faces the victim before directional casts.
+  Its hand-smash plots' near impacts are moved 1.5 m closer to cover the fist beside its body.
+  Okape plays sequence `id_262_01` for nearby players at the arena's height. His tornadoes
+  travel from their spawn points toward the arena and back during their authored hazard buff
+  (4225). Their referenced controller (3232) is missing from the 1.2 compact data.
+  Allistair's warehouse display chest (5600) is placed by the end of `aipath_alistair2_5`,
+  where his command set casts 19504 to open it. The existing Guild Storage Door and Stone
+  Lion guard that route. The rock barriers respond to the placed keg's authored explosion.
+  Dropping a keg takes the equipped pack once, and the five-second doodad timer detonates it.
+  **Inferred:** the display chest position, Colossus room and near-impact bounds, and the
+  tornado routes. See `npcs::sharpwind_combat_tests` for the real compact-data regressions.
 * systems::npcs (start-active spawners / Sharpwind NPC spawn data, 2026-11-11): a plain
   `npc_spawns.json` row (no `NpcSpawnerIds`) expands into **every** game-data spawner that lists
   the NPC as a member (`SpawnManager::AddNpcSpawner` / `get_spawner_ids`), and neither the C#
@@ -5277,11 +5548,23 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
   rows at their level placements (Inferred); compact 10557/11113 are `activation_state = 't'`
   and the inactive 11225/11220 variants are skipped by the loader. The 10021 row also clones
   the NORMAL farm group spawner 13501, which stays idle without a schedule, as for the other
-  farm members. The 116 shipped 1.2-era rows are kept (two of them are within 2 m of each
-  other and stay skipped as before). **Event rows are listed first in the file:** the 10.x level
+  farm members. **Event rows are listed first in the file:** the 10.x level
   spawners 61148 and 68236 stand within 2 m of kept plain 9480/9481 rows, and the loader's
   duplicate filter keys on `(UnitId, position)`; event entries never feed that position table,
   so an event row after the plain row would be dropped before its spawner registration.
+  **Encounter follow-up:** the first and last combat bosses, both Hadir actors, and the
+  scripted Victim's Soul use their event placements. The legacy Velarre actor (10065)
+  could finish its cleanup during the golem's entrance and remove actor 10070 before
+  it reached the spawn command. The encounter paths finish before reacting to nearby
+  combat. Removed legacy placements overlapping
+  the working skeleton, roadside and farm waves. These pack boundaries are inferred from
+  the sphere and spawner coordinates. Entrance packs with inactive 1.2 spawn chains retain
+  their legacy placements.
+  The golem's Slam (2659) runs its lift and fall on the server and sends the victim the
+  landing position. Poison puddles (3956) apply their authored damage-over-time buff.
+  Velarre's tombstones (3874) run their timed clout effects and attribute the chained
+  soul summon to Velarre. These clouts stay on their own doodads and retain the boss
+  as the source through phase changes.
   `doodad_spawns.json` gained the 15 `5958` "Hadir_Rotten Flesh Golem_Unable to Attack" guards
   and the two `4143` Necromancer's Cauldrons (skill 16577 -> the farm manager's command set ->
   spawner 61613); the two farm exits 4289/4927 keep their 1.2-era rows. The quest chest 7661
@@ -5297,9 +5580,9 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
   `real_data_hadir_spheres_run_the_buff_trigger_chains` (sphere 1300 -> buff 2931 -> spawners
   61979-61988; sphere 1308 -> buff 2939 -> 68521-68523) and
   `real_data_hadir_golem_death_spawns_the_cleanup_slaves` (skill 17608 -> 68524/68525/62019).
-  The start-active conformance snapshot (`instance_hadir_farm`) is now 113 `'f'` skips / 0
-  cutscene / 1 row with only event spawners: the eleven new rows each skip one inactive variant;
-  the shared Sharpwind snapshot was updated deliberately.
+  The start-active conformance snapshot (`instance_hadir_farm`) after removing the legacy
+  placements is 68 inactive spawner skips, zero cutscene skips and zero plain rows with only
+  event spawners.
   **Open item (reported, not changed):** the 12 event rows for 60909-60911, 61146-61148 and
   68235-68240 (the sphere 1298/1299 camps via skills 16726/16727) have no 1.2 producer: their
   `npc_spawner_spawn_effects` rows exist, but the 1.2 `compact.sqlite3` has no `skill_effects`
@@ -7018,6 +7301,18 @@ Additional world-side fixes from the same audit:
   fitting as the origin and attach the buff area to the moving ship. Phase cleanup now
   removes the school-owned trigger on expiry. Tests cover chumming near a fitting, sailing
   away and back, and expiry with the angler still inside.
+* `Doodad.DoPhaseFuncs` rolls `phase_ratio` once per phase entry in `0..10000`, resets
+  `cumulative_phase_ratio` to `0`, and evaluates sibling `DoodadFuncRatioChange` and
+  `DoodadFuncRatioRespawn` rows against disjoint half-open intervals `[prev, prev + ratio)`.
+  The C# port re-rolled `phase_ratio` on every phase func, compared with `<=` (making `ratio
+  = 9999` always hit and starving `ratio = 1` rows), never accumulated `cumulative_phase_ratio`
+  in `RatioChange`, and decremented it without reading or resetting it in `RatioRespawn`. That
+  caused ~30% of saltwater fish school (`6448`, phase `16998`, weights `4000/1500/1000/3500`)
+  spawns to miss all four species rows and fall through to fallback `Timer 7472` (Bluefin Tuna
+  `17231`), skewing the ocean to ~70% Tuna and starving Sailfish, Blue Marlin, and Sturgeon
+  schools (and similarly skewing freshwater `6447` phase `16996` into Carp `17243`). Unit and
+  real-compact tests cover cumulative ratio partitioning and matching chum activation (`5767`)
+  across all saltwater and freshwater species.
 * Ship replication preserves the physical quaternion instead of rebuilding it through the
   legacy Euler conversion, including mixed yaw/tilt and positive-W packet reconstruction.
   Solid hull and bottom boxes use transformed authored collision-proxy bounds independently

@@ -509,6 +509,16 @@ fn flush_execution_queue(
             let Some(next) = data.plots.parent_next_event(tree, child) else {
                 continue;
             };
+            // An event that repeats itself is bounded by its tickets. The C# ticket check only
+            // limits events with more than one ticket, so the six authored self-loops with a
+            // single ticket (Musperosa's Hellfire Breath 5793 among them) repeated until the
+            // plot was cancelled and kept their caster busy (deviation, see `PORTING.md`).
+            let event_id = tree.nodes[node].event_id;
+            if tree.nodes[child].event_id == event_id
+                && data.plots.event(event_id).is_some_and(|e| e.tickets <= 1)
+            {
+                continue;
+            }
             if condition != next.fail {
                 if next.per_target {
                     for t in &ti.effected {
@@ -931,6 +941,13 @@ fn update_target_info(
         SkillTargetRelation::from_raw(i64::from(state.skill.template.target_relation))
             .unwrap_or(SkillTargetRelation::Any);
     let caster_t = Target::Obj(state.ctx.caster.clone());
+    if state.skill.template.id == 20615 && event.id == 5347 {
+        // Tushan's reward is tied to his death. Require neither another unit within
+        // the 2 m plot shape nor a height lookup that can place it beneath the floor.
+        ti.target = Some(caster_t.clone());
+        ti.effected.push(caster_t);
+        return;
+    }
     let add_if_allowed = |ti: &mut PlotTargetInfo, t: Option<Target>| {
         if let Some(t) = t {
             if is_relation_valid(server, template_relation, &caster_t, &t) {
@@ -1066,14 +1083,23 @@ fn update_area_target(
 ) -> Option<Target> {
     let prev = ti.previous_target.clone()?;
     let mut pos: PosUnit = pos_unit_from(server, &prev);
+    let colossus = matches!(state.skill.template.id, 18374 | 18401 | 18406 | 19248)
+        && state.ctx.caster.transform().zone_id == 262;
+    // The near hand-smash circle covers the fist in front of the body. The
+    // second circle and outer impact remain distinct parts of the wind-up.
+    let distance = if colossus && matches!(event.id, 3199 | 3201) {
+        3500
+    } else {
+        args.distance
+    };
     if random {
         let deg: i32 = rand::thread_rng().gen_range(-180..180);
         pos.pos.rot_z = (deg as f32).to_radians();
         pos.add_distance_to_front(args.distance as f32 / 1000.0);
     } else {
         pos.rotate_z(-(args.angle as f32).to_radians());
-        if args.distance != 0 {
-            pos.add_distance_to_front(args.distance as f32 / 1000.0 - 0.01);
+        if distance != 0 {
+            pos.add_distance_to_front(distance as f32 / 1000.0 - 0.01);
         }
     }
     let prev_z = world_pos(server, &prev).z;
@@ -1103,7 +1129,43 @@ fn update_area_target(
         .flatten()
         .map_or(launch_z, |hit| (hit.pos.z - 0.5).max(floor));
         ti.source = Some(Target::Pos(launch));
-    } else if !meteor_impact {
+    } else if matches!(event.id, 4023 | 5919) && matches!(state.skill.template.id, 18976 | 21131) {
+        // Calleil's projectile effects use the raised location for the falling
+        // fireball. The damage cue that follows needs the floor under that marker.
+        let ground = crate::systems::ai::collision::ground_height_probe(
+            server,
+            pos.instance_id,
+            pos.pos.x,
+            pos.pos.y,
+            prev_z,
+            1.0,
+            3.0,
+        )
+        .flatten()
+        .unwrap_or(prev_z);
+        pos.pos.z = ground;
+        let mut launch = pos;
+        launch.pos.z += args.height_offset as f32 / 1000.0;
+        ti.source = Some(Target::Pos(launch));
+    } else if colossus {
+        pos.pos.z = crate::systems::ai::collision::ground_height_probe(
+            server,
+            pos.instance_id,
+            pos.pos.x,
+            pos.pos.y,
+            prev_z,
+            1.0,
+            1.5,
+        )
+        .flatten()
+        .unwrap_or(prev_z)
+            + args.height_offset as f32 / 1000.0;
+    } else if !meteor_impact
+        && !matches!(
+            (state.skill.template.id, event.id),
+            (18976, 4024) | (21131, 5920)
+        )
+    {
         // Max(previous Z + offset, WorldManager.GetHeight(posUnit.Transform)).
         // Prefer collision geometry and fall back to the authored heightmap.
         let ground = crate::systems::ai::collision::ground_height_or(
@@ -1148,8 +1210,9 @@ fn update_area_target(
     let units: Vec<WorldObject> = filter_targets(server, around, state, args, event.id)
         .into_iter()
         .filter(|unit| {
-            !meteor_impact
-                || (world_pos(server, &Target::Obj(unit.clone())).z - prev_z).abs() <= shape.value1
+            let z = world_pos(server, &Target::Obj(unit.clone())).z;
+            (!meteor_impact || (z - prev_z).abs() <= shape.value1)
+                && (!colossus || (z - prev_z).abs() <= 3.0)
         })
         .take(args.max_targets.max(0) as usize)
         .collect();

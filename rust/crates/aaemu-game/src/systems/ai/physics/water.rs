@@ -11,6 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
+use std::time::Instant;
 
 use crate::data::client_files::ClientFileManager;
 use crate::data::world_templates::CELL_SIZE;
@@ -434,6 +435,35 @@ struct Inner {
     areas: Vec<WaterBodyArea>,
     index: HashMap<(i32, i32), Vec<u32>>,
     ingested_cells: HashSet<(i32, i32)>,
+    calleil_level: Option<(u32, LevelChange)>,
+}
+
+impl Inner {
+    fn surface_offset(&self, area: u32) -> f32 {
+        self.calleil_level
+            .as_ref()
+            .filter(|(id, _)| *id == area)
+            .map_or(0.0, |(_, change)| change.offset())
+    }
+}
+
+#[derive(Debug)]
+struct LevelChange {
+    from: f32,
+    to: f32,
+    duration: f32,
+    start: Instant,
+}
+
+impl LevelChange {
+    fn offset(&self) -> f32 {
+        let progress = if self.duration > 0.0 {
+            (self.start.elapsed().as_secs_f32() / self.duration).min(1.0)
+        } else {
+            1.0
+        };
+        self.from + (self.to - self.from) * progress
+    }
 }
 
 /// `WaterBodies`.
@@ -486,11 +516,54 @@ impl WaterBodies {
         inner.areas.clear();
         inner.index.clear();
         inner.ingested_cells.clear();
+        inner.calleil_level = None;
     }
 
     /// Adds an area (tests / tools; `Areas.Add` + `RebuildSpatialIndex`).
     pub fn add(&self, area: WaterBodyArea) {
         Self::add_area(&mut self.lock(), area);
+    }
+
+    /// Raise or lower the chamber's server-side surface over the authored phase duration.
+    pub(crate) fn set_calleil_level(&self, anchor: Vec3, yaw: f32, offset: f32, duration: f32) {
+        let mut inner = self.lock();
+        let (id, from) = if let Some((id, change)) = &inner.calleil_level {
+            (*id, change.offset())
+        } else {
+            // r208022 boss02_watervolume_01 is relative to the doodad, not in the cell octree.
+            let (sin, cos) = (yaw + std::f32::consts::PI).sin_cos();
+            let mut area =
+                WaterBodyArea::new("Calleil's water chamber", WaterBodyAreaType::Polygon);
+            area.depth = 13.0;
+            area.points = [
+                (0.0, 0.0, 0.0),
+                (-13.796, 38.706, 0.244),
+                (-50.568, 22.119, 0.152),
+                (-36.012, -14.010, 0.030),
+                (0.0, 0.0, 0.0),
+            ]
+            .map(|(x, y, z)| {
+                Vec3::new(
+                    anchor.x + x * cos - y * sin,
+                    anchor.y + x * sin + y * cos,
+                    anchor.z + z - 0.9564,
+                )
+            })
+            .to_vec();
+            area.update_bounds();
+            let id = inner.areas.len() as u32;
+            Self::add_area(&mut inner, area);
+            (id, 0.0)
+        };
+        inner.calleil_level = Some((
+            id,
+            LevelChange {
+                from,
+                to: offset,
+                duration,
+                start: Instant::now(),
+            },
+        ));
     }
 
     /// `IsWater(point, out flowDirection)`: `Some(flow)` in water.
@@ -513,7 +586,8 @@ impl WaterBodies {
                 continue;
             }
             if let Some((surface, fd)) = area.get_surface(point) {
-                if point.z <= surface.z && point.z >= surface.z - area.depth {
+                let offset = inner.surface_offset(*id);
+                if point.z <= surface.z + offset && point.z >= surface.z - area.depth {
                     total += fd;
                     targets += 1;
                 }
@@ -551,10 +625,11 @@ impl WaterBodies {
                 if point.z < surface.z - area.depth {
                     continue;
                 }
-                let d = (surface.z - point.z).abs();
+                let z = surface.z + inner.surface_offset(*id);
+                let d = (z - point.z).abs();
                 if d < closest {
                     closest = d;
-                    chosen = surface.z;
+                    chosen = z;
                     flow = f;
                 }
             }
@@ -574,6 +649,19 @@ impl WaterBodies {
         cell_y: i32,
         objects: &ObjectsFile,
     ) {
+        self.add_cell_objects(hm, template_ocean_level, (cell_x, cell_y), objects, false);
+    }
+
+    /// [`Self::add_from_cell_data`]. With `river_sectors`, a river record is only the quad of
+    /// its physics contour (see [`Self::add_water`]).
+    pub(crate) fn add_cell_objects(
+        &self,
+        hm: Option<&WorldHeightmap>,
+        template_ocean_level: f32,
+        (cell_x, cell_y): (i32, i32),
+        objects: &ObjectsFile,
+        river_sectors: bool,
+    ) {
         let offset = Vec3::new(
             (cell_x * CELL_SIZE) as f32,
             (cell_y * CELL_SIZE) as f32,
@@ -581,7 +669,15 @@ impl WaterBodies {
         );
         for (i, prefab) in objects.prefabs.iter().enumerate() {
             if let Prefab::Water(w) = prefab {
-                self.add_water(hm, template_ocean_level, cell_x, cell_y, offset, w, i + 1);
+                self.add_water(
+                    hm,
+                    template_ocean_level,
+                    (cell_x, cell_y),
+                    offset,
+                    w,
+                    i + 1,
+                    river_sectors,
+                );
             }
         }
     }
@@ -591,12 +687,23 @@ impl WaterBodies {
         &self,
         hm: Option<&WorldHeightmap>,
         template_ocean_level: f32,
-        cell_x: i32,
-        cell_y: i32,
+        (cell_x, cell_y): (i32, i32),
         offset: Vec3,
         water: &WaterPrefab,
         prefab_idx: usize,
+        river_sectors: bool,
     ) {
+        if river_sectors
+            && water.volume_type == WaterVolumeType::River
+            && water.physics_contour_points.len() >= 3
+        {
+            // Each record of a level river is one sector quad. Its physics contour is the
+            // water the client builds, so the 40 m river corridor heuristic below would flood
+            // the dry passages next to small dungeon pools.
+            let name = format!("WaterContour_C{cell_x}-{cell_y}_{prefab_idx}");
+            self.add_polygon_from_physics_contour(hm, water, offset, &name, false);
+            return;
+        }
         if water.volume_type == WaterVolumeType::Ocean
             && water.surface_height
                 <= template_ocean_level + TEMPLATE_SEA_DUPLICATE_SURFACE_MARGIN_METERS
@@ -724,6 +831,12 @@ impl WaterBodies {
         template_ocean_level: f32,
     ) {
         let cradle = template_name == "instance_cradle_of_destruction";
+        let has_indoor_pools = cradle || template_name == "instance_sal_temple";
+        // The Howling Abyss pools are small river sectors beside dry passages.
+        let river_sectors = matches!(
+            template_name,
+            "instance_howling_abyss" | "instance_howling_abyss_2"
+        );
         // The level boat spawns before the first player enters and loads the cell.
         if cradle && !hm.is_cell_loaded(0, 0) {
             let _ = hm.get_height(files, 0.0, 0.0);
@@ -753,11 +866,16 @@ impl WaterBodies {
                             objects.prefabs.len()
                         );
                     }
-                    self.add_from_cell_data(Some(hm), template_ocean_level, cx, cy, &objects);
+                    self.add_cell_objects(
+                        Some(hm),
+                        template_ocean_level,
+                        (cx, cy),
+                        &objects,
+                        river_sectors,
+                    );
                 }
-                // Kroloal Cradle's elevated pools are indoor visarea objects.
-                // Ingest their closed contours for swimming and boat buoyancy.
-                if cradle {
+                // Elevated dungeon pools are indoor visarea objects.
+                if has_indoor_pools {
                     if let Some(areas) =
                         files
                             .read_file(&format!("{cell}/visareas.dat"))
@@ -787,6 +905,20 @@ impl WaterBodies {
 mod tests {
     use super::super::objects_file::tests::{object_dat, water_record};
     use super::*;
+
+    #[test]
+    fn calleil_water_is_contained_by_the_chamber_boundary() {
+        let water = WaterBodies::new(0.0);
+        water.set_calleil_level(
+            Vec3::new(100.0, 100.0, 170.0),
+            -std::f32::consts::PI,
+            0.7,
+            0.0,
+        );
+        // Both samples are in the bounding box. Only the first is in the chamber.
+        assert!(water.is_water(Vec3::new(70.0, 90.0, 169.5)).is_some());
+        assert!(water.is_water(Vec3::new(55.0, 90.0, 169.5)).is_none());
+    }
 
     fn lake(points: &[(f32, f32)], z: f32, depth: f32) -> WaterBodyArea {
         let mut a = WaterBodyArea::new("lake", WaterBodyAreaType::Polygon);

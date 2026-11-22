@@ -220,6 +220,7 @@ pub struct BehaviorSlot {
     pub combat_start_time: i64,
     pub skill_queue: VecDeque<AiSkill>,
     pub starting_skill_already_used: bool,
+    pub armory_portal_cleared: bool,
     // ---- concrete classes ----
     /// `_enter` (most behaviors).
     pub enter: bool,
@@ -257,6 +258,19 @@ pub enum NpcIntervalSite {
     AlmightyAttackBehavior,
 }
 
+/// A chase that stopped at a ledge (`behaviors::chase_move`): when it started and how far the
+/// victim was then. Only progress ends it: a step along a planned route, or the chaser getting
+/// clearly closer to the victim. A possible step sideways or away does not.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LedgeBlock {
+    /// Unix ms of the first blocked step.
+    pub since_ms: i64,
+    /// Object id of the victim the chaser was blocked chasing.
+    pub victim: u32,
+    /// 3D distance (m) from the chaser to the victim at the first blocked step.
+    pub distance: f32,
+}
+
 /// Bookkeeping of the last chase route (`behaviors::move_in_range` / `update_target`); the C#
 /// code only compared the victim position with `PathNode.EndPointPos`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -288,6 +302,8 @@ pub struct NpcAi {
     pub path_node: PathNode,
     /// The last chase route (`None` = no route yet / reset on entering or leaving combat).
     pub chase_path: Option<ChasePath>,
+    /// The chase is waiting at a ledge (`None` = not blocked), see [`LedgeBlock`].
+    pub ledge_block: Option<LedgeBlock>,
     behaviors: BTreeMap<BehaviorKind, BehaviorSlot>,
     transitions: BTreeMap<BehaviorKind, Vec<(TransitionEvent, BehaviorKind)>>,
     current: Option<BehaviorKind>,
@@ -345,6 +361,7 @@ impl NpcAi {
             param: None,
             path_node: PathNode::default(),
             chase_path: None,
+            ledge_block: None,
             behaviors: BTreeMap::new(),
             transitions: BTreeMap::new(),
             current: None,
@@ -633,18 +650,20 @@ impl<'a> AiCtx<'a> {
 
     /// `OnAggroTargetChanged()`.
     pub fn on_aggro_target_changed(&mut self) {
-        if self.running_armory_boss_intro() {
+        if self.running_encounter_intro() {
             return;
         }
         self.transition(TransitionEvent::OnAggroTargetChanged);
     }
 
-    pub(crate) fn running_armory_boss_intro(&self) -> bool {
+    pub(crate) fn running_encounter_intro(&self) -> bool {
         self.ai
             .current_command
             .as_ref()
             .or_else(|| self.ai.commands_queue.front())
-            .is_some_and(|command| matches!(command.cmd_set_id, 103 | 106 | 107))
+            .is_some_and(|command| {
+                matches!(command.cmd_set_id, 65 | 79..=81 | 103 | 106 | 107 | 126)
+            })
     }
 
     // ---- GoToX (forced state changes; the AI characters override a few) ----
@@ -744,6 +763,7 @@ impl<'a> AiCtx<'a> {
         }
         let h = &mut self.ai.path_handler;
         h.path_name = stem.unwrap_or_else(|| name.to_string());
+        h.ai_path_actor_flags = None;
         if !add_to_queue_only {
             h.ai_path_points.clear();
             // Set to true to trigger initial loading, need to enable it again in the .path file

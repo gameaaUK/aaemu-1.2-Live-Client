@@ -12,15 +12,11 @@ pub mod funnel;
 pub mod graph;
 pub mod manager;
 #[cfg(test)]
-mod corridor_tests;
-#[cfg(test)]
 mod real_data;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
-
-use crate::systems::ai::collision;
 
 use crate::data::client_files::ClientFileManager;
 use crate::server::GameServer;
@@ -130,16 +126,6 @@ pub fn start(server: &Arc<GameServer>) {
         ));
         if enabled {
             g.zone_bai();
-            if server.config.world.pre_load_geodata {
-                let t0 = std::time::Instant::now();
-                let n = g.prewarm();
-                tracing::info!(
-                    "geodata pre-warm: {} cells of {} in {} ms",
-                    n,
-                    t.name,
-                    t0.elapsed().as_millis()
-                );
-            }
         }
         all.insert(t.id, g.clone());
         server.systems.ai.geodata.install(g);
@@ -237,6 +223,16 @@ pub fn plan_route(c: &mut AiCtx<'_>, target: Vec3) -> Option<usize> {
     c.ai.path_node.found_path.clear();
     let geo = geo_of(c.server, &c.obj)?;
     let (start, end) = (c.ai.path_node.start_point_pos, c.ai.path_node.end_point_pos);
+    // A local ground route can be shorter than the authored navmesh when the victim
+    // is outside its triangles. Require continuous terrain support and a wall-free route.
+    if matches!(
+        geo.line_passes_through_forbidden_area(start, end),
+        Ok(false)
+    ) && direct_ground_route(c.server, c.obj.transform().instance_id, start, end)
+    {
+        c.ai.path_node.found_path.push_back(end);
+        return Some(1);
+    }
     let smooth = match c
         .ai
         .path_node
@@ -255,171 +251,40 @@ pub fn plan_route(c: &mut AiCtx<'_>, target: Vec3) -> Option<usize> {
         }
         None => fallback_path(c, &geo, start, end, me, target)?,
     };
-    // `World.AiPathCollisionCheck` (Rust only): the navmesh says a corridor is walkable at the
-    // probe radius, but the client stops a remote NPC on the collider entity that sits inside it
-    // (brush, trunk, rock); that mismatch is what makes an aggroed NPC run in place against the
-    // obstacle until the next waypoint past it. Pull the path around colliders so the polyline
-    // the client walks is one its capsule can actually pass.
-    if c.server.config.world.ai_path_collision_check {
-        let adjusted = corridor_clear_path(c, &c.ai.path_node.found_path);
-        c.ai.path_node.found_path = adjusted;
-    }
     // Chase regeneration compares with the victim's actual position, not a node's centroid.
     c.ai.path_node.end_point_pos = target;
     Some(raw_steps)
 }
 
-/// Walking ray height (m) above the path points for the corridor check.
-const PATH_RAY_HEIGHT: f32 = 0.5;
-/// A collider hit within this distance (m) of the segment end is fine: the waypoint is past it.
-const PATH_END_MARGIN: f32 = 0.3;
-/// Offsets (m) tried around a blocking collider, nearest first.
-const DETOUR_RADII: [f32; 4] = [0.5, 1.0, 1.5, 2.0];
-/// Ray budget of one corridor pass so a heavily blocked path cannot make a plan arbitrarily
-/// expensive; the remaining segments keep the old behavior when the budget is spent.
-const PATH_MAX_RAYS: usize = 24;
+fn direct_ground_route(server: &GameServer, instance_id: u32, start: Vec3, end: Vec3) -> bool {
+    use super::collision::{
+        ground_height_probe,
+        walk::{terrain_supports_step, walk_blocked},
+    };
 
-/// One raycast of the corridor pass. `ray` receives the segment at the walking ray height and
-/// reports the raw hit; a hit within `PATH_END_MARGIN` of the segment end does not block.
-fn blocking_hit(
-    rays: &mut usize,
-    ray: &mut dyn FnMut(Vec3, Vec3) -> Option<collision::query::Hit>,
-    a: Vec3,
-    b: Vec3,
-) -> Option<collision::query::Hit> {
-    *rays += 1;
-    let hit = ray(a, b)?;
-    (hit.dist < segment_len(a, b) - PATH_END_MARGIN).then_some(hit)
-}
-
-fn segment_len(a: Vec3, b: Vec3) -> f32 {
-    ((b.x - a.x).powi(2) + (b.y - a.y).powi(2) + (b.z - a.z).powi(2)).sqrt()
-}
-
-/// Detour candidates around a blocking hit on the segment `from` -> `to`, ordered by the walk
-/// length they add (tie-break deterministic). The hit normal points back at the ray origin, so
-/// the open side is the normal side; candidates fan out along it toward the obstacle edge.
-pub fn detour_candidates(from: Vec3, to: Vec3, hit: &collision::query::Hit) -> Vec<Vec3> {
-    let dx = to.x - from.x;
-    let dy = to.y - from.y;
-    let dl = (dx * dx + dy * dy).sqrt();
-    let mut out = Vec::new();
-    for &r in &DETOUR_RADII {
-        // Normal fan: straight off the hit face, then the two tangential sides.
-        let mut dirs: Vec<(f32, f32)> = vec![(hit.normal.x, hit.normal.y)];
-        if dl > 0.0 {
-            dirs.push((-dy / dl, dx / dl));
-            dirs.push((dy / dl, -dx / dl));
-        }
-        for (nx, ny) in dirs {
-            let p = Vec3::new(hit.pos.x + nx * r, hit.pos.y + ny * r, hit.pos.z);
-            let cost = hypot_xy(from.x, from.y, hit.pos.x, hit.pos.y)
-                + hypot_xy(hit.pos.x, hit.pos.y, p.x, p.y)
-                + hypot_xy(p.x, p.y, to.x, to.y);
-            out.push((cost, p));
-        }
+    let distance = (end.x - start.x).hypot(end.y - start.y);
+    if !(0.25..=24.0).contains(&distance) || (end.z - start.z).abs() > 4.0 {
+        return false;
     }
-    out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    out.into_iter().map(|(_, p)| p).collect()
-}
-
-fn hypot_xy(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt()
-}
-
-/// The path with blocked segments pulled around colliders; segments the pass cannot fix stay as
-/// planned (the old behavior). Needs the physics world of the instance; without it the path is
-/// returned unchanged. `ray` receives the segment at the walking ray height and reports the
-/// blocking hit (hits within `PATH_END_MARGIN` of the segment end do not block).
-pub fn pull_around_colliders(
-    npc_id: u32,
-    start: Vec3,
-    path: &VecDeque<Vec3>,
-    rays: &mut usize,
-    ray: &mut dyn FnMut(Vec3, Vec3) -> Option<collision::query::Hit>,
-) -> VecDeque<Vec3> {
-    if path.is_empty() {
-        return path.clone();
-    }
-    let mut out: VecDeque<Vec3> = VecDeque::new();
-    let mut prev = start;
-    for &p in path.iter() {
-        if p == prev {
-            out.push_back(p);
-            continue;
-        }
-        if *rays >= PATH_MAX_RAYS {
-            out.push_back(p);
-            prev = p;
-            continue;
-        }
-        let Some(hit) = blocking_hit(rays, ray, prev, p) else {
-            out.push_back(p);
-            prev = p;
-            continue;
+    let segments = (distance / 3.0).ceil() as u32;
+    let mut from = [start.x, start.y, start.z];
+    for step in 1..=segments {
+        let t = step as f32 / segments as f32;
+        let x = start.x + t * (end.x - start.x);
+        let y = start.y + t * (end.y - start.y);
+        let Some(Some(z)) = ground_height_probe(server, instance_id, x, y, from[2], 1.0, 1.0)
+        else {
+            return false;
         };
-        for cand in detour_candidates(prev, p, &hit) {
-            if *rays >= PATH_MAX_RAYS {
-                break;
-            }
-            if blocking_hit(rays, ray, prev, cand).is_some() {
-                continue;
-            }
-            if *rays >= PATH_MAX_RAYS {
-                break;
-            }
-            if blocking_hit(rays, ray, cand, p).is_some() {
-                continue;
-            }
-            out.push_back(cand);
-            tracing::info!(
-                npc = npc_id,
-                hit = ?hit.owner,
-                dist = hit.dist,
-                "corridor detour inserted: {} -> {:?}",
-                hit.dist,
-                cand
-            );
-            break;
+        let to = [x, y, z];
+        if !terrain_supports_step(server, instance_id, from, to)
+            || walk_blocked(server, instance_id, from, to) != Some(false)
+        {
+            return false;
         }
-        out.push_back(p);
-        prev = p;
+        from = to;
     }
-    out
-}
-
-/// The `World.AiPathCollisionCheck` pass over a planned route (see `pull_around_colliders`).
-pub fn corridor_clear_path(c: &AiCtx<'_>, path: &VecDeque<Vec3>) -> VecDeque<Vec3> {
-    if path.is_empty() {
-        return path.clone();
-    }
-    let instance_id = c.obj.transform().instance_id;
-    if collision::phys_world(c.server, instance_id).is_none() {
-        return path.clone();
-    }
-    let mut rays = 0usize;
-    let ignored = [(collision::world::ObjKind::Unit, c.obj.obj_id())];
-    let start = c.ai.path_node.start_point_pos;
-    let npc_id = c.npc.obj_id;
-    let result = pull_around_colliders(
-        npc_id,
-        start,
-        path,
-        &mut rays,
-        &mut |a, b| {
-            collision::raycast_ignoring_objects(
-                c.server,
-                instance_id,
-                [a.x, a.y, a.z + PATH_RAY_HEIGHT],
-                [b.x, b.y, b.z + PATH_RAY_HEIGHT],
-                collision::query::mask::SOLID,
-                collision::query::ray_flags::DEFAULT,
-                &ignored,
-            )
-            .flatten()
-        },
-    );
-    result
+    (from[2] - end.z).abs() <= 1.0
 }
 
 /// `Npc.FindPath(abuser)`: a route from the NPC to the abuser as `FoundPath`; a chased player
@@ -483,6 +348,12 @@ fn fallback_path(
     if res_list.last() != Some(&target) {
         res_list.push(target);
     }
+    let instance_id = c.obj.transform().instance_id;
+    let zone_key = c.obj.transform().zone_id;
+    if let Some(r) = walkable_reduction(c.server, geo, zone_key, instance_id, &res_list, 10) {
+        c.ai.path_node.found_path = r;
+        return Some(res_list.len());
+    }
     match geo.reduce_path(&res_list, 10) {
         Ok(r) => c.ai.path_node.found_path = r,
         Err(GeoError) => {
@@ -494,4 +365,291 @@ fn fallback_path(
         }
     }
     Some(res_list.len())
+}
+
+/// `ReducePath` for a server with the collision service: from each kept node, skip ahead to the
+/// farthest of the next `max_node_skip` nodes that a walker reaches in a straight line
+/// ([`straight_walk_is_clear`]). The C# skip only tested the slope and the forbidden areas, so
+/// in the indoor waypoint graphs (Howling Abyss) the 10-node skip cut the stairs from a
+/// corridor up to a platform and the chaser walked into the wall under the platform (deviation,
+/// see `PORTING.md`). `None` without the collision service (the caller keeps `ReducePath`).
+///
+/// A shortcut must also stay clear of the bai's forbidden areas, boundaries and designer
+/// forbidden areas, as in `ReducePath`, unless both of its ends are indoor (their nearest
+/// navigation node is a waypoint, [`AiGeoData::is_indoor`]): the forbidden areas are 2D
+/// outlines of the outdoor triangulation, and an instance hall lies inside the outline of the
+/// terrain under it.
+fn walkable_reduction(
+    server: &GameServer,
+    geo: &AiGeoData,
+    zone_key: u32,
+    instance_id: u32,
+    found: &[Vec3],
+    max_node_skip: usize,
+) -> Option<std::collections::VecDeque<Vec3>> {
+    super::collision::phys_world(server, instance_id)?;
+    let indoor: Vec<bool> = found.iter().map(|p| geo.is_indoor(zone_key, *p)).collect();
+    let shortcut = |from: usize, to: usize| {
+        (indoor[from] && indoor[to]
+            || matches!(
+                geo.line_passes_through_forbidden_area(found[from], found[to]),
+                Ok(false)
+            ))
+            && straight_walk_is_clear(server, instance_id, found[from], found[to])
+    };
+    let mut res = std::collections::VecDeque::new();
+    let mut start = 0usize;
+    while start < found.len() {
+        res.push_back(found[start]);
+        let last = (start + max_node_skip).min(found.len() - 1);
+        let next = (start + 1..=last)
+            .rev()
+            .find(|&end| end == start + 1 || shortcut(start, end))
+            .unwrap_or(start + 1);
+        start = next;
+    }
+    Some(res)
+}
+
+/// The steepest climb (metres per horizontal metre, 45 degrees) of [`straight_walk_is_clear`].
+/// The first corridor's stairs rise at most 0.6 m per metre.
+const MAX_WALK_CLIMB: f32 = 1.0;
+/// Allowance (m) for a stair tread edge between two samples.
+const WALK_CLIMB_SLACK: f32 = 0.25;
+
+/// Whether a walker gets from `a` to `b` in a straight line: no wall in the way and a floor
+/// every metre that is neither steeper than [`MAX_WALK_CLIMB`] upwards nor a drop deeper than
+/// the probe's reach (stairs and ramps pass, a ledge or a wall under a platform does not).
+///
+/// The climb has to be limited per metre, not only by the 2 m probe: the side of the Howling
+/// Abyss entrance platform is a steep lip (180.1 -> 181.5 -> 183.2 -> 184.75 over 3 m, about
+/// 56 degrees) that the probe climbs step by step, so the route up from the first corridor
+/// went straight over it instead of the stairs beside it (live check of #2).
+fn straight_walk_is_clear(server: &GameServer, instance_id: u32, a: Vec3, b: Vec3) -> bool {
+    use super::collision::{ground_height_probe, walk::walk_blocked, GROUND_PROBE_UP};
+
+    let distance = (b.x - a.x).hypot(b.y - a.y);
+    let samples = distance.ceil().max(1.0) as u32;
+    let mut z = a.z;
+    let mut from = [a.x, a.y, a.z];
+    for i in 1..=samples {
+        let t = i as f32 / samples as f32;
+        let (x, y) = (a.x + t * (b.x - a.x), a.y + t * (b.y - a.y));
+        match ground_height_probe(
+            server,
+            instance_id,
+            x,
+            y,
+            z,
+            GROUND_PROBE_UP,
+            GROUND_PROBE_UP,
+        ) {
+            Some(Some(h)) => {
+                if h - z > MAX_WALK_CLIMB * distance / samples as f32 + WALK_CLIMB_SLACK {
+                    return false;
+                }
+                z = h;
+            }
+            Some(None) => return false,
+            None => return true,
+        }
+        let to = [x, y, z];
+        if walk_blocked(server, instance_id, from, to) == Some(true) {
+            return false;
+        }
+        from = to;
+    }
+    (z - b.z).abs() <= GROUND_PROBE_UP
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::systems::ai::collision::{
+        ground_height_probe, terrain::TerrainSource, walk::walk_blocked,
+    };
+
+    struct FlatTerrain {
+        hole: bool,
+    }
+
+    impl TerrainSource for FlatTerrain {
+        fn sample(&self, _: i32, _: i32) -> f32 {
+            100.0
+        }
+
+        fn size(&self) -> (i32, i32) {
+            (512, 512)
+        }
+
+        fn is_hole(&self, x: i32, y: i32) -> bool {
+            self.hole && (x, y) == (51, 50)
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_ground_route_rejects_a_hole_between_floor_probes() {
+        let start = Vec3::new(101.5, 101.0, 100.0);
+        let end = Vec3::new(104.5, 101.0, 100.0);
+        for hole in [false, true] {
+            let server = crate::test_support::test_server_with(crate::data::GameData::empty());
+            server
+                .systems
+                .ai
+                .collision
+                .test_files
+                .set(Arc::new(HashMap::new()))
+                .expect("test collision files");
+            server
+                .systems
+                .ai
+                .collision
+                .test_terrain
+                .set(Arc::new(FlatTerrain { hole }))
+                .unwrap_or_else(|_| panic!("terrain is already set"));
+            // A 2 m hole lies strictly inside this 3 m step. Both of the old
+            // sample positions still see the same floor, with no wall between them.
+            for point in [start, end] {
+                assert_eq!(
+                    ground_height_probe(&server, 0, point.x, point.y, point.z, 1.0, 1.0),
+                    Some(Some(100.0)),
+                );
+            }
+            assert_eq!(
+                walk_blocked(
+                    &server,
+                    0,
+                    [start.x, start.y, start.z],
+                    [end.x, end.y, end.z],
+                ),
+                Some(false)
+            );
+            assert_eq!(direct_ground_route(&server, 0, start, end), !hole);
+        }
+    }
+
+    /// Client files in memory.
+    struct MemBai(HashMap<String, Vec<u8>>);
+
+    impl BaiFiles for MemBai {
+        fn files_in_directory(&self, dir: &str, _pattern: &str) -> Vec<String> {
+            let mut v: Vec<String> = self
+                .0
+                .keys()
+                .filter(|k| k.starts_with(dir))
+                .cloned()
+                .collect();
+            v.sort();
+            v
+        }
+
+        fn file_exists(&self, name: &str) -> bool {
+            self.0.contains_key(name)
+        }
+
+        fn read_file(&self, name: &str) -> Option<Vec<u8>> {
+            self.0.get(name).cloned()
+        }
+    }
+
+    /// A route around a forbidden square at (20, 20) over flat ground: the three route nodes
+    /// are navigation nodes of `nav_type` (2 = outdoor triangles, 4 = indoor waypoints).
+    fn forbidden_square_geo(nav_type: u16, forbidden: bool) -> manager::AiGeoData {
+        use self::bai::test_files::{areas_mission, net_mission_versioned, TLink, TNode};
+        let t = crate::data::world_templates::WorldTemplate::synthetic(0, "main_world", 2, 2, 100);
+        let nodes: Vec<TNode> = [
+            [20.0, 10.0, 100.0],
+            [10.0, 20.0, 100.0],
+            [20.0, 30.0, 100.0],
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, pos)| TNode {
+            id: i as i32 + 1,
+            pos,
+            tri: [-1, -1, -1],
+            nav_type,
+            flags: 0,
+        })
+        .collect();
+        let links = [
+            TLink::new(1, 2, 3.0),
+            TLink::new(2, 1, 3.0),
+            TLink::new(2, 3, 3.0),
+            TLink::new(3, 2, 3.0),
+        ];
+        let dir = "game/worlds/main_world/paths/000_000";
+        let mut files = HashMap::new();
+        files.insert(
+            format!("{dir}/netmission0.bai"),
+            net_mission_versioned(55, &nodes, &links),
+        );
+        if forbidden {
+            files.insert(
+                format!("{dir}/areasmission0.bai"),
+                areas_mission(&[(
+                    "block",
+                    vec![
+                        [18.0, 18.0, 0.0],
+                        [22.0, 18.0, 0.0],
+                        [22.0, 22.0, 0.0],
+                        [18.0, 22.0, 0.0],
+                    ],
+                )]),
+            );
+        }
+        manager::AiGeoData::new(
+            &t,
+            true,
+            Arc::new(MemBai(files)),
+            Arc::new(UsedAreaNames::default()),
+            None,
+        )
+    }
+
+    /// The collision shortcut of a fallback route keeps `ReducePath`'s forbidden-area test
+    /// outdoors: the straight walk (20, 10) -> (20, 30) is clear ground but crosses the
+    /// forbidden square, so the detour node stays. Indoors the forbidden outlines belong to the
+    /// terrain under the hall and the shortcut is taken.
+    #[tokio::test]
+    async fn walkable_reduction_keeps_outdoor_routes_out_of_forbidden_areas() {
+        let server = crate::test_support::test_server_with(crate::data::GameData::empty());
+        server
+            .systems
+            .ai
+            .collision
+            .test_files
+            .set(Arc::new(HashMap::new()))
+            .expect("test collision files");
+        server
+            .systems
+            .ai
+            .collision
+            .test_terrain
+            .set(Arc::new(FlatTerrain { hole: false }))
+            .unwrap_or_else(|_| panic!("terrain is already set"));
+        let route = [
+            Vec3::new(20.0, 10.0, 100.0),
+            Vec3::new(10.0, 20.0, 100.0),
+            Vec3::new(20.0, 30.0, 100.0),
+        ];
+        let shortcut = vec![route[0], route[2]];
+        let reduce = |nav_type: u16, forbidden: bool| -> Vec<Vec3> {
+            let geo = forbidden_square_geo(nav_type, forbidden);
+            assert_eq!(
+                geo.is_indoor(100, route[1]),
+                nav_type != manager::NAV_TRIANGULAR
+            );
+            walkable_reduction(&server, &geo, 100, 0, &route, 10)
+                .expect("collision service")
+                .into_iter()
+                .collect()
+        };
+        // Clear ground without forbidden areas: the walk itself allows the shortcut.
+        assert_eq!(reduce(manager::NAV_TRIANGULAR, false), shortcut);
+        // Outdoors the forbidden square keeps the detour.
+        assert_eq!(reduce(manager::NAV_TRIANGULAR, true), route.to_vec());
+        // Indoor waypoints are exempt.
+        assert_eq!(reduce(4, true), shortcut);
+    }
 }
