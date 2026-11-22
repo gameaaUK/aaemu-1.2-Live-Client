@@ -489,6 +489,16 @@ fn spawn_effect_gimmick(
     let caster_t = caster.transform();
     let caster_world = world.world_pos_rot(caster);
     let falling_barrel = params.gimmick_id == SORVELL_BARREL_TEMPLATE_ID && !doodad_motion;
+    // Effect spawns whose template declares its own gravity (Howling Abyss bomber kegs:
+    // gimmick 49, mass -1, gravity 9.8, thrown with an authored local velocity) are throws
+    // too: the tick must resolve a floor for them and apply `template.gravity` like for the
+    // Armory barrels, otherwise they slide horizontally forever at the spawn Z (the reported
+    // "kegs never fly at the target / barrels half-sunk in the floor and gliding").
+    let gravity_throw = !doodad_motion
+        && !falling_barrel
+        && template.gravity > 0.0
+        && params.velocity_coordinate_id == 2
+        && (params.velocity_x != 0.0 || params.velocity_y != 0.0 || params.velocity_z != 0.0);
     let origin = if falling_barrel && !params.offset_from_source {
         params.target_position.unwrap_or(caster_world)
     } else {
@@ -540,7 +550,7 @@ fn spawn_effect_gimmick(
         }
     }
     g.unit.scale = params.scale;
-    let barrel_floor = falling_barrel.then(|| {
+    let barrel_floor = (falling_barrel || gravity_throw).then(|| {
         use crate::systems::ai::collision;
         let t = &mut g.unit.transform;
         let floor = collision::ground_height_probe(server, world.id, t.x, t.y, origin.z, 0.5, 6.0)
@@ -575,9 +585,10 @@ fn spawn_effect_gimmick(
     // Coordinate type 2 supplies the authored local velocity. Sorvell's barrage (type 1)
     // supplies world-axis spin. The doodad spawn path overrides both with its own world values.
     //
-    // Kinematic gimmicks use the authored velocity directly. Armory barrels also use their
-    // gravity and a floor probe. Other dynamic gimmicks need their own collision model. The angular
-    // velocity is applied either way.
+    // Kinematic gimmicks use the authored velocity directly. Armory barrels and every effect
+    // spawn whose template declares gravity with an authored local velocity (bomber kegs) also
+    // use their gravity and a floor probe. Other dynamic gimmicks need their own collision
+    // model. The angular velocity is applied either way.
     let yaw = caster_world.rot_z;
     let (sin_yaw, cos_yaw) = yaw.sin_cos();
     let rotate_local = |v: [f32; 3]| {
@@ -1629,6 +1640,69 @@ mod tests {
         let barrel_data = barrel.data();
         assert_eq!(barrel_data.unit.transform.z, 21.0);
         assert_eq!(barrel_data.vel, [0.0; 3]);
+    }
+
+    /// The Howling Abyss bomber keg (gimmick 49: mass -1, gravity 9.8): an effect spawn with
+    /// an authored local velocity must arc down to the floor like the Armory barrels — the
+    /// reported bug was kegs leaving the bomber at spawn Z and gliding without gravity (and so
+    /// only ever reaching a target that happened to be inline with the throw).
+    #[tokio::test]
+    async fn bomber_keg_throw_falls_to_the_floor() {
+        let f = contact_fixture(
+            GimmickTemplate {
+                id: 49,
+                mass: -1.0,
+                gravity: 9.8,
+                life_time: 6_150,
+                ..Default::default()
+            },
+            (100.0, 130.0),
+        );
+        let source = doodad_at(&f.server, &f.world, (100.0, 100.0, 20.0));
+        let keg = spawn_from_effect(
+            &f.server,
+            &f.world,
+            &SpawnGimmickParams {
+                gimmick_id: 49,
+                offset_coordinate_id: 2,
+                offset_y: 3.0,
+                offset_z: 3.0,
+                scale: 1.0,
+                velocity_coordinate_id: 2,
+                velocity_y: 8.0,
+                ..Default::default()
+            },
+            &source,
+        )
+        .unwrap();
+        let start = keg.data().unit.transform;
+        assert_eq!((start.x, start.y, start.z), (100.0, 103.0, 23.0));
+        let active = f.server.systems.npcs.gimmicks.find(keg.obj_id).unwrap();
+        let mut landed = false;
+        for timestep in 1..=100 {
+            gimmick_tick(
+                &f.server,
+                &f.world,
+                &active,
+                Duration::from_millis(50),
+                timestep * 50,
+            );
+            let data = keg.data();
+            assert!(
+                data.unit.transform.z >= 20.0,
+                "the keg cannot sink into the floor (tick {timestep})"
+            );
+            landed |= data.unit.transform.z <= 20.0;
+        }
+        let data = keg.data();
+        assert!(landed, "gravity must bring the keg onto the floor");
+        assert_eq!(data.unit.transform.z, 20.0);
+        assert!(
+            data.unit.transform.y > 103.0,
+            "the throw carried it forward toward the target: y={}",
+            data.unit.transform.y
+        );
+        assert_eq!(data.vel, [0.0; 3], "settled on the floor");
     }
 
     #[tokio::test]
