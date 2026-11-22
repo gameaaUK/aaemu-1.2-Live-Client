@@ -157,16 +157,6 @@ fn character_regen(server: &GameServer, p: &PlayerRef) {
     combat::post_update_current_hp(server, &obj, Some(&obj), res.0, res.1, KillReason::Unknown);
 }
 
-/// `Character.BreathTick` drowning-damage gate: `World.NoInstanceDrowning` disables the
-/// damage in instance worlds only (breath stays pinned at 0 there). Open water is unchanged.
-fn drown_damage_allowed(server: &GameServer, obj: &WorldObject) -> bool {
-    if !server.config.world.no_instance_drowning {
-        return true;
-    }
-    !crate::systems::skills::geometry::world_of(server, obj)
-        .is_some_and(|w| w.template.xml_world.is_instance > 0)
-}
-
 /// `Character.BreathTick`.
 fn breath_tick(server: &GameServer, p: &PlayerRef) {
     let obj = WorldObject::from(p);
@@ -183,9 +173,6 @@ fn breath_tick(server: &GameServer, p: &PlayerRef) {
         return;
     }
     if breath == 0 {
-        if !drown_damage_allowed(server, &obj) {
-            return;
-        }
         let damage = (f64::from(max_hp) * 0.1) as i32;
         combat::reduce_current_hp(server, &obj, Some(&obj), damage, KillReason::Damage);
         p.send(SCEnvDamagePacket {

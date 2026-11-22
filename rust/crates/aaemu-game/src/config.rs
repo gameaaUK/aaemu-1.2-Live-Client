@@ -763,14 +763,6 @@ pub struct WorldConfig {
     /// `PreLoadTerrain`: load every heightmap cell at startup instead of on demand.
     #[serde(rename = "preloadterrain", deserialize_with = "lenient")]
     pub pre_load_terrain: bool,
-    /// Non-lethal drowning in instance worlds (deliberate deviation, 2026-11-22 Howling
-    /// Abyss investigation): the breath meter still drains and refills, but an under-water
-    /// player at zero breath takes no drowning damage inside instance worlds. The flooded
-    /// corridor runs of Howling Abyss are walkable chest-deep water whose surface sits
-    /// ~1.7 m over the floor, inside the 2 m submersion band, so wading flagged the player
-    /// as swimming and killed them. Open-water drowning is unchanged (parity default false).
-    #[serde(rename = "noinstancedrowning", deserialize_with = "lenient")]
-    pub no_instance_drowning: bool,
     #[serde(rename = "maxinstances", deserialize_with = "lenient")]
     pub max_instances: u32,
     #[serde(rename = "targetphysicstps", deserialize_with = "lenient")]
@@ -908,7 +900,6 @@ impl Default for WorldConfig {
             pre_load_geodata: false,
             prewarm_navmesh: false,
             pre_load_terrain: false,
-            no_instance_drowning: false,
             max_instances: 32,
             target_physics_tps: 25.0,
             wind_model: WindModelType::Official,

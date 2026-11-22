@@ -72,8 +72,6 @@ mod exp_recovery_tests;
 #[cfg(test)]
 mod fall_damage_tests;
 #[cfg(test)]
-mod instance_drown_tests;
-#[cfg(test)]
 mod glider_gate_tests;
 #[cfg(test)]
 mod handler_permission_tests;
