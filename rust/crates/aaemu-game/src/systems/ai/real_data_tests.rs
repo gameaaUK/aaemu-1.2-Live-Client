@@ -603,3 +603,65 @@ fn real_ai_concurrent_hammer_no_deadlock() {
         g.loaded_cells()
     );
 }
+
+/// Gated real-data probe: the Howling Abyss first corridor at Selmo's logged cast
+/// positions. Reproduces the live water build (`WaterBodies::new(template.ocean_level)` +
+/// `add_from_cell_data` over the world's object.dat cells) so the breath-drown report is
+/// judged against the real data, not a reader approximation. Prints IsWater / water surface
+/// at each logged point; asserts nothing (diagnostic).
+/// `AAEMU_GAME_PAK=<game_pak> cargo test -p aaemu-game real_howling_abyss_water_probe -- --ignored --nocapture`
+#[test]
+#[ignore = "needs AAEMU_GAME_PAK"]
+fn real_howling_abyss_water_probe() {
+    use super::physics::objects_file::ObjectsFile;
+    use super::physics::water::WaterBodies;
+
+    let Some(files) = pak_files() else { return };
+    let worlds = WorldTemplates::load(&files, &app_path()).expect("world templates");
+    let t = worlds
+        .templates()
+        .iter()
+        .find(|w| w.name == "instance_howling_abyss")
+        .expect("instance_howling_abyss");
+
+    // The reported drain band: starts after the FIRST stairs, ends after the SECOND stairs.
+    // Selmo's logged cast points (game.log 01:03) sit in the flooded corridor; the extra
+    // probes bracket the entrance gate and the lower rooms to map water presence.
+    let probes = [
+        ("corridor-selmo-a", [655.41016f32, 746.6172, 182.944]),
+        ("corridor-selmo-b", [650.6426, 742.0742, 182.8909]),
+        ("corridor-target", [640.2091, 735.3045, 182.79753]),
+        ("entrance-gate", [329.5, 523.9, 170.3681]),
+        ("caleil-room", [335.0, 505.0, 170.2]),
+        ("lower-room", [466.142, 585.628, 154.9332]),
+        ("mid-hall", [552.192, 487.322, 187.977]),
+    ];
+    let water = WaterBodies::new(t.ocean_level);
+    for cx in 0..t.cell_x {
+        for cy in 0..t.cell_y {
+            let f = format!("game/worlds/{}/cells/{cx:03}_{cy:03}/client/object.dat", t.name);
+            if let Some(bytes) = files.read_file(&f) {
+                let objects = ObjectsFile::read(&bytes);
+                water.add_from_cell_data(None, t.ocean_level, cx, cy, &objects);
+            }
+        }
+    }
+    println!(
+        "instance_howling_abyss ocean_level={} cell_x={} cell_y={} water_areas={}",
+        t.ocean_level,
+        t.cell_x,
+        t.cell_y,
+        water.areas_snapshot().len()
+    );
+    for (label, p) in probes {
+        let v = Vec3::new(p[0], p[1], p[2]);
+        println!(
+            "{label} pos=({},{},{}) IsWater={} surface={}",
+            p[0],
+            p[1],
+            p[2],
+            water.is_water(v).is_some(),
+            water.get_water_surface(v).0
+        );
+    }
+}
