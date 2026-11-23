@@ -19,7 +19,7 @@
 	},
 	"Network": {
 		"Host": "*",
-		"NumConnections": 300,
+		"NumConnections": 1000,
 		"Port": 1237
 	},
 	"Connections": {
