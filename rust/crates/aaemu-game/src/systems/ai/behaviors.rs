@@ -569,6 +569,10 @@ fn howling_floor_bound(zone_id: u32, template_id: u32) -> bool {
         )
 }
 
+/// The minimum aggro scan radius, in metres, inside instance worlds, in any direction:
+/// `scan_for_enemy` floors both the scan radius and the front-cone near-bypass with it.
+const INSTANCE_AGGRO_MIN_RANGE: f32 = 5.0;
+
 /// The height difference (m) at which [`howling_floor_bound`] NPCs treat a unit as being on
 /// another floor.
 const HOWLING_FLOOR_GAP: f32 = 3.0;
@@ -593,6 +597,22 @@ fn scan_for_enemy(
     let model_size = npc::model_size(c.server, &c.obj);
     let origin = npc::world_pos_and_rot(c.server, &c.obj);
     let my_z = origin.z;
+    // Instance worlds floor the scan and the near-bypass with `INSTANCE_AGGRO_MIN_RANGE` in
+    // any direction. Dungeon halls and corners let players walk up beside or behind a pack:
+    // trash commonly authors 0.2-0.5 attack scales (2-5 m) read only inside the front cone,
+    // and from outside it only the tiny near-bypass (1.2-2.1 m) pulled — the corner-hug
+    // exploit survived the Howling Abyss template raises unchanged. Inside an instance the
+    // scan radius is lifted to the floor and within that radius the scan aggroes without
+    // the front-cone test; line-of-sight, floor separation and the height-gap rules stay
+    // exactly as they were. Open worlds keep the authored behavior exactly.
+    let instance_floor = f32::from(
+        c.server
+            .world
+            .world_of(&c.obj)
+            .is_some_and(|w| w.template.xml_world.is_instance != 0),
+    ) * INSTANCE_AGGRO_MIN_RANGE;
+    let radius = radius.max(instance_floor);
+    let near_limit = (near_mul * t.sight_range_scale).max(instance_floor);
     for (unit, range, pos) in units_by_distance(c, radius) {
         if unit_dead(&unit) || (separate_floors && (my_z - pos.z).abs() > HOWLING_FLOOR_GAP) {
             continue;
@@ -611,7 +631,7 @@ fn scan_for_enemy(
             if can_attack(c.server, &c.obj, &unit) && npc::can_see_target(c.server, &c.obj, &unit) {
                 return Some(unit);
             }
-        } else if range < near_mul * t.sight_range_scale
+        } else if range < near_limit
             && can_attack(c.server, &c.obj, &unit)
             && npc::can_see_target(c.server, &c.obj, &unit)
         {
@@ -3828,6 +3848,99 @@ mod tests {
             accept_aggro_link,
             aggro_link_help_dist,
             ..Default::default()
+        }
+    }
+
+    /// Dungeon halls hug corners: inside an instance world the aggro scan has a 5 m floor in
+    /// ANY direction (a mob facing away pulls a player within 5 m), while the open world keeps
+    /// the authored front-cone behavior exactly (the same behind-mob layout stays peaceful).
+    #[tokio::test]
+    async fn instance_aggro_floor_pulls_a_player_from_behind_within_five_metres() {
+        use super::super::framework::{AiKind, NpcAi};
+        use crate::data::world_data::{FactionRelation, SystemFaction};
+        use crate::data::GameData;
+        use crate::models::npc::Npc;
+        use crate::systems::skills::types::RelationState;
+        use crate::test_support::{test_character, test_server_with, TestClient};
+        use crate::world::{Entity, Player, PlayerRef};
+
+        fn hostile_data() -> GameData {
+            let mut data = GameData::empty();
+            for (id, mother_id) in [(2, 0), (109, 149), (115, 0), (149, 0)] {
+                data.factions.add(SystemFaction {
+                    id,
+                    mother_id,
+                    ..SystemFaction::default()
+                });
+            }
+            data.factions.relations.push(FactionRelation {
+                id: 149,
+                id2: 115,
+                state: RelationState::Hostile as u8,
+                exp_time: 0,
+            });
+            data.systems.npcs.npc.templates.insert(
+                7500,
+                crate::systems::npcs::npc::data::NpcTemplate {
+                    id: 7500,
+                    aggression: true,
+                    // 2 m authored scan and 1.2 m authored near-bypass: both below the 5 m
+                    // floor, exactly the dungeon-trash profile the corner-hug exploit hides in.
+                    attack_start_range_scale: 0.2,
+                    sight_range_scale: 0.8,
+                    sight_fov_scale: 1.0,
+                    ..Default::default()
+                },
+            );
+            data
+        }
+
+        for (instance, pulled) in [(true, true), (false, false)] {
+            let server = Arc::new(test_server_with(hostile_data()));
+            server.set_self();
+            crate::systems::skills::bind(&server);
+            let world = if instance {
+                let mut template = server
+                    .game_data
+                    .worlds
+                    .get_world_template_by_id(0)
+                    .unwrap()
+                    .clone();
+                template.xml_world.is_instance = 1;
+                server.world.create_world_instance(Arc::new(template), 110)
+            } else {
+                server.world.world(0).unwrap()
+            };
+            let client = TestClient::new(&server, 1, 1001);
+            let mut character = test_character(1, "Hugger", 96.0, 100.0);
+            character.obj_id = 0x401;
+            character.unit.hp = 1000;
+            let player: PlayerRef = Player::new(character, client.conn.handle());
+            player.data().unit.faction_id = 109;
+            server.world.try_add_character(&player);
+            world.spawn(&player, &server.view_ctx());
+
+            // The mob stands at (100, 100) facing +X; the player hugs from 4 m BEHIND it.
+            let mut mob = Npc::new(7500);
+            mob.unit.faction_id = 115;
+            mob.unit.hp = 1000;
+            mob.unit.transform.set_xyz(100.0, 100.0, 100.0);
+            mob.unit.transform.rot_z = -std::f32::consts::FRAC_PI_2;
+            let mob = Entity::new(0x400, mob);
+            server.systems.ai.ais.add_ai(&mob, AiKind::HoldPosition);
+            world.spawn(&mob, &server.view_ctx());
+
+            let mut ai = NpcAi::new(AiKind::HoldPosition, &mob);
+            let context = AiCtx {
+                server: &server,
+                npc: mob.clone(),
+                obj: WorldObject::from(&mob),
+                ai: &mut ai,
+            };
+            // The radii `check_aggression` would pass for this template (scale 0.2 * 10).
+            let seen = scan_for_enemy(&context, 2.0, 3.5, 1.5, 1.5)
+                .is_some_and(|u| u.obj_id() == 0x401);
+            assert_eq!(seen, pulled, "behind-hug pull, instance={instance}");
         }
     }
 
