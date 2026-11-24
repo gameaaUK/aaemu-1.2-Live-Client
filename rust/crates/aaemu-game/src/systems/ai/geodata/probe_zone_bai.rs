@@ -64,6 +64,7 @@ fn probe_instance_cells_resolve_their_zone_bai() {
     for name in [
         "instance_cuttingwind_deadmine",
         "instance_hadir_farm",
+        "instance_sal_temple",
         "instance_howling_abyss",
     ] {
         let t = worlds.get_world_template_by_name(name).expect(name);
