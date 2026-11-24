@@ -402,3 +402,33 @@ async fn real_data_sharpwind_aggro_help_cannot_chain_to_the_floor_above() {
     assert!(has_aggro(&ally), "the nearby ally still joins");
     assert!(!has_aggro(&upstairs), "the other floor stays idle");
 }
+
+#[tokio::test(start_paused = true)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_data_sharpwind_link_mates_answer_a_ranged_pull() {
+    let (server, world) = fixture();
+    // A ranged pull: the attacker stands 14 m from the ally, the ally 3 m from the victim.
+    // The 1.2 aggro-links members answer by the helper-to-victim distance, so the pack
+    // joins even though the attacker is outside the pull-distance gate.
+    let (_client, player) = place_player(&server, 1, 400.0, 330.0, 164.0);
+    let victim = WorldObject::from(&player);
+    let leader = place_npc(&server, &world, 11358, 411.0, 330.0, 164.0);
+    let ally = place_npc(&server, &world, 11110, 414.0, 330.0, 164.0);
+    let has_aggro = |npc: &WorldObject| {
+        npc.as_npc()
+            .unwrap()
+            .data()
+            .unit
+            .skill_state
+            .aggro_table
+            .contains_key(&victim.obj_id())
+    };
+    ai::run_now(&server, leader.obj_id(), |context| {
+        crate::systems::ai::behaviors::update_aggro_help(context, &victim, 200.0)
+    })
+    .unwrap();
+    assert!(
+        has_aggro(&ally),
+        "the pack mate joins a ranged pull on its group"
+    );
+}

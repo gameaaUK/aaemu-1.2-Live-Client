@@ -12,6 +12,8 @@ pub mod funnel;
 pub mod graph;
 pub mod manager;
 #[cfg(test)]
+pub mod probe_zone_bai;
+#[cfg(test)]
 mod real_data;
 
 use std::collections::HashMap;

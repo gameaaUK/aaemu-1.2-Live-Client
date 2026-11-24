@@ -308,6 +308,17 @@ impl AiGeoData {
         self.lock()
     }
 
+    /// `WorldTemplate.zone_key_at` for one sector, on the already-copied region array.
+    fn zone_key_at_sector(&self, sx: i32, sy: i32) -> Option<u32> {
+        let regions_x = self.cell_x * SECTORS_PER_CELL;
+        if sx < 0 || sy < 0 || sx >= regions_x || sy >= self.regions_y {
+            return None;
+        }
+        self.zone_key_by_regions
+            .get((sx * self.regions_y + sy) as usize)
+            .copied()
+    }
+
     /// `WorldCell.LoadBaiFiles()` for one cell (once), guard already held.
     fn load_cell<'a>(
         &self,
@@ -332,7 +343,42 @@ impl AiGeoData {
                 self.load_zone(s);
                 if !s.zone_bai.is_empty() {
                     let zone_key = self.cell_zone_keys[idx];
-                    match s.zone_bai.iter().find(|(k, _)| *k == zone_key) {
+                    let mut loaded = s
+                        .zone_bai
+                        .iter()
+                        .find(|(k, _)| *k == zone_key)
+                        .cloned();
+                    if loaded.is_none() {
+                        // The corner sector can sit outside every zone rect while the cell
+                        // still contains zone bai: a single-zone instance's zone may start
+                        // away from the world origin, so the Sharpwind Mine's interior cell
+                        // (0-1024 m, the whole dungeon) resolved to zone key 0 and had no
+                        // navmesh on the cell side — its mobs could not chase. Retry the
+                        // cell center's sector, then a single-zone world's only zone, the
+                        // same two answers `zone_key_of` gives for positions.
+                        let center = self
+                            .zone_key_at_sector(
+                                cx * SECTORS_PER_CELL + SECTORS_PER_CELL / 2,
+                                cy * SECTORS_PER_CELL + SECTORS_PER_CELL / 2,
+                            )
+                            .filter(|k| *k != 0);
+                        let retry = center.or_else(|| {
+                            s.zone_bai
+                                .first()
+                                .filter(|_| s.zone_bai.len() == 1)
+                                .map(|(k, _)| *k)
+                        });
+                        loaded = retry.and_then(|k| {
+                            s.zone_bai.iter().find(|(zk, _)| *zk == k).cloned()
+                        });
+                        if let Some((k, _)) = &loaded {
+                            tracing::debug!(
+                                "cell ({cx},{cy}) of {} uses zone {k} bai (corner sector maps to zone {zone_key})",
+                                self.world_name
+                            );
+                        }
+                    }
+                    match loaded {
                         Some((_, l)) => {
                             let l = l.clone();
                             for row in grid.iter_mut() {
