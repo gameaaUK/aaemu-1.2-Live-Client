@@ -249,6 +249,9 @@ pub struct BehaviorSlot {
     pub combat_start_skill: bool,
     /// `FlytrapAttackBehavior._aiParams` / `AlmightyAttackBehavior._aiParams`.
     pub ai_params: Option<Arc<AiParams>>,
+    /// Rate gate for the BigMonster skill-rejection diagnostic
+    /// (`behaviors::big_monster_attack_tick`): last trace unix ms.
+    pub skill_trace_ms: i64,
 }
 
 /// `Npc.CheckInterval` call sites (the NPC object is the caller).
