@@ -394,3 +394,72 @@ async fn real_palace_cellar_spheres_launch_the_boulder_and_akmit_cutscene() {
         )]
     );
 }
+
+/// Re-entering sphere 1291 (whose area the doorframe into Akmit's room crosses) must not
+/// replay the non-replayable entrance cinema `id_240_01` (`cinemas.replay = 'f'`): the
+/// player report saw the cutscene several times by stepping near the doorframe.
+#[tokio::test]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_palace_cellar_akmit_entrance_cinema_plays_once_per_stay() {
+    use crate::net::registry::ClientPacket;
+    use crate::systems::quests::packets::{CSCompletedCinemaPacket, CSStartedCinemaPacket};
+
+    let Some((server, _world)) = setup() else {
+        return;
+    };
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("app");
+    server
+        .systems
+        .quests
+        .spheres
+        .set_areas(load_sphere_areas(&app, |id| matches!(id, 1425 | 1291)));
+    spawn_npc(&server, 10035);
+    spawn_npc(&server, 10087);
+    let (mut client, player) = place_player(&server, 1, 587.442, 433.952, 161.06);
+    client.conn.active_char = Some(player.clone());
+    server.systems.quests.spheres.tick_at(&server, 500);
+    for _ in 0..30 {
+        ai::manager::tick_all(&server, 100);
+        if player.data().quest_state.requested_cinema.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        client
+            .drain()
+            .into_iter()
+            .any(|(op, _)| op == crate::opcodes::sc::SCPlaySequencePacket),
+        "the first entry plays the entrance cinema"
+    );
+    // The real client finishes the cut scene; only then do further sphere entries reach the
+    // play path again.
+    CSStartedCinemaPacket
+        .handle(&server, &mut client.conn)
+        .await
+        .unwrap();
+    CSCompletedCinemaPacket
+        .handle(&server, &mut client.conn)
+        .await
+        .unwrap();
+
+    // Step out of the 3 m sphere and back in through the doorframe.
+    let obj = WorldObject::from(&player);
+    obj.with_transform(|t| t.set_xyz(597.442, 433.952, 161.06));
+    ai::npc::check_moved_position(&server, &obj);
+    server.systems.quests.spheres.tick_at(&server, 500);
+    obj.with_transform(|t| t.set_xyz(587.442, 433.952, 161.06));
+    ai::npc::check_moved_position(&server, &obj);
+    server.systems.quests.spheres.tick_at(&server, 500);
+    for _ in 0..15 {
+        ai::manager::tick_all(&server, 100);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        client
+            .drain()
+            .into_iter()
+            .all(|(op, _)| op != crate::opcodes::sc::SCPlaySequencePacket),
+        "re-entering the Akmit entrance sphere must not replay the non-replayable cinema"
+    );
+}

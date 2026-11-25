@@ -1223,6 +1223,33 @@ pub(super) fn play_cinema(server: &GameServer, player: &PlayerRef, cinema_id: u3
         {
             return;
         }
+        // A non-replayable cinema (`cinemas.replay = 'f'`) plays once per world instance per
+        // character: sphere 1291's area crosses the doorframe into Akmit's room, so every
+        // re-entry re-cast the entrance cue `id_240_01` (player report 2026-11-24). The
+        // authored row marks the cinema not replayable; replayable rows and the quest-dialog
+        // `request_cinema` path stay untouched.
+        if !info.replay {
+            let world_id = ctx
+                .player
+                .as_ref()
+                .map(|p| WorldObject::from(p.clone()))
+                .and_then(|obj| ctx.server.world.world_of(&obj))
+                .map(|w| w.id);
+            if let Some(world_id) = world_id {
+                let key = (world_id, ctx.c.id, cinema_id);
+                if !ctx
+                    .server
+                    .systems
+                    .quests
+                    .cinema_played_once
+                    .lock()
+                    .expect("cinema played-once set poisoned")
+                    .insert(key)
+                {
+                    return;
+                }
+            }
+        }
         ctx.st.requested_cinema = Some(CinemaMark {
             cinema_id,
             at_ms: now_ms,
