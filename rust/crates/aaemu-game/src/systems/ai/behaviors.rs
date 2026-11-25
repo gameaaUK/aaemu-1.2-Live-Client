@@ -2286,7 +2286,15 @@ fn run_current_path(c: &mut AiCtx<'_>, delta_ms: i64) -> bool {
             actor_flags,
             result,
         } => {
-            let pace = npc::real_movement_speed(&c.obj, f64::from(speed));
+            // The path speed is a MULTIPLIER on the actor's own pace (`ai_path_speed`,
+            // default 1.0 — the C# `AiPathHandler.MoveSpeed` scales `Simulation.MoveSpeed`),
+            // not a base speed: passing it alone held every scripted command-set walk at
+            // ~1 m/s regardless of the template's authored walk/run speed (player report
+            // 2026-11-24, the Altar of Nine Flames -> Postulants' Nave event procession).
+            let pace = npc::real_movement_speed(
+                &c.obj,
+                f64::from(base_move_speed(c)) * f64::from(speed),
+            );
             let actor_flags = actor_flags.unwrap_or_else(|| npc::real_movement_flags(pace));
             let move_speed = pace * delta_seconds(delta_ms);
             // Stop within the same radius that counts as an arrival (`Template.Scale`, at least
