@@ -143,6 +143,83 @@ async fn real_data_sharpwind_ranged_thieves_keep_their_distance_and_cast_illusio
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_data_sharpwind_okape_room_sphere_spawns_the_boss_with_the_cinema() {
+    use std::path::Path;
+
+    let Ok(_db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let (server, world) = fixture();
+    // The real spawn files register the event spawner 90004 (Okape's row) and the
+    // wave mobs; the spawn slave 12119 is placed at its authored post like the load
+    // does for plain rows.
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("app/Data/Worlds")
+        .join(WORLD);
+    let data = &server.game_data.systems.npcs;
+    let no = |_: u32| false;
+    let exists = crate::systems::npcs::spawn_manager::TemplateExists {
+        npc: &|id| data.npc.exist(id),
+        doodad: &|id| data.doodad.exist(id),
+        transfer: &no,
+        gimmick: &no,
+        slave: &no,
+    };
+    server
+        .systems
+        .npcs
+        .spawns
+        .get_or_create(&world)
+        .load_spawn_files(&server, &folder, &exists)
+        .unwrap();
+    let slave = place_npc(&server, &world, 12119, 606.637, 588.487, 135.336);
+    let (mut client, _player) = place_player(&server, 1, 610.0, 587.9, 135.3);
+    client.drain();
+
+    // Entering the pre-boss sphere 1968 ('칼바람폐광_스폰노예6_ai트리거') casts
+    // sphere_skill 178 (skill 19533) with the player as the caster; the
+    // NpcControlEffect runs the slave's command set, whose skill 19534 spawns
+    // Okape through spawner 90004 and retires the slave, and Okape's on-spawn
+    // skill 19535 plays id_262_01 for the room.
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("app");
+    let areas = crate::systems::quests::spheres::load_sphere_areas(&app, |id| id == 1968);
+    assert!(
+        !areas.is_empty(),
+        "sphere 1968 must ship a sphere_area_fill area"
+    );
+    server.systems.quests.spheres.set_areas(areas);
+    server.systems.quests.spheres.tick_at(&server, 0);
+
+    let mut spawned = false;
+    let mut retired = false;
+    let mut played = false;
+    for _ in 0..80 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        ai::tick_all(&server, 100);
+        if !spawned {
+            spawned = world
+                .all_of_kind(ObjectKind::Npc)
+                .iter()
+                .any(|object| object.as_npc().unwrap().data().unit.template_id == 12188);
+        }
+        retired |= world.npc(slave.obj_id()).is_none();
+        played |= client.drain().iter().any(|(_, body)| {
+            body.windows(9).any(|bytes| bytes == b"id_262_01")
+        });
+        if spawned && retired && played {
+            break;
+        }
+    }
+    assert!(spawned, "the room sphere spawns Okape through spawner 90004");
+    assert!(retired, "the spawn slave retires after the command set");
+    assert!(
+        played,
+        "Okape's spawn cinema reaches the party in the room"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 #[ignore = "needs AAEMU_COMPACT_DB"]
 async fn real_data_sharpwind_frozen_zone_hits_enemies_only() {
