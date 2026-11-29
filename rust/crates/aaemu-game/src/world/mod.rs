@@ -942,13 +942,27 @@ impl WorldInstance {
 
     /// `GameObject.Delete()` (`Hide(); Transform.DetachAll(); ParentWorld.RemoveObject(this)`).
     /// Kind-specific cleanup (spawners, DB rows, AI) is the owning subsystem's job.
+    ///
+    /// `Transform.DetachAll()` leaves every remaining child where it is in the world: its world
+    /// position becomes its new local one (as [`Self::detach_child`] and the slave despawn's
+    /// `DetachAll` do). It runs before the hide, while the parent can still be composed, and
+    /// the hide no longer takes the detached children out of the grid with it. Clearing only
+    /// the parent id kept the child's offset in the parent's frame as a world position: a rider
+    /// left in its seat (local 0, 0, 0) was held at the world origin, and the in-place
+    /// resurrection ("Respawn: Blessings", `ui_texts` `grace_revive`,
+    /// `CSResurrectCharacter(in_place = true)`) answered `SCCharacterResurrected` at
+    /// (0, 0, ground). The client never saw its unit move: it stayed at the mount's spot until
+    /// that packet (live, 2026-11-29).
     pub fn delete(&self, obj: impl Into<WorldObject>) {
         let obj = obj.into();
+        for child in obj.core().take_children() {
+            // A stale entry whose transform names another parent is not this object's child.
+            if child.transform().parent_obj_id == obj.obj_id() {
+                self.detach_child(&child);
+            }
+        }
         self.hide(&obj);
         self.detach_child(&obj);
-        for child in obj.core().take_children() {
-            child.with_transform(|t| t.parent_obj_id = 0);
-        }
         self.remove_object(obj.obj_id());
     }
 
