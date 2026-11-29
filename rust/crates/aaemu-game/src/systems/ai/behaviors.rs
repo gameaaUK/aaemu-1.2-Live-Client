@@ -3454,17 +3454,16 @@ fn big_monster_attack_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_ms: i64) {
     let Some(selected) = selected else {
         // If skill list is empty, get Base skill
         if let Some(target) = target {
-            // The fallback pick sets the weapon range from whatever template skill it chose.
-            // A big monster's chase range must not follow it: Viboros kept the 30 m of a
-            // ranged pick and stood 15 m from the party for the rest of the fight.
-            let (min_range, max_range) = {
-                let s = c.st(k);
-                (s.min_weapon_range, s.max_weapon_range)
-            };
+            // The fallback pick's SetWeaponRange must STICK: the filter just emptied, so the
+            // state's range is whatever a STALE pick left. npc 1098080 (template 14820,
+            // 2026-11-29 01:46 UTC) picked 15958 (max_range 12) earlier in the fight, then
+            // stood at scale * 12 = 8.5 m with its 2 m skill "too-far" and never cast; npc
+            // 1091286 (same template, 01:50 UTC) had never picked and closed all the way to
+            // 0.0 m (the raw-scale stop) and stood inside its target. The save/restore here
+            // used to keep both stale values alive. Resetting to the base-skill (melee)
+            // range is the planned fix (todo/howling_abyss/analysis_20261123.md, items
+            // 25/26, ordering step 2: "Land the BigMonster stale-weapon-range reset").
             pick_skill_and_use_it(c, k, SkillUseConditionKind::InCombat, &target, target_dist);
-            let s = c.st(k);
-            s.min_weapon_range = min_range;
-            s.max_weapon_range = max_range;
         }
         return;
     };
@@ -3479,6 +3478,16 @@ fn big_monster_attack_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_ms: i64) {
         }
         return;
     };
+    // The combat-skill filter just emptied (the deadlock): reset the weapon range to the
+    // picked base skill so MoveInRange closes to the melee range and the short skills come
+    // into reach. The C# kept the stale range of the last PickSkillAndUseIt pick (the stop
+    // at attack_start_range_scale * max_weapon_range), which parked a boss at the stale
+    // distance forever: npc 1098080, template 14820, 2026-11-29 01:46 UTC stood at
+    // scale * 12 = 8.5 m with its 2 m skill "too-far" and never cast. Non-empty picks keep
+    // the C# hold-range behavior (a ranged boss cycles at range).
+    if available.is_empty() {
+        set_weapon_range(c, k, &skill);
+    }
     let res = use_skill(c, k, skill, target.as_ref(), selected.skill_delay);
     if res != skill_result::SUCCESS && skill_trace_due(c, k) {
         tracing::info!(
@@ -3739,6 +3748,129 @@ fn wild_boar_attack_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_ms: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn bigmonster_fallback_resets_weapon_range_to_the_base_skill() {
+        use super::super::framework::{AiKind, NpcAi};
+        use super::super::params::{AiParams, AiParamsKind, BigMonsterCombatSkill};
+        use crate::data::GameData;
+        use crate::models::npc::Npc;
+        use crate::systems::npcs::npc::data::NpcTemplate;
+        use crate::systems::skills::data::SkillTemplate;
+        use crate::systems::skills::state::Aggro;
+        use crate::test_support::test_server_with;
+        use crate::world::Entity;
+
+        // Template 14820's shape from the live fight (npc 1098080, 2026-11-29 01:46 UTC):
+        // combat skills 15958 (max_range 12) and 19883 (max_range 2), a melee base skill,
+        // and a scale that puts the stale chase stop at 8.5 m.
+        let mut data = GameData::empty();
+        data.systems.npcs.npc.templates.insert(
+            14820,
+            NpcTemplate {
+                id: 14820,
+                aggression: true,
+                attack_start_range_scale: 0.7,
+                base_skill_id: 2,
+                use_range_mod: true,
+                ..NpcTemplate::default()
+            },
+        );
+        for (id, max_range) in [(2u32, 4i32), (3001u32, 12i32), (3002u32, 2i32)] {
+            data.systems.skills.skills.insert(
+                id,
+                std::sync::Arc::new(SkillTemplate {
+                    id,
+                    max_range,
+                    // Enemy-targeted, so the distance filter can reject them.
+                    target_type: crate::systems::skills::types::SkillTargetType::Hostile as i32,
+                    ..Default::default()
+                }),
+            );
+        }
+        let server = Arc::new(test_server_with(data));
+        server.set_self();
+        crate::systems::skills::bind(&server);
+        let world = server.world.world(0).unwrap();
+
+        let mut boss = Npc::new(14820);
+        boss.unit.hp = 1000;
+        boss.unit.max_hp = 1000;
+        boss.unit.transform.set_xyz(100.0, 100.0, 100.0);
+        boss.unit.current_target = 0x311;
+        boss.unit.skill_state.aggro_table.insert(
+            0x311,
+            Aggro {
+                damage_aggro: 10,
+                ..Default::default()
+            },
+        );
+        let boss = Entity::new(0x310, boss);
+        let mut victim = Npc::new(14821);
+        victim.unit.hp = 1000;
+        victim.unit.max_hp = 1000;
+        victim.unit.transform.set_xyz(108.5, 100.0, 100.0);
+        let victim = Entity::new(0x311, victim);
+        world.spawn(&boss, &server.view_ctx());
+        world.spawn(&victim, &server.view_ctx());
+
+        let mut ai = NpcAi::new(AiKind::BigMonsterHoldPosition, &boss);
+        ai.idle_position = Vec3 {
+            x: 100.0,
+            y: 100.0,
+            z: 100.0,
+        };
+        ai.home_position = ai.idle_position;
+        ai.param = Some(std::sync::Arc::new(AiParams::with_defaults(
+            AiParamsKind::BigMonster {
+                combat_skills: vec![
+                    // 3001: out of the health band at full health (the filter drops it).
+                    BigMonsterCombatSkill {
+                        skill_type: 3001,
+                        health_range_min: 0,
+                        health_range_max: 50,
+                        ..Default::default()
+                    },
+                    // 3002: in band but too far at 8.5 m (max_range 2).
+                    BigMonsterCombatSkill {
+                        skill_type: 3002,
+                        health_range_min: 0,
+                        health_range_max: 100,
+                        ..Default::default()
+                    },
+                ],
+            },
+        )));
+        // The stale range an earlier ranged pick left behind (15958's max_range 12), and the
+        // state-machine entry flag the tick's first gate reads.
+        ai.slot(BehaviorKind::BigMonsterAttack).enter = true;
+        ai.slot(BehaviorKind::BigMonsterAttack).max_weapon_range = 12.0;
+
+        let mut context = AiCtx {
+            server: &server,
+            npc: boss.clone(),
+            obj: WorldObject::from(boss.clone()),
+            ai: &mut ai,
+        };
+        let before = context.obj.transform().x;
+        big_monster_attack_tick(&mut context, BehaviorKind::BigMonsterAttack, 100);
+
+        // The fallback fired (both combat skills filtered out), and its SetWeaponRange must
+        // STICK: the state resets to the base-skill (melee) range instead of keeping the
+        // stale 12.0 that parked the boss at scale * 12 = 8.5 m.
+        let s = context.ai.slot(BehaviorKind::BigMonsterAttack);
+        assert!(
+            (s.max_weapon_range - 4.0).abs() < 0.01,
+            "the fallback must reset the weapon range to the base skill's 4 m, got {}",
+            s.max_weapon_range
+        );
+        // And the boss is closing (the movement step ran toward the victim).
+        let after = context.obj.transform().x;
+        assert!(
+            after > before + 0.05,
+            "the boss should close toward its target, x {before} -> {after}"
+        );
+    }
 
     #[tokio::test]
     async fn npc_faces_its_attack_target_before_angle_validation_and_keeps_self_skill_heading() {

@@ -1,0 +1,2 @@
+80ff25c22f89bfd641d513028bc3802a42ac1ff98c272768e37ff6d96babdb14  game/db/compact.sqlite3 (patched 2026-11-21: Ayanad req53->50)
+8475a26360af9521441b2116f28eaab5f1281b8aa290523216b1e14ab20eb6b4  bin32/crysystem.dll (patched 2026-11-21.2: stutter gate stub at 0x36561f15, add esp,20; xor eax,eax; nop)

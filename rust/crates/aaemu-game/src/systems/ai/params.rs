@@ -311,7 +311,7 @@ const AI_LUA_CONSTANTS: [(&str, i64); 8] = [
 ];
 
 impl AiParams {
-    fn with_defaults(kind: AiParamsKind) -> Self {
+    pub(crate) fn with_defaults(kind: AiParamsKind) -> Self {
         Self {
             alert_duration: 3.0,
             alert_to_attack: true,
