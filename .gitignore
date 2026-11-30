@@ -22,3 +22,8 @@ publish/
 /rust/crates/aaemu-*/app/Logs/
 
 __pycache__/
+
+# backup copies and the client binary tree: kept on disk, never tracked
+*.bak-*
+/AAemu_client/bin32/
+*.bak_*
