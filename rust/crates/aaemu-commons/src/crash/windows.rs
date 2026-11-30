@@ -41,6 +41,16 @@ const HEAD_FRAMES: usize = 96;
 const TAIL_FRAMES: usize = 48;
 /// Functions listed in the "most frequent" summary of a long stack.
 const SUMMARY_FUNCTIONS: usize = 12;
+/// Frames captured per thread in a stall report (a wedged lock wait is shallow).
+const STALL_FRAMES: usize = 96;
+const THREAD_SUSPEND_RESUME: u32 = 0x0002;
+const THREAD_GET_CONTEXT: u32 = 0x0008;
+const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
+/// `CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_INTEGER` (RIP / RSP and the non-volatile
+/// registers the unwinder restores).
+const CONTEXT_AMD64_CONTROL_INTEGER: u32 = 0x0010_0003;
+/// `CTRL_C_EVENT` 0, `CTRL_BREAK_EVENT` 1, `CTRL_CLOSE_EVENT` 2.
+const CTRL_CLOSE_EVENT: u32 = 2;
 
 /// `CONTEXT_AMD64`: opaque apart from the registers the unwinder reads.
 #[repr(C, align(16))]
@@ -58,6 +68,23 @@ impl Context {
     fn set_reg(&mut self, offset: usize, value: u64) {
         self.0[offset..offset + 8].copy_from_slice(&value.to_ne_bytes());
     }
+
+    /// `ContextFlags` (offset 0x30), read by `GetThreadContext`.
+    fn set_flags(&mut self, flags: u32) {
+        self.0[0x30..0x34].copy_from_slice(&flags.to_ne_bytes());
+    }
+}
+
+/// `THREADENTRY32`.
+#[repr(C)]
+struct ThreadEntry32 {
+    size: u32,
+    usage: u32,
+    thread_id: u32,
+    owner_process_id: u32,
+    base_priority: i32,
+    delta_priority: i32,
+    flags: u32,
 }
 
 #[repr(C)]
@@ -142,6 +169,16 @@ extern "system" {
     fn LocalFree(mem: *mut c_void) -> *mut c_void;
     fn GetModuleHandleExW(flags: u32, address: *const c_void, module: *mut Handle) -> i32;
     fn GetModuleFileNameW(module: Handle, name: *mut u16, size: u32) -> u32;
+    fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> Handle;
+    fn Thread32First(snapshot: Handle, entry: *mut ThreadEntry32) -> i32;
+    fn Thread32Next(snapshot: Handle, entry: *mut ThreadEntry32) -> i32;
+    fn SuspendThread(thread: Handle) -> u32;
+    fn ResumeThread(thread: Handle) -> u32;
+    fn GetThreadContext(thread: Handle, context: *mut Context) -> i32;
+    fn SetConsoleCtrlHandler(
+        handler: Option<unsafe extern "system" fn(u32) -> i32>,
+        add: i32,
+    ) -> i32;
     fn RtlLookupFunctionEntry(
         pc: u64,
         image_base: *mut u64,
@@ -277,35 +314,7 @@ unsafe fn report(pointers: *mut ExceptionPointers, thread_id: u32) {
     // Write the header first: if symbolization hangs, the essentials are already on disk.
     super::append_report("FATAL", &text);
 
-    let process = GetCurrentProcess();
-    SymSetOptions(
-        SymGetOptions()
-            | SYMOPT_UNDNAME
-            | SYMOPT_DEFERRED_LOADS
-            | SYMOPT_LOAD_LINES
-            | SYMOPT_FAIL_CRITICAL_ERRORS,
-    );
-    // The executable's directory (cargo puts the .pdb next to the .exe) + the default paths.
-    // SymInitializeW fails harmlessly when std's backtrace support already initialized dbghelp.
-    let mut search: Vec<u16> = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.as_os_str().to_owned()))
-        .map(|d| {
-            use std::os::windows::ffi::OsStrExt;
-            d.encode_wide().collect()
-        })
-        .unwrap_or_default();
-    search.extend(";.;".encode_utf16());
-    if let Some(env) = std::env::var_os("_NT_SYMBOL_PATH") {
-        use std::os::windows::ffi::OsStrExt;
-        search.extend(env.encode_wide());
-    }
-    search.push(0);
-    if SymInitializeW(process, search.as_ptr(), 1) == 0 {
-        SymSetSearchPathW(process, search.as_ptr());
-        SymRefreshModuleList(process);
-    }
-
+    let process = init_symbols();
     let frames = walk(context);
     let _ = writeln!(text, "stack backtrace ({} frames):", frames.len());
     let print = |text: &mut String, range: std::ops::Range<usize>| {
@@ -375,10 +384,173 @@ unsafe fn report(pointers: *mut ExceptionPointers, thread_id: u32) {
     eprintln!("\n{text}");
 }
 
+/// Sets the dbghelp options and symbol search path; returns the process pseudo handle.
+unsafe fn init_symbols() -> Handle {
+    let process = GetCurrentProcess();
+    SymSetOptions(
+        SymGetOptions()
+            | SYMOPT_UNDNAME
+            | SYMOPT_DEFERRED_LOADS
+            | SYMOPT_LOAD_LINES
+            | SYMOPT_FAIL_CRITICAL_ERRORS,
+    );
+    // The executable's directory (cargo puts the .pdb next to the .exe) + the default paths.
+    // SymInitializeW fails harmlessly when std's backtrace support already initialized dbghelp.
+    let mut search: Vec<u16> = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.as_os_str().to_owned()))
+        .map(|d| {
+            use std::os::windows::ffi::OsStrExt;
+            d.encode_wide().collect()
+        })
+        .unwrap_or_default();
+    search.extend(";.;".encode_utf16());
+    if let Some(env) = std::env::var_os("_NT_SYMBOL_PATH") {
+        use std::os::windows::ffi::OsStrExt;
+        search.extend(env.encode_wide());
+    }
+    search.push(0);
+    if SymInitializeW(process, search.as_ptr(), 1) == 0 {
+        SymSetSearchPathW(process, search.as_ptr());
+        SymRefreshModuleList(process);
+    }
+    process
+}
+
+/// One thread of a live process, captured while it was suspended.
+struct ThreadStack {
+    id: u32,
+    frames: Vec<(u64, u64)>,
+}
+
+/// Captures every other thread's stack of this (still running) process: each thread is
+/// suspended only for `GetThreadContext` and the unwind into a buffer allocated beforehand, so
+/// nothing that could wait on a lock the suspended thread holds (heap, dbghelp, logging) runs
+/// while it is suspended. Symbolization happens after every thread was resumed.
+unsafe fn capture_threads() -> Vec<ThreadStack> {
+    let me = GetCurrentThreadId();
+    let pid = GetCurrentProcessId();
+    let mut ids = Vec::new();
+    let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if snapshot.is_null() || snapshot as isize == -1 {
+        return Vec::new();
+    }
+    let mut entry: ThreadEntry32 = std::mem::zeroed();
+    entry.size = std::mem::size_of::<ThreadEntry32>() as u32;
+    let mut more = Thread32First(snapshot, &mut entry) != 0;
+    while more {
+        if entry.owner_process_id == pid && entry.thread_id != me {
+            ids.push(entry.thread_id);
+        }
+        more = Thread32Next(snapshot, &mut entry) != 0;
+    }
+    CloseHandle(snapshot);
+
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let thread = OpenThread(
+            THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION,
+            0,
+            id,
+        );
+        if thread.is_null() {
+            continue;
+        }
+        let mut frames = Vec::with_capacity(STALL_FRAMES);
+        let mut context = Context([0; 0x4D0]);
+        context.set_flags(CONTEXT_AMD64_CONTROL_INTEGER);
+        if SuspendThread(thread) != u32::MAX {
+            if GetThreadContext(thread, &mut context) != 0 {
+                walk_into(context, &mut frames, STALL_FRAMES);
+            }
+            ResumeThread(thread);
+        }
+        CloseHandle(thread);
+        out.push(ThreadStack { id, frames });
+    }
+    out
+}
+
+/// [`super::report_stall`]: every thread's stack to `Crash.log` plus a minidump.
+pub(super) fn report_stall(reason: &str) -> String {
+    let mut text = format!("{reason}\n");
+    // SAFETY: plain Win32 / dbghelp calls on this process; the captured contexts are copies.
+    unsafe {
+        let threads = capture_threads();
+        let process = init_symbols();
+        let _ = writeln!(text, "{} other threads:", threads.len());
+        for t in &threads {
+            let name = thread_name(t.id).unwrap_or_else(|| "<unnamed>".into());
+            let _ = writeln!(
+                text,
+                "thread '{name}' (id {}), {} frames:",
+                t.id,
+                t.frames.len()
+            );
+            for (i, &(pc, _)) in t.frames.iter().enumerate() {
+                // Return addresses point after the call: look up the call instruction.
+                let lookup = if i == 0 { pc } else { pc - 1 };
+                let _ = writeln!(text, "  {i:>4}: {pc:#018x} {}", symbolize(process, lookup));
+            }
+        }
+        let dump = super::next_dump_path().and_then(|path| {
+            let file = std::fs::File::create(&path).ok()?;
+            let ok = MiniDumpWriteDump(
+                process,
+                GetCurrentProcessId(),
+                file.as_raw_handle() as Handle,
+                MINIDUMP_WITH_UNLOADED_MODULES
+                    | MINIDUMP_WITH_INDIRECTLY_REFERENCED_MEMORY
+                    | MINIDUMP_WITH_THREAD_INFO,
+                null(),
+                null(),
+                null(),
+            );
+            (ok != 0).then_some(path)
+        });
+        match dump {
+            Some(path) => {
+                let _ = writeln!(text, "minidump: {}", path.display());
+            }
+            None => text.push_str("minidump: not written\n"),
+        }
+    }
+    super::append_report("STALL", &text);
+    text
+}
+
+static CONSOLE_CTRL: AtomicBool = AtomicBool::new(false);
+
+/// Records Ctrl+C / Ctrl+Break / close and lets the next handler (the runtime's) run.
+unsafe extern "system" fn console_ctrl_observer(kind: u32) -> i32 {
+    if kind <= CTRL_CLOSE_EVENT {
+        CONSOLE_CTRL.store(true, Ordering::SeqCst);
+    }
+    0
+}
+
+/// [`super::observe_console_ctrl`]. Console handlers run last-registered first, so the observer
+/// must be installed after the runtime's handler to see the event before it.
+pub(super) fn observe_console_ctrl() {
+    // SAFETY: `console_ctrl_observer` matches `PHANDLER_ROUTINE` and lives for the process.
+    unsafe { SetConsoleCtrlHandler(Some(console_ctrl_observer), 1) };
+}
+
+pub(super) fn console_ctrl_requested() -> bool {
+    CONSOLE_CTRL.load(Ordering::SeqCst)
+}
+
 /// Unwinds `context` frame by frame: `(pc, start address of its function)`.
-unsafe fn walk(mut context: Context) -> Vec<(u64, u64)> {
+unsafe fn walk(context: Context) -> Vec<(u64, u64)> {
     let mut frames = Vec::new();
-    while frames.len() < MAX_FRAMES {
+    walk_into(context, &mut frames, MAX_FRAMES);
+    frames
+}
+
+/// [`walk`] into `frames`, at most `max` entries. With `frames.capacity() >= max` it does not
+/// allocate (used while another thread is suspended).
+unsafe fn walk_into(mut context: Context, frames: &mut Vec<(u64, u64)>, max: usize) {
+    while frames.len() < max {
         let pc = context.reg(Context::RIP);
         if pc == 0 {
             break;
@@ -410,7 +582,6 @@ unsafe fn walk(mut context: Context) -> Vec<(u64, u64)> {
             break;
         }
     }
-    frames
 }
 
 unsafe fn symbolize(process: Handle, address: u64) -> String {

@@ -188,6 +188,19 @@ fn build_binaries(profile: &str, target: Option<&str>) -> Result<Vec<(String, Pa
     Ok(bins)
 }
 
+/// The MSVC debug database cargo writes next to an executable: `aaemu-game.exe` ->
+/// `aaemu_game.pdb` (the crate name). `None` for executables without an `.exe` extension.
+fn pdb_of(exe: &Path) -> Option<PathBuf> {
+    if !exe
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    {
+        return None;
+    }
+    let stem = exe.file_stem()?.to_str()?.replace('-', "_");
+    Some(exe.with_file_name(format!("{stem}.pdb")))
+}
+
 /// Whether a cargo package id (`path+file:///…/aaemu-game#0.1.0` or the older
 /// `aaemu-game 0.1.0 (path+file:///…)`) names `name`.
 fn package_id_names(id: &str, name: &str) -> bool {
@@ -291,6 +304,14 @@ fn publish(args: &[String]) -> Result<()> {
         std::fs::create_dir_all(&dir)?;
         let file = exe.file_name().expect("executable file name");
         std::fs::copy(exe, dir.join(file)).with_context(|| format!("copying {}", exe.display()))?;
+        // MSVC: cargo puts `<crate_name>.pdb` next to the executable. The crash and stall
+        // reports (`aaemu_commons::crash`) symbolize from the executable's directory; without
+        // it a wedged server's thread stacks are only module offsets.
+        if let Some(pdb) = pdb_of(exe).filter(|p| p.is_file()) {
+            let pdb_name = pdb.file_name().expect("pdb file name");
+            std::fs::copy(&pdb, dir.join(pdb_name))
+                .with_context(|| format!("copying {}", pdb.display()))?;
+        }
     }
     let skip_db = o.flag("--no-compact-db");
     let crates = workspace_dir().join("crates");
@@ -591,6 +612,15 @@ fn skip_missing_python(skip_requested: bool, in_ci: bool) -> Result<()> {
 mod tests {
     use super::*;
     use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn publish_ships_the_crate_named_pdb_of_an_exe() {
+        assert_eq!(
+            pdb_of(Path::new("target/release/aaemu-game.exe")),
+            Some(PathBuf::from("target/release/aaemu_game.pdb"))
+        );
+        assert_eq!(pdb_of(Path::new("target/release/aaemu-game")), None);
+    }
 
     fn exit_status(code: u32) -> ExitStatus {
         #[cfg(windows)]

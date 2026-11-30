@@ -318,6 +318,9 @@ async fn run() -> anyhow::Result<()> {
     let stream_network = tokio::spawn(aaemu_game::stream::listener::run(server.clone()));
     tokio::spawn(login::run(server.clone()));
     tracing::info!("Server started! Took {:?}", stop_watch.elapsed());
+    // A wedged game loop is reported (thread stacks + minidump) and ends the process instead of
+    // hanging silently; also makes Ctrl+C work while the runtime is wedged.
+    services::watchdog::start(&server);
 
     // WebApiService / DiscordBotService.StartAsync.
     services::System::start_hosted_services(&server).await?;

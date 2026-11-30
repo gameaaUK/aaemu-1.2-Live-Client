@@ -144,6 +144,9 @@ pub struct AppConfig {
     /// `Debug` (Rust only: opt-in capture aids, off by default).
     #[serde(rename = "debug")]
     pub debug: DebugConfig,
+    /// `Watchdog` (Rust only: the game-loop stall watchdog, `systems::services::watchdog`).
+    #[serde(rename = "watchdog")]
+    pub watchdog: crate::systems::services::watchdog::WatchdogConfig,
     /// `Expedition` / `Justice` / `Chat` (`systems::social::config`).
     #[serde(rename = "expedition")]
     pub expedition: crate::systems::social::config::ExpeditionConfig,
@@ -215,6 +218,7 @@ impl Default for AppConfig {
             debug_info: true,
             debug_info_level: 100,
             debug: DebugConfig::default(),
+            watchdog: Default::default(),
             expedition: Default::default(),
             justice: Default::default(),
             chat: Default::default(),
