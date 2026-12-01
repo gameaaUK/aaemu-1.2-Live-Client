@@ -507,6 +507,8 @@ impl SpawnManager {
         )?;
         self.load_gimmick_spawns(server, world_path, exists, &mut stats)?;
         self.load_simple_spawns(server, world_path, "slave_spawns", exists.slave, &mut stats)?;
+        server.systems.npcs.spawns.compute_cluster_skips(server);
+        server.systems.npcs.spawns.compute_shared_spawners(server);
         stats.tower_def_spawners = self.inner().tower_def_spawners.values().map(Vec::len).sum();
         tracing::info!("Spawn data for {}: {stats:?}", self.world.template.name);
         Ok(stats)

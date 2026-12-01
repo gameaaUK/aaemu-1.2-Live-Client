@@ -48,7 +48,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::ThreadId;
 use std::time::Duration;
 
-use dashmap::DashMap;
+use dashmap::{DashMap, DashSet};
 use tokio::time::Instant;
 
 use crate::config::WorldConfig;
@@ -310,6 +310,14 @@ pub struct SpawnManagers {
     /// Fairness cursor of the activation pass: the instance it starts with rotates every pass so
     /// a small `World.NpcSpawnsPerTick` budget cannot starve later instances.
     activation_rotation: AtomicU32,
+    /// `SpawnClusterSkip` (Rust only): spawner placement instance ids that share their point
+    /// with at least one other placement (within 3 m group, see `cluster_group_ids`);
+    /// rebuilt at every spawn-file load.
+    shared_spawners: DashSet<u32>,
+    /// `World.SpawnClusterSkip` (Rust only): spawner placement instance ids refused by
+    /// `NpcSpawner::do_spawn_bounded` because more than `SpawnClusterSkipMaxGroups` placements
+    /// share their point; rebuilt at every spawn-file load.
+    cluster_skips: DashSet<u32>,
     #[cfg(test)]
     pub(crate) test_backend: Mutex<Option<Arc<dyn backend::TestBackend>>>,
     #[cfg(test)]
@@ -340,6 +348,8 @@ impl Default for SpawnManagers {
             resident_npcs: OnceLock::new(),
             active_tick_started: AtomicBool::new(false),
             activation_rotation: AtomicU32::new(0),
+            shared_spawners: DashSet::new(),
+            cluster_skips: DashSet::new(),
             #[cfg(test)]
             test_backend: Mutex::new(None),
             #[cfg(test)]
@@ -360,6 +370,184 @@ impl SpawnManagers {
             .entry(world.id)
             .or_insert_with(|| Arc::new(SpawnManager::new(world.clone())))
             .clone()
+    }
+
+    /// Whether the placement instance shares its point with at least one other placement.
+    pub fn is_shared_spawner(&self, spawner_id: u32) -> bool {
+        self.shared_spawners.contains(&spawner_id)
+    }
+
+    /// Whether the placement instance is refused by the cluster-skip rule.
+    pub fn is_cluster_skipped(&self, spawner_id: u32) -> bool {
+        self.cluster_skips.contains(&spawner_id)
+    }
+
+    /// The ids to skip among `spawners`: shared-point groups (see `cluster_group_ids`) with more
+    /// than `max_groups` members contribute everything past their first `max_groups` members
+    /// (spawner id order). `max_groups` of `0` means no limit.
+    pub fn cluster_skip_ids(spawners: &[Arc<NpcSpawner>], radius: f32, max_groups: usize) -> Vec<u32> {
+        if max_groups == 0 {
+            return Vec::new();
+        }
+        let mut out: Vec<u32> = Self::cluster_group_ids(spawners, radius)
+            .into_iter()
+            .filter(|g| g.len() > max_groups)
+            .flat_map(|g| g[max_groups..].to_vec())
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// The shared-point groups of `spawners`: placements chained by a 3D distance of at most
+    /// `radius`, sorted by spawner id; only groups of at least two placements are returned.
+    pub fn cluster_group_ids(spawners: &[Arc<NpcSpawner>], radius: f32) -> Vec<Vec<u32>> {
+        if radius <= 0.0 {
+            return Vec::new();
+        }
+        let idx: Vec<usize> = spawners
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.is_placement())
+            .map(|(i, _)| i)
+            .collect();
+        if idx.is_empty() {
+            return Vec::new();
+        }
+        let cell = radius.max(0.5);
+        let pos = |i: usize| {
+            let p = spawners[i].position();
+            (p.x, p.y, p.z)
+        };
+        let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        for &i in &idx {
+            let (x, y, _) = pos(i);
+            grid.entry(((x / cell).floor() as i64, (y / cell).floor() as i64))
+                .or_default()
+                .push(i);
+        }
+        let mut parent: Vec<usize> = (0..spawners.len()).collect();
+        fn find(parent: &mut [usize], mut x: usize) -> usize {
+            while parent[x] != x {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            x
+        }
+        for &i in &idx {
+            let (x, y, z) = pos(i);
+            let cx = (x / cell).floor() as i64;
+            let cy = (y / cell).floor() as i64;
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    let Some(list) = grid.get(&(cx + dx, cy + dy)) else {
+                        continue;
+                    };
+                    for &j in list {
+                        if j <= i {
+                            continue;
+                        }
+                        let (qx, qy, qz) = pos(j);
+                        let d = (x - qx).powi(2) + (y - qy).powi(2) + (z - qz).powi(2);
+                        if d <= radius * radius {
+                            let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                            if a != b {
+                                parent[a] = b;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut groups: HashMap<usize, Vec<u32>> = HashMap::new();
+        for &i in &idx {
+            groups.entry(find(&mut parent, i)).or_default().push(spawners[i].id);
+        }
+        let mut out: Vec<Vec<u32>> = groups
+            .into_values()
+            .filter(|g| g.len() >= 2)
+            .map(|mut g| {
+                g.sort_unstable();
+                g
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Rebuilds the shared-point set from the loaded placements of every instance; called at the
+    /// end of `load_spawn_files`.
+    pub fn compute_shared_spawners(&self, server: &GameServer) {
+        self.shared_spawners.clear();
+        let cfg = &server.config.world;
+        if cfg.spawn_shared_respawn_radius_max <= 0.0 {
+            return;
+        }
+        let snapshot: Vec<(u32, Arc<SpawnManager>)> = self
+            .managers
+            .iter()
+            .map(|e| (*e.key(), e.value().clone()))
+            .collect();
+        for (world_id, manager) in snapshot {
+            let spawners: Vec<Arc<NpcSpawner>> =
+                manager.get_all_spawners().into_values().flatten().collect();
+            let groups = Self::cluster_group_ids(&spawners, 3.0);
+            for g in &groups {
+                for &id in g {
+                    if self.is_cluster_skipped(id) {
+                        continue;
+                    }
+                    self.shared_spawners.insert(id);
+                }
+            }
+            if !groups.is_empty() {
+                tracing::info!(
+                    "SpawnSharedRespawn (instance {world_id}): {} shared points (band {:.1}-{} m)",
+                    groups.len(),
+                    cfg.spawn_shared_respawn_radius_min,
+                    cfg.spawn_shared_respawn_radius_max
+                );
+            }
+        }
+    }
+
+    /// Rebuilds the cluster-skip set from the loaded placements of every instance; called before
+    /// `compute_shared_spawners` at the end of `load_spawn_files`.
+    pub fn compute_cluster_skips(&self, server: &GameServer) {
+        self.cluster_skips.clear();
+        let cfg = &server.config.world;
+        if !cfg.spawn_cluster_skip || cfg.spawn_cluster_skip_radius <= 0.0 || cfg.spawn_cluster_skip_max_groups == 0 {
+            return;
+        }
+        let snapshot: Vec<(u32, Arc<SpawnManager>)> = self
+            .managers
+            .iter()
+            .map(|e| (*e.key(), e.value().clone()))
+            .collect();
+        let mut total = 0usize;
+        for (world_id, manager) in snapshot {
+            let spawners: Vec<Arc<NpcSpawner>> =
+                manager.get_all_spawners().into_values().flatten().collect();
+            let skipped =
+                Self::cluster_skip_ids(&spawners, cfg.spawn_cluster_skip_radius, cfg.spawn_cluster_skip_max_groups);
+            for &id in &skipped {
+                self.cluster_skips.insert(id);
+            }
+            total += skipped.len();
+            if !skipped.is_empty() {
+                tracing::info!(
+                    "SpawnClusterSkip (instance {world_id}): {} placements beyond max {} skipped",
+                    skipped.len(),
+                    cfg.spawn_cluster_skip_max_groups
+                );
+            }
+        }
+        if total > 0 {
+            tracing::info!(
+                "SpawnClusterSkip: {} placements skipped in total (max {} per shared point)",
+                total,
+                cfg.spawn_cluster_skip_max_groups
+            );
+        }
     }
 
     /// Whether the 1 s active-region ticker runs (`WorldManager.Initialize` subscription; tests).

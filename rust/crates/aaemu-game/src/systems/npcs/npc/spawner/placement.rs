@@ -183,6 +183,50 @@ fn spawn_npc(
     )
 }
 
+/// Force a scatter landing (see the shared-respawn scatter in `spawn_npc_template`) onto
+/// the floor whatever the distance: the landing point is a random open-world point 20-100 m
+/// from the authored position, so the Z carried from the authored entry is only valid there
+/// when the point itself was authored on a roof, inside a hall, in a cave, over a hole or in
+/// water — none of which a random landing preserves. The authored-point windows
+/// (`SPAWN_GROUND_SNAP`, `SPAWN_SINK_SNAP`) guard authored points only; at a scatter landing
+/// a probe-hit floor or solid terrain is always used, keeping the same exceptions (saturated
+/// height, water, building bounds, terrain holes). Without the collision service the
+/// client-visible floor is used: the navmesh plane, else the heightmap, unwindowed.
+pub(crate) fn spawn_ground_z_scatter(
+    server: &GameServer,
+    world: &WorldInstance,
+    x: f32,
+    y: f32,
+    z: f32,
+) -> Option<f32> {
+    use crate::systems::ai::collision as col;
+    let saturated = |h: f32| h >= world.template.max_height - 0.05;
+    if let Some(Some(floor)) =
+        col::ground_height_probe(server, world.id, x, y, z, col::GROUND_PROBE_UP, col::GROUND_PROBE_DOWN)
+    {
+        if saturated(floor) {
+            return None;
+        }
+        if z - floor >= 1.0
+            && col::water_level(server, world.id, x, y, z).is_some_and(|level| floor + 0.1 < level)
+        {
+            return None;
+        }
+        if z - floor >= 1.0 && col::inside_brush_bounds(server, world.id, x, y, z) == Some(true) {
+            return None;
+        }
+        return Some(floor);
+    }
+    if let Some(terrain) = col::terrain_height(server, world.id, x, y) {
+        if saturated(terrain) || col::terrain_is_hole(server, world.id, x, y) == Some(true) {
+            return None;
+        }
+        return Some(terrain);
+    }
+    let floor = geo_data_height(server, world, x, y);
+    (floor != 0.0 && !saturated(floor)).then_some(floor)
+}
+
 /// `NpcSpawnerNpc.SpawnNpc` for one concrete NPC template, at the spawner position plus
 /// `offset` (an `npc_group_members.formation_offset_*`, or `None` for an ordinary member).
 ///
@@ -225,6 +269,37 @@ pub(super) fn spawn_npc_template(
         .actor_model(model_id)
         .is_some_and(|m| m.underwater_creature);
     let mut pos = spawner.position();
+    // `World.SpawnSharedRespawnRadius*` (Rust only): a respawn re-creation on a shared point
+    // lands on a random spot 20-100 m from the authored position instead of back on the pile;
+    // the first spawn pass still uses the authored point with the scatter ring.
+    // Instance worlds are excluded (2026-11-22 Howling Abyss report): an instance hall's
+    // brushes count as floors, so a 20-100 m scatter landing gets forced INSIDE the hall -
+    // respawns appeared on walls or right on the player. Dungeon spawns stay on their authored
+    // points (C# parity: the scatter is a main-world spacing tool only).
+    let mut respawn_offset_applied = false;
+    if base.is_none()
+        && offset.is_none()
+        && spawner.is_placement()
+        && !is_first_fill(spawner)
+        && world.template.xml_world.is_instance == 0
+    {
+        let cfg = &server.config.world;
+        let min = cfg.spawn_shared_respawn_radius_min;
+        let max = cfg.spawn_shared_respawn_radius_max;
+        if max > 0.0 && min > 0.0 && min <= max
+            && server.systems.npcs.spawns.is_shared_spawner(spawner.id)
+        {
+            let dist = random_float(min, max);
+            let angle = random_float(0.0, std::f32::consts::TAU);
+            pos.x += dist * angle.cos();
+            pos.y += dist * angle.sin();
+            pos.zone_id = server
+                .game_data
+                .worlds
+                .get_zone_id(Some(&world.template), pos.x, pos.y);
+            respawn_offset_applied = true;
+        }
+    }
     if let Some((x, y, z, yaw)) = base {
         pos.x = x;
         pos.y = y;
@@ -239,15 +314,29 @@ pub(super) fn spawn_npc_template(
         pos.z += dz;
     }
     if !can_fly && !underwater {
-        match spawn_ground_z(server, &world, pos.x, pos.y, pos.z) {
-            Some(z) => {
-                pos.z = z;
-                // An ordinary member keeps the C# behaviour of snapping the shared spawner
-                // position; a group member must not move the whole group onto its own floor.
-                if offset.is_none() {
-                    spawner.set_position(pos);
+        if respawn_offset_applied {
+            // Scatter landing: force onto the floor at the landing point, whatever the
+            // distance from the carried Z (see `spawn_ground_z_scatter`).
+            if let Some(z) = spawn_ground_z_scatter(server, &world, pos.x, pos.y, pos.z) {
+                if z != pos.z {
+                    tracing::info!(
+                        "SpawnScatterForceFloor: npc {} at {:.1}, {:.1}: z {:.2} -> floor {:.2}",
+                        template_id, pos.x, pos.y, pos.z, z
+                    );
+                    pos.z = z;
                 }
             }
+        } else {
+            match spawn_ground_z(server, &world, pos.x, pos.y, pos.z) {
+                Some(z) => {
+                    pos.z = z;
+                    // An ordinary member keeps the C# behaviour of snapping the shared spawner
+                    // position; a group member must not move the whole group onto its own floor,
+                    // and a shared-respawn landing spot is not the authored position either.
+                    if offset.is_none() && !respawn_offset_applied {
+                        spawner.set_position(pos);
+                    }
+                }
             // A base override (the group partial respawn) over water / a missing floor must
             // not float: keep the original group spawn rule at the spawner position plus the
             // member's formation offset instead.
@@ -258,11 +347,12 @@ pub(super) fn spawn_npc_template(
                     pos.y += dy;
                     pos.z += dz;
                 }
-                if let Some(z) = spawn_ground_z(server, &world, pos.x, pos.y, pos.z) {
-                    pos.z = z;
+                    if let Some(z) = spawn_ground_z(server, &world, pos.x, pos.y, pos.z) {
+                        pos.z = z;
+                    }
                 }
+                None => {}
             }
-            None => {}
         }
     }
     // Rust only (server owner's request 2026-11-08): an ordinary spawn that would land on
@@ -323,6 +413,9 @@ pub(super) fn spawn_npc_template(
     // `Ai.LoadAiPathPoints(FollowPath)` (systems::ai).
     if let Some(ai) = server.systems.hooks.ai.get() {
         ai.npc_spawned(server, &npc, &spawner.follow_path);
+    }
+    if spawner.is_placement() {
+        spawner.first_fill_done.store(true, Ordering::SeqCst);
     }
     Ok(Some(npc))
 }

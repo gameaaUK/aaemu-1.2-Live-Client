@@ -203,7 +203,23 @@ pub struct WorldConfig {
     /// `PreLoadTerrain`: load every heightmap cell at startup instead of on demand.
     #[serde(rename = "preloadterrain", deserialize_with = "lenient")]
     pub pre_load_terrain: bool,
-    #[serde(rename = "maxinstances", deserialize_with = "lenient")]
+
+    pub geo_data_player_snap: bool,
+    pub stacked_npc_auto_fix: bool,
+    pub spawn_shared_respawn_radius_min: f32,
+    #[serde(rename = "spawnsharedrespawnradiusmax", deserialize_with = "lenient")]
+    pub spawn_shared_respawn_radius_max: f32,
+    pub spawn_cluster_skip: bool,
+    /// `SpawnClusterSkipRadius`: spawner placements within this distance (m, 3D) count as one
+    /// shared point.
+    #[serde(rename = "spawnclusterskipradius", deserialize_with = "lenient")]
+    pub spawn_cluster_skip_radius: f32,
+    /// `SpawnClusterSkipMaxGroups`: how many spawner entries may share one point; the excess
+    /// (by spawner id order) is skipped. `0` would skip everything, so the code treats `0` as
+    /// no limit.
+    #[serde(rename = "spawnclusterskipmaxgroups", deserialize_with = "lenient")]
+    pub spawn_cluster_skip_max_groups: usize,
+    pub ai_path_collision_check: bool,    #[serde(rename = "maxinstances", deserialize_with = "lenient")]
     pub max_instances: u32,
     #[serde(rename = "targetphysicstps", deserialize_with = "lenient")]
     pub target_physics_tps: f32,
@@ -306,6 +322,14 @@ impl Default for WorldConfig {
             geo_data_mode: false,
             prewarm_navmesh: false,
             pre_load_terrain: false,
+            geo_data_player_snap: false,
+            stacked_npc_auto_fix: false,
+            spawn_shared_respawn_radius_min: 20.0,
+            spawn_shared_respawn_radius_max: 100.0,
+            spawn_cluster_skip: false,
+            spawn_cluster_skip_radius: 3.0,
+            spawn_cluster_skip_max_groups: 3,
+            ai_path_collision_check: false,
             max_instances: 32,
             target_physics_tps: 25.0,
             wind_model: WindModelType::Official,

@@ -21,7 +21,11 @@ mod despawn;
 mod placement;
 mod spawn;
 
-pub(crate) use self::placement::spawn_ground_z;
+// `spawn_ground_z_scatter` is re-exported for the height / placement test suites
+// (`ai::npc_height_tests`, `collision::real_data_tests`); the spawner module itself calls it
+// through the module path, hence the allow on the lib target.
+#[allow(unused_imports)]
+pub(crate) use self::placement::{spawn_ground_z, spawn_ground_z_scatter};
 use self::placement::spawn_npc_template;
 pub use self::placement::{geo_data_height, spawn_member};
 
@@ -174,6 +178,9 @@ pub struct NpcSpawner {
     /// event / tower / summon spawners keep `false`. Set once when the placement is created, so
     /// the one-run death freeze is a flag read instead of a scan over every spawner.
     placement: AtomicBool,
+    /// `true` once this placement has completed its first spawn pass; later re-creations are
+    /// respawns (see `World.SpawnSharedRespawnRadius*`).
+    first_fill_done: AtomicBool,
 }
 
 /// `TimeSpan.FromHours(hours)` ticks (100 ns).
@@ -283,6 +290,7 @@ impl NpcSpawner {
                 respawn_denied: false,
             }),
             placement: AtomicBool::new(false),
+            first_fill_done: AtomicBool::new(false),
         }
     }
 
@@ -1332,3 +1340,10 @@ mod spawner_schedule_tests;
 
 #[cfg(test)]
 mod spawner_group_tests;
+
+/// `true` while this placement has not completed its first spawn pass; respawn scatter
+/// applies only to re-creations (see `World.SpawnSharedRespawnRadius*` in
+/// `placement::spawn_npc_template`).
+pub(crate) fn is_first_fill(spawner: &NpcSpawner) -> bool {
+    !spawner.first_fill_done.load(Ordering::SeqCst)
+}
