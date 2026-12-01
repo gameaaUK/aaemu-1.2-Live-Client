@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use rand::distributions::{Distribution, WeightedIndex};
 use rand::Rng;
 
 use super::phase::{self, doodad_has_matching_climate};
@@ -15,6 +16,8 @@ use super::spawner::{DoodadSpawner, DoodadSpawnerDef, SpawnerBase};
 use super::tasks::{self, FuncTaskKind};
 use super::templates::*;
 use crate::data::world_templates::WorldSpawnPosition;
+use crate::systems::instances::encounters::hooks as encounter_hooks;
+use crate::systems::instances::encounters::registry::{self as encounters, CloutClass};
 use crate::systems::npcs::area_trigger::{self, AreaTrigger};
 use crate::systems::npcs::fish_school;
 use crate::world::{now_ms, WorldObject};
@@ -34,30 +37,111 @@ fn override_if_character(
     caster: Option<&WorldObject>,
     next_phase: i32,
 ) -> bool {
-    if DoodadCtx::as_player(caster).is_some() {
+    if ctx.phase_requester(caster).is_some() {
         ctx.doodad.data().phase.override_phase = next_phase;
         return true;
     }
     false
 }
 
-/// The `OverridePhaseTime` handling of `Timer` / `Growth`: returns the remaining delay.
-fn time_left_with_override(ctx: &DoodadCtx<'_>, delay: f64) -> f64 {
+fn effective_growth_delay(ctx: &DoodadCtx<'_>, delay: i32) -> f64 {
+    let delay = f64::from(delay) / ctx.server.systems.npcs.doodads.growth_rate();
+    if doodad_has_matching_climate(ctx) {
+        delay * f64::from(0.73f32)
+    } else {
+        delay
+    }
+}
+
+/// r208022 RVAs 0x3b4810 and 0x3b2930 read the scale endpoints locally and animate
+/// over the supplied delay. Compact groups may author a separate timer or Final.
+pub(super) fn refresh_growth_scale_deadline(ctx: &DoodadCtx<'_>) {
+    let (group, phase_time) = {
+        let d = ctx.doodad.data();
+        (
+            d.func_group_id,
+            if d.phase.override_phase_time_ms > 0 {
+                d.phase.override_phase_time_ms
+            } else {
+                d.phase_time_ms
+            },
+        )
+    };
+    let data = ctx.data();
+    let growth = data.phase_funcs(group).iter().find_map(|phase| {
+        match data.phase_func_template(phase.func_id, &phase.func_type) {
+            Some(FuncTemplate::Growth(f)) if f.start_scale != f.end_scale => Some(f),
+            _ => None,
+        }
+    });
+    let deadline =
+        growth.map(|f| phase_time.saturating_add(effective_growth_delay(ctx, f.delay) as i64));
+    ctx.doodad.data().phase.growth_scale_end_ms = deadline;
+}
+
+/// The persisted phase start plus the effective delay is the deadline. The runtime task
+/// waits at least one millisecond even when that deadline elapsed offline.
+fn phase_deadline(ctx: &DoodadCtx<'_>, delay: f64) -> (i64, f64) {
+    let now = now_ms();
     let mut d = ctx.doodad.data();
-    let mut time_left = delay;
+    let mut start = now;
     if d.phase.override_phase_time_ms > 0 {
-        // Reset the override
-        d.phase_time_ms = d.phase.override_phase_time_ms;
-        d.phase.override_phase_time_ms = 0;
+        start = std::mem::take(&mut d.phase.override_phase_time_ms);
+        d.phase_time_ms = start;
         d.update_final_phase_end();
-        let since_phase_start = (now_ms() - d.phase_time_ms) as f64;
-        time_left = delay - since_phase_start;
     }
-    if time_left < 1.0 {
-        time_left = 1.0;
+    let due = start.saturating_add(delay as i64);
+    let time_left = due.saturating_sub(now).max(1);
+    d.growth_time_ms = now.saturating_add(time_left);
+    (due, time_left as f64)
+}
+
+/// Puzzle inputs and outcomes are weighted within their phase. Compact groups 14852 and 14845
+/// author 85/10/5 and four equal weights respectively, so weights need not sum to 100.
+fn weighted_puzzle_row(rows: &[(u32, f32)]) -> Option<u32> {
+    let distribution = WeightedIndex::new(rows.iter().map(|row| row.1)).ok()?;
+    Some(rows[distribution.sample(&mut rand::thread_rng())].0)
+}
+
+pub(super) fn select_puzzle_input(ctx: &DoodadCtx<'_>, phase: &[DoodadPhaseFunc]) -> Option<u32> {
+    if !phase
+        .iter()
+        .any(|row| row.func_type == "DoodadFuncPuzzleIn")
+    {
+        return None;
     }
-    d.growth_time_ms = now_ms() + time_left as i64;
-    time_left
+    let rows: Vec<_> = phase
+        .iter()
+        .filter_map(
+            |row| match ctx.data().phase_func_template(row.func_id, &row.func_type) {
+                Some(FuncTemplate::PuzzleIn(input)) => Some((input.id, input.ratio)),
+                _ => None,
+            },
+        )
+        .collect();
+    weighted_puzzle_row(&rows)
+}
+
+pub(super) fn select_puzzle_outcome(ctx: &DoodadCtx<'_>, phase: &[DoodadPhaseFunc]) -> Option<u32> {
+    if !phase
+        .iter()
+        .any(|row| row.func_type == "DoodadFuncPuzzleOut")
+    {
+        return None;
+    }
+    let group = ctx.doodad.data().puzzle_group;
+    let rows: Vec<_> = phase
+        .iter()
+        .filter_map(
+            |row| match ctx.data().phase_func_template(row.func_id, &row.func_type) {
+                Some(FuncTemplate::PuzzleOut(outcome)) if outcome.group_id as i32 == group => {
+                    Some((outcome.id, outcome.ratio))
+                }
+                _ => None,
+            },
+        )
+        .collect();
+    weighted_puzzle_row(&rows)
 }
 
 /// `DoodadPhaseFunc.Use(caster, owner)` → the template's `Use`. Returns `true` to stop the phase
@@ -71,13 +155,14 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
                     "DoodadFuncTimer: Delay {}, NextPhase {}, KeepRequester {}, ShowTip {}, ShowEndTime {}, Tip {}",
                     f.delay, f.next_phase, f.keep_requester, f.show_tip, f.show_end_time, f.tip
                 );
-                let time_left = time_left_with_override(ctx, f64::from(f.delay));
+                let (_, time_left) = phase_deadline(ctx, f64::from(f.delay));
                 tasks::start_func_task(
                     server,
                     &ctx.doodad,
                     caster,
                     FuncTaskKind::Timer {
                         next_phase: f.next_phase,
+                        keep_requester: f.keep_requester && ctx.carries_phase_requester,
                     },
                     tasks::ms(time_left),
                 );
@@ -153,13 +238,9 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
             true
         }
         FuncTemplate::Growth(f) => {
-            // C# `owner.Scale = StartScale / 1000f` writes BaseUnit.Scale, which the get-only
-            // Doodad.Scale override never reads: no visible effect (mirrored).
-            let mut custom_delay = f64::from(f.delay) / server.systems.npcs.doodads.growth_rate(); // decrease delay
-            if doodad_has_matching_climate(ctx) {
-                custom_delay *= f64::from(0.73f32);
-            }
-            let time_left = time_left_with_override(ctx, custom_delay);
+            // The r208022 client reads both scale endpoints from its 1.2 growth descriptor
+            // and animates them using the wire delay (RVAs 0x3b4810 and 0x3b2930).
+            let (due_ms, time_left) = phase_deadline(ctx, effective_growth_delay(ctx, f.delay));
             tracing::trace!(
                 "DoodadFuncGrowth: Delay {}, StartScale {}, EndScale {}, NextPhase {}",
                 f.delay,
@@ -173,7 +254,7 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
                 caster,
                 FuncTaskKind::Growth {
                     next_phase: f.next_phase,
-                    end_scale: f.end_scale as f32 / 1000.0,
+                    due_ms,
                 },
                 tasks::ms(time_left),
             );
@@ -273,7 +354,7 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
             }
             false
         }
-        FuncTemplate::RequireItem(f) => match DoodadCtx::as_player(caster) {
+        FuncTemplate::RequireItem(f) => match ctx.phase_requester(caster) {
             Some(p) => {
                 let count = server
                     .systems
@@ -286,7 +367,7 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
             }
             None => true,
         },
-        FuncTemplate::RequireQuest(f) => match DoodadCtx::as_player(caster) {
+        FuncTemplate::RequireQuest(f) => match ctx.phase_requester(caster) {
             Some(p) => !server
                 .systems
                 .npcs
@@ -328,11 +409,15 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
         // reading is backed by the 1.2 server; this one is the narrowest that reaches the
         // Sharpwind `Final` and leaves the chains that work on `main` alone.
         FuncTemplate::PulseTrigger(f) => {
-            let mut d = ctx.doodad.data();
-            if f.next_phase <= 0 || d.phase.pulsed != Some(f.flag) {
+            let (pulsed, group) = {
+                let d = ctx.doodad.data();
+                (d.phase.pulsed, d.func_group_id)
+            };
+            if f.next_phase <= 0 || pulsed != Some(f.flag) {
                 return false;
             }
-            d.phase.override_phase = f.next_phase;
+            let next = super::phase::pulse_trigger_next_phase(ctx, group, f.next_phase);
+            ctx.doodad.data().phase.override_phase = next;
             true
         }
         // These describe routing/operations; the logic runs on a received signal.
@@ -347,7 +432,7 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
                 f.min_time,
                 f.max_time
             );
-            if let Some(p) = DoodadCtx::as_player(caster) {
+            if let Some(p) = ctx.phase_requester(caster) {
                 use_respawn(ctx, p);
             }
             false
@@ -361,7 +446,32 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
         }
         FuncTemplate::CraftDirect(f) => override_if_character(ctx, caster, f.next_phase),
         FuncTemplate::Hunger(f) => override_if_character(ctx, caster, f.next_phase),
-        FuncTemplate::PuzzleOut(f) => override_if_character(ctx, caster, f.next_phase),
+        FuncTemplate::PuzzleIn(f) => {
+            // The r208022 phase handler at 0x3b6c60 passes this selector to model loading.
+            ctx.doodad.data().puzzle_group = f.group_id as i32;
+            false
+        }
+        FuncTemplate::PuzzleOut(f) => {
+            if ctx.phase_requester(caster).is_none() {
+                return false;
+            }
+            if !f.anim.is_empty() || f.projectile_id != 0 {
+                ctx.broadcast(&super::packets::SCDoodadPuzzleScenePacket {
+                    obj_id: ctx.doodad.obj_id,
+                    projectile_id: f.projectile_id,
+                    projectile_delay: f.projectile_delay.max(0) as u32,
+                    anim: f.anim.clone(),
+                });
+            }
+            if f.sound_id != 0 {
+                ctx.broadcast(&super::packets::SCDoodadSoundPacket {
+                    obj_id: ctx.doodad.obj_id,
+                    sound_id: f.sound_id,
+                });
+            }
+            tasks::start_puzzle_outcome(ctx, caster, f);
+            false
+        }
         // A wait, not an action: stay in this phase until period `siege_period_id` ends, then
         // move to `next_phase` (-1 = gone). The boundary is an external event, so the func is
         // passive when the phase is entered; `super::siege_phase` applies the change when the
@@ -369,17 +479,11 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
         // documented there (capture-pending).
         FuncTemplate::SiegePeriod(_) => false,
         FuncTemplate::SpawnGimmick(f) => {
-            if ctx.doodad.data().template_id == 5951 && f.gimmick_id == 56 {
-                if crate::systems::npcs::gimmick::manager::detonate_powder_keg(
-                    server,
-                    &ctx.world,
-                    &ctx.obj(),
-                    f,
-                ) {
-                    ctx.doodad.data().phase.override_phase = 15332;
-                    return true;
-                }
-                return false;
+            if let Some(used) = encounter_hooks::all()
+                .iter()
+                .find_map(|encounter| encounter.spawn_gimmick(server, ctx, f))
+            {
+                return used;
             }
             if crate::systems::npcs::gimmick::manager::spawn_from_doodad(
                 server,
@@ -428,7 +532,7 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
         }
         FuncTemplate::Coffer(_) => {
             ctx.doodad.data().phase.to_next_phase = false;
-            if let Some(p) = DoodadCtx::as_player(caster) {
+            if let Some(p) = ctx.phase_requester(caster) {
                 let (is_coffer, opened_by) = {
                     let d = ctx.doodad.data();
                     (
@@ -452,15 +556,29 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
             false
         }
         FuncTemplate::WaterVolume(f)
-            if matches!(ctx.doodad.data().template_id, 5336 | 6288)
-                && matches!(f.id, 20 | 21 | 24 | 25) =>
+            if encounter_hooks::all()
+                .iter()
+                .any(|encounter| encounter.water_volume(server, ctx, f)) =>
         {
-            let pos = ctx.world.world_pos_rot(&ctx.obj());
-            let water = crate::systems::ai::physics::world_water(server, &ctx.world);
-            water.set_calleil_level(
-                crate::systems::skills::controllers::Vec3::new(pos.x, pos.y, pos.z),
-                pos.rot_z,
-                f.level_change.max(0.0),
+            false
+        }
+        FuncTemplate::NaviRemoveTimer(f) => {
+            // Inferred from the 1.2 Navi doodads (1219: row 1, 600000 ms). The removal task
+            // belongs to this phase, so exiting cancels it and entry starts a fresh delay.
+            tasks::start_func_task(
+                server,
+                &ctx.doodad,
+                None,
+                FuncTaskKind::Delete,
+                tasks::ms(f64::from(f.after)),
+            );
+            false
+        }
+        FuncTemplate::WaterVolume(f) => {
+            let p = ctx.world.world_pos_rot(&ctx.obj());
+            crate::systems::ai::physics::world_water(server, &ctx.world).shift_phase_surface(
+                crate::systems::skills::controllers::Vec3::new(p.x, p.y, p.z),
+                f.level_change,
                 f.duration,
             );
             false
@@ -478,11 +596,8 @@ pub fn use_phase_func(t: &FuncTemplate, ctx: &DoodadCtx<'_>, caster: Option<&Wor
         | FuncTemplate::Exchange(_)
         | FuncTemplate::FishSchool(_)
         | FuncTemplate::HouseFarm(_)
-        | FuncTemplate::NaviRemoveTimer(_)
         | FuncTemplate::Parrot(_)
-        | FuncTemplate::PuzzleIn(_)
-        | FuncTemplate::Sign(_)
-        | FuncTemplate::WaterVolume(_) => {
+        | FuncTemplate::Sign(_) => {
             tracing::trace!("{}", t.func_type());
             false
         }
@@ -533,6 +648,7 @@ fn use_respawn(ctx: &DoodadCtx<'_>, player: &crate::world::PlayerRef) {
         related_ids: None,
         family_id: 0,
         respawn_doodad_template_id: 0,
+        initial_func_group_id: 0,
     };
     let spawner = Arc::new(DoodadSpawner::new(def, Some(ctx.world.id)));
     spawner.spawn(server, 0);
@@ -561,6 +677,23 @@ pub(crate) fn good_buff_effects(server: &crate::server::GameServer, effects: &[u
         .collect()
 }
 
+/// A `use_origin_source` clout of a doodad that an NPC's skill summoned (its owner unit), run
+/// with that NPC as the caster. The NPC is the origin source: the area's target relation and
+/// its effects' source are the NPC's, not the faction-less doodad's. With the doodad as the
+/// caster a Hostile area hit every unit, the summoner included (Miasma's 3884 on the Putrid
+/// Demon itself), and a damage effect scaled by the doodad's zero DPS. Such an area also stays
+/// at its own doodad: the 4 m doodad lookup around the caster could move a Poison Belch
+/// placed under the victim back to whatever prop stood beside the NPC.
+pub(crate) fn npc_origin_clout(
+    ctx: &DoodadCtx<'_>,
+    caster: Option<&WorldObject>,
+    f: &DoodadFuncClout,
+) -> bool {
+    f.use_origin_source
+        && caster
+            .is_some_and(|c| c.as_npc().is_some() && c.obj_id() == ctx.doodad.data().owner_obj_id)
+}
+
 fn use_clout(ctx: &DoodadCtx<'_>, caster: Option<&WorldObject>, f: &DoodadFuncClout) {
     tracing::trace!(
         "DoodadFuncClout : Duration {}, Tick {}, BuffId {}, NextPhase {}, AoeShapeId {}",
@@ -579,16 +712,29 @@ fn use_clout(ctx: &DoodadCtx<'_>, caster: Option<&WorldObject>, f: &DoodadFuncCl
         .get_area_shape_by_id(f.aoe_shape_id);
     let template_id = ctx.doodad.data().template_id;
     let is_fish_school = super::super::fish_school::is_school_template(template_id);
-    let howl_ward = template_id == 4626 && f.buff_id == 3615;
-    let howling_hazard = matches!(template_id, 5170 | 5383 | 5706 | 5708 | 6261 | 6273);
+    let clout = encounters::clout_class(template_id, f.id, f.buff_id);
+    let howl_ward = clout == Some(CloutClass::HowlWard);
+    let howling_hazard = clout == Some(CloutClass::HowlingHazard);
     // The poison puddles and tombstones are anchored at the encounter's
     // summoned doodad. Timed phases can arrive without an explicit caster.
-    let hadir_hazard = matches!(template_id, 3874 | 3956);
-    let frozen_zone = template_id == 5150 && f.id == 1152;
+    let hadir_hazard = clout == Some(CloutClass::HadirHazard);
+    let frozen_zone = clout == Some(CloutClass::FrozenZone);
     // The Cellar flame follows the brazier's phase, even when the bucket is used
     // beside a different prop. Phase changes must remove the previous fire area.
-    let palace_flame = matches!(template_id, 4109 | 4741) && f.buff_id == 2783;
+    let palace_flame = clout == Some(CloutClass::PalaceFlame);
+    // An NPC skill summoned this doodad, and the clout uses that NPC as its source
+    // (Kroloal Cradle's Miasma, Poison Belch and Toxic Globe). See `npc_origin_clout`.
+    // Encounter areas above keep their own caster rules. The Burnt Castle Howl ward is
+    // summoned by its marker NPC and casts protection from the doodad.
+    let npc_origin = !(is_fish_school
+        || howl_ward
+        || howling_hazard
+        || hadir_hazard
+        || frozen_zone
+        || palace_flame)
+        && npc_origin_clout(ctx, caster, f);
     let owner = if f.use_origin_source
+        && !npc_origin
         && !is_fish_school
         && !howl_ward
         && !howling_hazard
@@ -631,9 +777,19 @@ fn use_clout(ctx: &DoodadCtx<'_>, caster: Option<&WorldObject>, f: &DoodadFuncCl
     if frozen_zone && caster.is_none() {
         return;
     }
+    let supplied_unit_id = caster
+        .as_ref()
+        .filter(|unit| unit.is_unit())
+        .map(WorldObject::obj_id);
     let trigger_caster = match caster {
         Some(c) if hadir_hazard || frozen_zone => c,
-        Some(c) if c.as_player().is_some() || (howling_hazard && c.as_npc().is_some()) => c,
+        Some(c)
+            if c.as_player().is_some()
+                || npc_origin
+                || (howling_hazard && c.as_npc().is_some()) =>
+        {
+            c
+        }
         _ => ctx.obj(),
     };
     let inside_buff_id = server
@@ -642,7 +798,10 @@ fn use_clout(ctx: &DoodadCtx<'_>, caster: Option<&WorldObject>, f: &DoodadFuncCl
         .buffs
         .contains_key(&f.buff_id)
         .then_some(f.buff_id);
-    let func_group_id = ctx.doodad.data().func_group_id;
+    let (func_group_id, owner_obj_id) = {
+        let doodad = ctx.doodad.data();
+        (doodad.func_group_id, doodad.owner_obj_id)
+    };
     let mut trigger = AreaTrigger::default();
     trigger.shape = shape;
     trigger.owner = Some(owner.clone());
@@ -655,23 +814,38 @@ fn use_clout(ctx: &DoodadCtx<'_>, caster: Option<&WorldObject>, f: &DoodadFuncCl
     };
     trigger.player_sphere = howl_ward;
     trigger.inside_buff_id = inside_buff_id;
-    // Miasma and spear injuries last beyond the contact that applies them.
-    // Fire Pillar expires between hits while a victim remains in the flame.
-    trigger.contact_buff = matches!(f.id, 1139 | 1295 | 1334 | 1336) || f.buff_id == 3996;
-    trigger.requires_submersion = ctx.world.template.name == "instance_cradle_of_destruction"
-        && matches!(f.buff_id, 4483 | 4683);
+    // Miasma and spear injuries last beyond the contact that applies them, and so
+    // does a Fire Pillar hit. A unit inside Miasma or a spear window keeps its buff.
+    // Fire Pillar (300 ms) hits once per entry, as in the C#: each flame phase of a
+    // jet is a new trigger, so a player who stays on the grate is hit once per burst.
+    // The Cradle stair barriers 5423 / 5424 (clouts 1266 / 1267, 200 ms) root with
+    // Impaled 4351 for its 2 s like the spears' Injury.
+    let reapplied_contact = encounters::clout_reapplies_contact(f.id);
+    trigger.contact_buff = reapplied_contact || encounters::is_contact_buff(f.buff_id);
+    trigger.reapply_while_inside = reapplied_contact;
+    // The Cradle pool hazards: Toxicity (green pool), Cursed Blood (red pools),
+    // Poison (stepping stone pools) and Lava (Arkanis's room).
+    trigger.requires_submersion =
+        encounters::clout_requires_submersion(&ctx.world.template.name, f.buff_id);
+    // The linked effects are independent of the inside buff. For unit-owned clouts, require
+    // the owner's faction and a sided relation: Any admits allies, and Hostile with a
+    // faction-less caster admits even the summoner. A placed environmental hazard can pulse
+    // without a unit source. Restrict an explicitly supplied unit that was lost as a source
+    // too, since the doodad cannot tell its side.
+    use area_trigger::skill_target_relation::{FRIENDLY, HOSTILE};
+    let uses_owner_relation = trigger_caster.obj_id() == owner_obj_id
+        && matches!(trigger.target_relation, FRIENDLY | HOSTILE)
+        && crate::systems::social::nation::faction_exists(
+            server,
+            trigger_caster.with_base_unit(|unit| unit.faction_id()),
+        );
+    let lost_unit_source = supplied_unit_id.is_some_and(|id| id != trigger_caster.obj_id());
     trigger.effects_per_buff = match inside_buff_id {
         Some(_) => HashMap::from([(f.buff_id, f.effects.clone())]),
-        // Deviation: a clout without an inside buff (401 of the 447 clouts with effects) never
-        // applied its effects in the C# (`ApplyEffects` needs `InsideBuffTemplate`). Its
-        // beneficial buffs now reach the units inside (key 0, see `AreaTrigger::apply_effects`):
-        // Lake Bubbles (4336) gives Air Bubble 3036 at the Soundless Lake sealstone. Its damage,
-        // debuff and hidden-buff effects (traps, boss mechanics) stay off until verified.
-        // These encounter clouts carry their payload without an inside buff.
-        None if hadir_hazard || frozen_zone || matches!(f.id, 1415 | 1542) => {
-            HashMap::from([(0, f.effects.clone())])
+        None if (owner_obj_id != 0 && !uses_owner_relation) || lost_unit_source => {
+            HashMap::from([(0, good_buff_effects(server, &f.effects))])
         }
-        None => HashMap::from([(0, good_buff_effects(server, &f.effects))]),
+        None => HashMap::from([(0, f.effects.clone())]),
     };
     trigger.tick_rate = f.tick;
     let trigger = Arc::new(trigger);

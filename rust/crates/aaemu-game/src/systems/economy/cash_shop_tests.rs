@@ -413,10 +413,24 @@ fn packets_layout() {
         total_page: 1,
         main_tab: 1,
         sub_tab: 1,
-        item,
+        item: item.clone(),
     };
     let b = body_of(&p);
     assert_eq!(&b[b.len() - 18..], &[0u8; 18][..]);
+
+    // display_item_id 0 ("use the first item") goes out as -1, which the r208022 client
+    // (`+0x1a4 != DAT_39addc20`) reads as "not a package"; any other id is sent as is.
+    item.display_item_id = 0;
+    let p = SCICSGoodListPacket {
+        page_end: false,
+        total_page: 1,
+        main_tab: 1,
+        sub_tab: 1,
+        item,
+    };
+    let b = body_of(&p);
+    // pageEnd 1 + totalPage 2 + shopId 4 + name "Ab" (2 + 2) + tabs / levels 4 = 15
+    assert_eq!(&b[15..19], &u32::MAX.to_le_bytes()[..]);
 
     // Good detail
     let mut d = s0;

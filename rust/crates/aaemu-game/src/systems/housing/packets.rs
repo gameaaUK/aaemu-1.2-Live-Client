@@ -137,8 +137,9 @@ sc_packet!(
 
 sc_packet!(
     /// `SCHouseTaxInfoPacket(tl, dominionTaxRate, moneyAmount, moneyAmount2, due,
-    /// isAlreadyPaid, weeksWithoutPay, isHeavyTaxHouse)`; `due` is a unix time in seconds
-    /// (`PacketStream.Write(DateTime)`).
+    /// weeksWithoutPay, isAlreadyPaid, isHeavyTaxHouse)`; `due` is a unix time in seconds
+    /// (`PacketStream.Write(DateTime)`). The r208022 client codec (`0x7c40d0`) reads
+    /// `weeksWithoutPay` (i32) BEFORE `isAlreadyPaid` (bool).
     SCHouseTaxInfoPacket {
         tl: u16,
         dominion_tax_rate: i32,
@@ -154,8 +155,8 @@ sc_packet!(
             .write_i32(self.money_amount)
             .write_i32(self.money_amount2)
             .write_i64(self.due.max(0))
-            .write_bool(self.is_already_paid)
             .write_i32(self.weeks_without_pay)
+            .write_bool(self.is_already_paid)
             .write_bool(self.is_heavy_tax_house);
     }
 );
@@ -577,8 +578,8 @@ mod tests {
                     .write_i32(200000)
                     .write_i32(100000)
                     .write_i64(0x5F5E1000)
-                    .write_bool(true)
                     .write_i32(-1)
+                    .write_bool(true)
                     .write_bool(false);
             })
         );

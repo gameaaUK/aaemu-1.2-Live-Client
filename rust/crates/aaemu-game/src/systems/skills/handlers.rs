@@ -306,6 +306,16 @@ pub fn start_skill(server: &GameServer, conn: &mut GameConnection, mut p: CSStar
             .and_then(|world| world.object(obj_id))
             .and_then(|object| object.as_doodad().cloned())
         {
+            let doodad_data = &data.systems.npcs.doodad;
+            if !matches!(p.caster, SkillCaster::Mount { .. })
+                && player.core().is_climbing()
+                && doodad_data
+                    .func_for_skill(doodad.data().func_group_id, skill_id)
+                    .is_some_and(|func| doodad_data.forbids_climbing(func.func_key))
+            {
+                send_cast_refused(&player, skill_id, p.caster, target, p.skill_object);
+                return;
+            }
             let run = super::skill::new_skill_for(server, skill.clone(), Some(&me));
             if crate::systems::npcs::doodad::occupancy::refuses_start(server, &doodad, &me, &run) {
                 tracing::debug!(
@@ -1061,8 +1071,12 @@ fn stop_casting(server: &GameServer, conn: &mut GameConnection, p: CSStopCasting
             }
         }
     }
-    let task = player.data().unit.skill_state.skill_task.clone();
-    let Some(task) = task else {
+    if p.tl_id == 0 && plot_cancel {
+        return;
+    }
+    let mut character = player.data();
+    let slot = &mut character.unit.skill_state.skill_task;
+    let Some(task) = slot.as_ref() else {
         if !plot_cancel {
             if p.tl_id == 0 && p.plot_tl_id != 0 {
                 // The client repeats a cancel for a plot that has already ended (a burst of
@@ -1084,26 +1098,31 @@ fn stop_casting(server: &GameServer, conn: &mut GameConnection, p: CSStopCasting
         return;
     };
     let active = task.skill.tl_id();
-    let matches = if p.tl_id != 0 {
-        active == p.tl_id || active == p.plot_tl_id
-    } else {
-        p.plot_tl_id != 0 && active == p.plot_tl_id
-    };
-    if !matches {
-        tracing::warn!(
-            "Stop requested for another skill? Tl: {}, Pid: {}, ActiveTl: {active}",
-            p.tl_id,
-            p.plot_tl_id
-        );
+    if p.tl_id == 0 || active != p.tl_id {
+        if p.tl_id != 0 {
+            tracing::warn!(
+                "Stop requested for another skill? Tl: {}, Pid: {}, ActiveTl: {active}",
+                p.tl_id,
+                p.plot_tl_id
+            );
+        }
         return;
     }
+    // A matching player stop always ends the direct stage. `casting_cancelable` /
+    // `channeling_cancelable` are not a permission for it: the r208022 senders (x2game
+    // 0x3a66d0 / 0x3a67c0, one per direct timeline slot, called from the movement, input and
+    // target-change paths) send 0x054 and then end their own timeline (0x3a6000) without
+    // reading either flag, so the cast bar is already gone. Only ~70 of ~6,900 timed 1.2
+    // skills set the flag (not Meteor Strike 15117, Mine Vein 10199 or any craft/regrade),
+    // and refusing the stop let those casts finish after the player had moved away.
+    let channel_doodad = match task.kind {
+        SkillTaskKind::Cast => 0,
+        SkillTaskKind::EndChanneling { channel_doodad } => channel_doodad,
+    };
+    let task = slot.take().expect("matched the active skill task");
     task.cancel.cancel();
-    match task.kind {
-        SkillTaskKind::EndChanneling { channel_doodad } => {
-            skill::stop(server, &task.skill, &me, channel_doodad)
-        }
-        SkillTaskKind::Cast => skill::stop(server, &task.skill, &me, 0),
-    }
+    drop(character);
+    skill::stop(server, &task.skill, &me, channel_doodad);
 }
 
 /// `CSRemoveBuffPacket`.

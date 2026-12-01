@@ -135,7 +135,7 @@ pub trait SkillsBridge: Send + Sync {
     /// since spawn still fires. The spawner unit (`caster`) is its owner; the C# used it as the
     /// cast source, which refused moved gimmicks and doodad-spawned ones. **Inferred (no 1.2
     /// server evidence):** casting from the gimmick itself (retail's zone process is not
-    /// decompiled here). Default: nothing.
+    /// decompiled here). Returns whether the cast was accepted.
     fn use_gimmick_skill(
         &self,
         _server: &GameServer,
@@ -143,7 +143,8 @@ pub trait SkillsBridge: Send + Sync {
         _gimmick: &WorldObject,
         _skill_id: u32,
         _pos: (f32, f32, f32),
-    ) {
+    ) -> bool {
+        false
     }
 
     /// `GimmickTemplate.CollisionSkillId`: the gimmick touched `unit`. The 1.2 client has no
@@ -491,6 +492,18 @@ pub trait EconomyBridge: Send + Sync {
         0
     }
 
+    /// Debit the full quantity from unlocked bag stacks, or leave them unchanged.
+    fn try_bag_consume_item(
+        &self,
+        _server: &GameServer,
+        _player: &PlayerRef,
+        _task: u8,
+        _template_id: u32,
+        _count: i32,
+    ) -> bool {
+        false
+    }
+
     /// `Inventory.Bag.ConsumeItem(task, templateId, count, null)`; returns the number consumed.
     fn bag_consume_item(
         &self,
@@ -771,6 +784,16 @@ pub trait QuestsBridge: Send + Sync {
 
     /// `QuestManager` kill objective counting (`Npc.DoDie` → `OnKill`).
     fn on_npc_killed(&self, _server: &GameServer, _player: &PlayerRef, _npc: &NpcRef) {}
+
+    fn on_npc_killed_by(
+        &self,
+        server: &GameServer,
+        player: &PlayerRef,
+        npc: &NpcRef,
+        _killer: Option<&WorldObject>,
+    ) {
+        self.on_npc_killed(server, player, npc);
+    }
 
     /// `QuestManager.DoOnMonsterHuntEvents` for a scripted removal (`KillNpcWithoutCorpseEffect`,
     /// C# 10.x PR #1792): the monster hunt / monster group hunt / zone kill quest events only,

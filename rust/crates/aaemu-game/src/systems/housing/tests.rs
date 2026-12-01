@@ -1606,7 +1606,8 @@ async fn tax_plaque_distinguishes_paid_due_and_expired_houses() {
         house.data().protection_end_date = end;
         ops::house_tax_info(&fx.server, &fx.pa, tl);
         let body = body_of(&fx.a.drain(), sc::SCHouseTaxInfoPacket);
-        assert_eq!(body[22], u8::from(paid));
-        assert_eq!(i32::from_le_bytes(body[23..27].try_into().unwrap()), weeks);
+        // r208022 codec 0x7c40d0: weeksWithoutPay (i32) at 22..26, then the paid flag at 26.
+        assert_eq!(body[26], u8::from(paid));
+        assert_eq!(i32::from_le_bytes(body[22..26].try_into().unwrap()), weeks);
     }
 }

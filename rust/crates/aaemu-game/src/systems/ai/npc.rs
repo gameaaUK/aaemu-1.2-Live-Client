@@ -20,6 +20,8 @@ use crate::models::unit::UnitAttribute;
 use crate::packets::world::SCOneUnitMovementPacket;
 use crate::packets::world_objects::SCTargetChangedPacket;
 use crate::server::GameServer;
+use crate::systems::instances::encounters::hooks as encounter_hooks;
+use crate::systems::instances::encounters::registry as encounters;
 use crate::systems::npcs::heightmap::ReferenceHeightAi;
 use crate::systems::npcs::npc::data::NpcTemplate;
 use crate::systems::npcs::npc::packets::SCAggroTargetChangedPacket;
@@ -131,14 +133,33 @@ pub fn real_movement_flags(move_speed: f64) -> u8 {
 
 /// `Npc.BaseMoveSpeed` (`returning` = the current behavior is `ReturnStateBehavior`).
 pub fn base_move_speed(server: &GameServer, npc: &NpcRef, returning: bool) -> f32 {
-    movement_speed(server, npc, returning, false)
+    movement_speed(
+        server,
+        npc,
+        if returning { Pace::Sprint } else { Pace::Base },
+    )
 }
 
 pub fn running_move_speed(server: &GameServer, npc: &NpcRef) -> f32 {
-    movement_speed(server, npc, false, true)
+    movement_speed(server, npc, Pace::Run)
 }
 
-fn movement_speed(server: &GameServer, npc: &NpcRef, returning: bool, force_run: bool) -> f32 {
+/// The actor stance's walking pace (`ai_move_speed_walk`, capped by `max_speed`), also while
+/// the NPC is in battle.
+pub fn walking_move_speed(server: &GameServer, npc: &NpcRef) -> f32 {
+    movement_speed(server, npc, Pace::Walk)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pace {
+    /// Walk, or run while in battle.
+    Base,
+    Sprint,
+    Run,
+    Walk,
+}
+
+fn movement_speed(server: &GameServer, npc: &NpcRef, pace: Pace) -> f32 {
     let (template_id, stance, running_in_combat) = {
         let n = npc.data();
         (
@@ -165,10 +186,10 @@ fn movement_speed(server: &GameServer, npc: &NpcRef, returning: bool, force_run:
     let Some(stance) = model.stance(stance) else {
         return 1.0;
     };
-    if returning {
+    if pace == Pace::Sprint {
         return stance.ai_move_speed_sprint;
     }
-    if force_run || running_in_combat {
+    if pace == Pace::Run || (pace == Pace::Base && running_in_combat) {
         return stance.ai_move_speed_run.min(stance.max_speed);
     }
     stance.ai_move_speed_walk.min(stance.max_speed)
@@ -475,8 +496,12 @@ pub struct MoveAi {
 }
 
 /// `Npc.MoveTowards(other, distance, actorFlags, rangeTolerance)`: one movement step of at most
-/// `distance` metres (before `MoveSpeedMul`) towards `other`, broadcast as
-/// `SCOneUnitMovementPacket`. Returns true when already within `range_tolerance`.
+/// `distance` metres towards `other`, broadcast as `SCOneUnitMovementPacket`. Returns true when
+/// already within `range_tolerance`.
+///
+/// `distance` already carries `MoveSpeedMul`: every AI caller takes its pace from
+/// [`real_movement_speed`]. The C# multiplied by `MoveSpeedMul` here as well, so a slowed or
+/// hasted NPC moved at the square of its modifier (deviation, see PORTING.md).
 pub fn move_towards(
     server: &GameServer,
     npc: &NpcRef,
@@ -493,7 +518,6 @@ pub fn move_towards(
     if is_displaced(&obj) {
         return false;
     }
-    let distance = distance * move_speed_mul(&obj); // Apply speed modifier
     if distance < 0.01 {
         return false;
     }
@@ -556,27 +580,14 @@ pub fn move_towards(
             new.z,
             zone_id,
         );
-        if template_id == 11363
-            && zone_id == 262
-            && in_stonebrother_arena(Vec3::new(new.x, new.y, pos.z))
-        {
-            // Keep the large ground actor on the room's level if a ray hits the
-            // floor beneath the arena or the collision mesh above its feet.
-            if let Some(floor) = spawner_z.filter(|_| !(149.0..=156.0).contains(&target_z)) {
-                target_z = floor;
-            }
-        }
-        // The Armory's prison mesh exposes the plinth's base to ground rays.
-        // The authored Winters path remains at platform height through x 284.724.
-        if template_id == 12190
-            && zone_id == 236
-            && (284.7..=291.5).contains(&new.x)
-            && (233.0..=239.5).contains(&new.y)
-        {
-            if let Some(stage) = spawner_z {
-                target_z = target_z.max(stage);
-            }
-        }
+        target_z = encounter_hooks::for_zone(zone_id).walker_floor(
+            template_id,
+            zone_id,
+            pos,
+            new,
+            spawner_z,
+            target_z,
+        );
         Vec3::new(new.x, new.y, target_z)
     };
     // Keep the travelled heading when a step lands exactly on a waypoint. Computing
@@ -692,18 +703,11 @@ pub fn reference_height(
 /// ground under the walker.
 pub const WALKER_MAX_DROP: f32 = 12.0;
 
-/// The Colossus room around the authored spawn, above the passages underneath.
-pub(crate) fn in_stonebrother_arena(pos: Vec3) -> bool {
-    (pos.x - 614.4).hypot(pos.y - 423.4) <= 31.0 && (149.0..=160.0).contains(&pos.z)
-}
+pub(crate) use crate::systems::instances::encounters::sharpwind::in_stonebrother_arena;
 
 /// The raised passages have another walkable floor only a few meters underneath.
 pub(crate) fn walker_max_drop(zone_id: u32) -> f32 {
-    if matches!(zone_id, 240 | 265 | 280) {
-        2.5
-    } else {
-        WALKER_MAX_DROP
-    }
+    encounters::raised_floor_drop(zone_id).unwrap_or(WALKER_MAX_DROP)
 }
 
 /// How far (m) past a missing floor [`step_leaves_ledge`] looks for the walker's floor going on.
@@ -1238,6 +1242,51 @@ mod tests {
         let position = fish.data().unit.transform;
         assert!(position.x > 500.0 && position.x < 504.0, "{position:?}");
         assert!((position.z - 113.7).abs() < 0.001);
+    }
+
+    /// The AI's pace already carries `MoveSpeedMul` (`real_movement_speed`); the step does not
+    /// apply it a second time. With the C#'s second multiplication the Cradle squad's Stealth
+    /// 4566 (MoveSpeedMul -300) walked its last leg at 0.88 m/s (1.8 x 0.7 x 0.7).
+    #[tokio::test]
+    async fn a_speed_modifier_scales_an_ai_step_once() {
+        use crate::models::unit::{Bonus, BonusTemplate, UnitAttribute, UnitModifierType};
+        let server = water_server();
+        let fish = water_npc(&server, 0x200, 1373, false);
+        let template = BonusTemplate {
+            attribute: UnitAttribute::MoveSpeedMul,
+            modifier_type: UnitModifierType::Value,
+            value: -300,
+            linear_level_bonus: 0,
+        };
+        fish.data().unit.bonuses.add_bonus(
+            1,
+            Bonus {
+                template,
+                value: -300,
+            },
+        );
+        let obj = WorldObject::from(&fish);
+        let pace = real_movement_speed(&obj, 1.8);
+        assert!(
+            (pace - 1.26).abs() < 1e-4,
+            "the walk under the slow: {pace}"
+        );
+        move_towards(
+            &server,
+            &fish,
+            Some(MoveAi {
+                hold_or_idle: false,
+            }),
+            Vec3::new(520.0, 500.0, 113.7),
+            pace as f32,
+            5,
+            0.0,
+        );
+        let x = fish.data().unit.transform.x;
+        assert!(
+            (x - 501.26).abs() < 1e-3,
+            "one second at 1.26 m/s, moved to {x}"
+        );
     }
 }
 

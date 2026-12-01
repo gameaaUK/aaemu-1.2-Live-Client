@@ -18,7 +18,7 @@ use crate::opcodes::{cs, sc};
 use crate::packets::packet_def;
 use crate::server::GameServer;
 use crate::systems::vehicles::data::attach_point;
-use crate::world::{SlaveRef, WorldObject};
+use crate::world::{HouseRef, PlayerRef, SlaveRef, WorldObject};
 
 /// `SkillsEnum` values used by the interaction code.
 pub mod skills_enum {
@@ -37,7 +37,25 @@ pub mod skills_enum {
     pub const FORM_GUILD: u32 = 13736;
     pub const WAR_SUPPORT: u32 = 12660;
     pub const ITEM_FUSION: u32 = 23478;
+    /// `Construction Info` on an unfinished house (`0x33d3a0` `DAT_39ac738c`, `0x3d0040`
+    /// `DAT_39ac7970`).
+    pub const HOUSE_BUILD_INFO: u32 = 11001;
+    /// `Details` on a finished house without a name-plaque attachment (`0x33d3a0` `DAT_39ac7394`,
+    /// `0x3d0040` `DAT_39ac79a8`).
+    pub const HOUSE_VIEW_INFO: u32 = 12106;
+    /// `Demolish (Permanent)` for the ruling dominion lord (`0x33d3a0` `DAT_39ac7390`, `0x3ce280`
+    /// `DAT_39ac794c`).
+    pub const HOUSE_DOMINION_DEMOLISH: u32 = 12945;
 }
+
+/// Name-plaque attach point (`0x39` = 57) checked in `Housing::GetInteractionSkills` (`0x33d3a0`)
+/// against the house model's `model_bindings`: finished houses that declare it use the attached
+/// plaque doodad instead of unit-level `HOUSE_VIEW_INFO` (`12106`).
+const HOUSE_NAME_PLAQUE_ATTACH_POINT: u8 = 0x39;
+
+/// Pirate faction id (`DAT_39ac7388` = `0xa1` = 161) excluded from proclaiming a guard tower in
+/// `Housing::GetInteractionSkills` (`0x33d3a0`).
+const FACTION_PIRATE: u32 = 161;
 
 /// `KillReason`.
 pub mod kill_reason {
@@ -316,6 +334,136 @@ pub(crate) fn slave_interaction_skill(server: &GameServer, slave: &SlaveRef) -> 
     skills_enum::SLAVE_OCCUPY
 }
 
+/// The skills `SCNpcInteractionSkillList` lists for a house, mirroring the 1.2 client's
+/// `Housing::GetInteractionSkills` (`r208022_x2game.dll` RVA `0x33d3a0`, sorted ascending as its
+/// `std::set<u32>`):
+/// - `Npc_OnInteractionSkillList` (`0x3ce850`) copies the server's list in exact server order
+///   (never calling `0x33d3a0`) and runs `Npc_ClientSelectInteraction` (`0x3ce280`) ->
+///   `Npc_ClientHouseInteraction_q` (`0x3d0040`) on `skill_list[0]` only.
+/// - Ordinary unfinished house (`!demolished && cur_step >= 0 && cur_action < all_action`):
+///   `[11001, step_skill]` (plus `12945` for the ruling dominion lord in range). Every authored
+///   `housing_build_steps.skill_id` (`11026..=18553`) is `> 11001`, so `11001` (`Construction
+///   Info`) is always first and right-click opens the construction info window (`0x3cefd0` ->
+///   `CSRequestHouseTax` + `HOUSE_INTERACTION_START`) for owner and visitors alike.
+/// - Ordinary finished house (`!demolished && cur_step < 0`): `[12106]` (`Details`) when the
+///   house model does not declare attach point `0x39` (57, name plaque), else empty (plus `12945`
+///   for the ruling dominion lord in range).
+/// - Guard tower (`guard_tower_setting_id != 0`, `0x8a7150`): never offers `11001`/`12106`;
+///   unfinished offers its claim step skill (`13661`) to non-pirate expedition members in an
+///   unclaimed zone, finished offers `20866` (`Convert`) during an active siege to the attacking
+///   expedition while buff `5131` (`ENGRAVABLE_BUFF`) is active.
+pub(crate) fn house_interaction_skills(
+    server: &GameServer,
+    player: &PlayerRef,
+    house: &HouseRef,
+) -> Vec<u32> {
+    use crate::systems::housing::dominion::{rights, runtime};
+    use crate::systems::housing::manager;
+
+    let (
+        template_id,
+        model_id,
+        owner_id,
+        current_step,
+        current_action,
+        all_action,
+        is_dead,
+        has_removal_debuff,
+        has_engravable_buff,
+    ) = {
+        let h = house.data();
+        (
+            h.unit.template_id,
+            h.unit.model_id,
+            h.unit.owner_id,
+            h.current_step,
+            h.current_action(),
+            h.all_action,
+            h.unit.max_hp > 0 && h.unit.hp <= 0,
+            h.unit.buffs.check_buff(manager::BUFF_REMOVAL_DEBUFF),
+            h.unit.buffs.check_buff(runtime::ENGRAVABLE_BUFF),
+        )
+    };
+    if is_dead || has_removal_debuff {
+        return Vec::new();
+    }
+    let Some(template) = server.game_data.systems.housing.template(template_id) else {
+        return Vec::new();
+    };
+    if template.guard_tower_setting_id != 0 {
+        let unfinished = current_step >= 0 && (all_action <= 0 || current_action < all_action);
+        let (player_expedition, player_faction) = {
+            let p = player.data();
+            (p.unit.expedition_id, p.unit.faction_id)
+        };
+        if unfinished {
+            let unclaimed = runtime::tower_identity(server, house)
+                .and_then(|(zone_group, _)| server.systems.housing.dominions.get(zone_group))
+                .is_none_or(|state| state.owner_expedition_id == 0);
+            if unclaimed && player_expedition != 0 && player_faction != FACTION_PIRATE {
+                if let Some(step) = template.build_steps.get(&current_step) {
+                    if step.skill_id != 0 {
+                        return vec![step.skill_id];
+                    }
+                }
+            }
+            return Vec::new();
+        }
+        if has_engravable_buff && player_expedition != 0 {
+            let now = chrono::Utc::now().timestamp();
+            let can_engrave = runtime::tower_identity(server, house)
+                .and_then(|(zone_group, _)| server.systems.housing.dominions.get(zone_group))
+                .and_then(|state| state.siege)
+                .is_some_and(|siege| {
+                    siege.active_at(now) && siege.attacker_expedition_id == player_expedition
+                });
+            if can_engrave {
+                return vec![runtime::ENGRAVING_SKILL];
+            }
+        }
+        return Vec::new();
+    }
+
+    // Ordinary / fort house: `owner_id == 0` is the server's demolished state (`ops::demolish`
+    // clears `owner_id` and broadcasts `SCHouseDemolished`, setting client `house + 0x148 = 1`).
+    if owner_id == 0 {
+        return Vec::new();
+    }
+
+    let mut skills = std::collections::BTreeSet::new();
+    if rights::can_demolish_ordinary(server, player, house) {
+        skills.insert(skills_enum::HOUSE_DOMINION_DEMOLISH);
+    }
+
+    // Unfinished house (`0x335130`: `!demolished && cur_step < all_step`).
+    let unfinished = current_step >= 0 && (all_action <= 0 || current_action < all_action);
+    if unfinished {
+        if let Some(step) = template.build_steps.get(&current_step) {
+            if step.skill_id != 0 {
+                skills.insert(step.skill_id);
+            }
+        }
+        skills.insert(skills_enum::HOUSE_BUILD_INFO);
+        return skills.into_iter().collect();
+    }
+
+    // Finished house (`0x33d3a0` lines 377-396): offer `12106` only when the house model does not
+    // have attach point `0x39` (name plaque).
+    let has_name_plaque = server
+        .game_data
+        .systems
+        .vehicles
+        .model_has_attach_point(model_id, HOUSE_NAME_PLAQUE_ATTACH_POINT)
+        || template
+            .binding_doodads
+            .iter()
+            .any(|b| b.attach_point_id == HOUSE_NAME_PLAQUE_ATTACH_POINT);
+    if !has_name_plaque {
+        skills.insert(skills_enum::HOUSE_VIEW_INFO);
+    }
+    skills.into_iter().collect()
+}
+
 /// The skills `SCNpcInteractionSkillList` lists for an NPC: its function ([`interaction_option`]), else the skills of its
 /// `npc_interaction_set_id` (`npc_interactions`: the beauty salon helper offers "Enter the beauty salon", 22780), else 0.
 pub fn interaction_skills(data: &super::data::NpcData, t: &super::data::NpcTemplate) -> Vec<u32> {
@@ -428,6 +576,31 @@ impl ClientPacket for CSStartInteractionPacket {
             // answered only NPCs and mates (see PORTING.md).
             if let Some(WorldObject::Slave(slave)) = world.unit(self.npc_obj_id) {
                 me.send(packet(vec![slave_interaction_skill(server, &slave)]));
+            }
+            // Right-clicking a house sends CSStartInteraction (`0x3ce030`). The 1.2 client opens
+            // housing interaction within 3.0 m of the house's shape (`Npc_ClientReachOrApproach`
+            // `0x3cf270` and `Housing_InteractHouse` `0x3cefd0`, squared constant `9.0f`), without
+            // gating the send, so enforce the same server reach check as NPCs
+            // (`interaction_distance` subtracts `garden_radius * scale`).
+            if let Some(WorldObject::House(house)) = world.unit(self.npc_obj_id) {
+                if server.config.interaction.npc_reach_check {
+                    let reach = super::reach::interaction_reach(server);
+                    let distance =
+                        super::reach::interaction_distance(server, &me, &WorldObject::from(&house));
+                    if distance > reach {
+                        tracing::debug!(
+                            "StartInteraction refused: house {} is {:.2} m away (reach {:.2} m)",
+                            self.npc_obj_id,
+                            distance,
+                            reach
+                        );
+                        return Ok(());
+                    }
+                }
+                let skills = house_interaction_skills(server, &me, &house);
+                if !skills.is_empty() {
+                    me.send(packet(skills));
+                }
             }
             Ok(())
         })
@@ -1259,5 +1432,346 @@ mod tests {
         t.npc_interaction_set_id = 12;
         t.merchant = true;
         assert_eq!(interaction_skills(&data, &t), vec![skills_enum::USE_STORE]);
+    }
+
+    fn cottage_172_game_data(with_model_plaque: bool) -> crate::data::GameData {
+        use crate::systems::housing::data::{HousingBuildStep, HousingTemplate};
+        let mut d = crate::data::GameData::empty();
+        let mut t = HousingTemplate {
+            id: 172,
+            main_model_id: 1086,
+            hp: 10_000,
+            garden_radius: 8.0,
+            ..HousingTemplate::default()
+        };
+        t.build_steps.insert(
+            0,
+            HousingBuildStep {
+                id: 540,
+                housing_id: 172,
+                step: 0,
+                model_id: 1083,
+                skill_id: 14575,
+                num_actions: 1,
+            },
+        );
+        t.build_steps.insert(
+            1,
+            HousingBuildStep {
+                id: 541,
+                housing_id: 172,
+                step: 1,
+                model_id: 1084,
+                skill_id: 14575,
+                num_actions: 1,
+            },
+        );
+        t.build_steps.insert(
+            2,
+            HousingBuildStep {
+                id: 542,
+                housing_id: 172,
+                step: 2,
+                model_id: 1085,
+                skill_id: 14574,
+                num_actions: 1,
+            },
+        );
+        d.systems.housing.add_template(t);
+        if with_model_plaque {
+            d.systems
+                .vehicles
+                .model_bindings
+                .insert(1086, vec![HOUSE_NAME_PLAQUE_ATTACH_POINT]);
+        }
+        d
+    }
+
+    #[tokio::test]
+    async fn start_interaction_house_unfinished_finished_and_demolished() {
+        use crate::models::house::House;
+        use crate::test_support::*;
+        use crate::world::Entity;
+
+        let server = test_server_with(cottage_172_game_data(false));
+        let mut owner = TestClient::new(&server, 1, 1001);
+        let mut visitor = TestClient::new(&server, 2, 1002);
+        let p_owner = spawn_player(
+            &server,
+            &owner,
+            test_character(1, "Owner", 109.0, 100.0),
+            0x100,
+        );
+        let p_visitor = spawn_player(
+            &server,
+            &visitor,
+            test_character(2, "Visitor", 109.0, 100.0),
+            0x101,
+        );
+        owner.conn.active_char = Some(p_owner);
+        visitor.conn.active_char = Some(p_visitor);
+
+        let world = server.world.world(0).unwrap();
+        let mut h = House::new(1, 172);
+        h.unit.owner_id = 1;
+        h.unit.hp = 10_000;
+        h.unit.max_hp = 10_000;
+        h.unit.model_id = 1083;
+        h.unit.transform.set_xyz(100.0, 100.0, 100.0);
+        h.current_step = 0;
+        h.build_step_count = 3;
+        h.all_action = 3;
+        let house = Entity::new(0x400, h);
+        world.spawn(&house, &server.view_ctx());
+        owner.drain();
+        visitor.drain();
+
+        let req = CSStartInteractionPacket {
+            npc_obj_id: 0x400,
+            obj_id: 0,
+            extra_info: 1,
+            pick_id: 0,
+            mouse_button: 3,
+            modifier_keys: 0,
+        };
+        let expected = |skills: Vec<u32>| {
+            let p = SCNpcInteractionSkillListPacket {
+                npc_obj_id: 0x400,
+                obj_id: 0,
+                extra_info: 1,
+                pick_id: 0,
+                mouse_button: 3,
+                modifier_keys: 0,
+                skill_list: skills,
+            };
+            let mut body = PacketStream::new();
+            p.write(&mut body);
+            (sc::SCNpcInteractionSkillListPacket, body.into_bytes())
+        };
+
+        // Unfinished step 0 (Stone Pack 14575): [11001, 14575] for owner and visitor alike.
+        req.handle(&server, &mut owner.conn).await.unwrap();
+        assert_eq!(
+            owner.drain(),
+            vec![expected(vec![skills_enum::HOUSE_BUILD_INFO, 14575])]
+        );
+        req.handle(&server, &mut visitor.conn).await.unwrap();
+        assert_eq!(
+            visitor.drain(),
+            vec![expected(vec![skills_enum::HOUSE_BUILD_INFO, 14575])]
+        );
+
+        // Unfinished step 2 (Lumber Pack 14574): [11001, 14574].
+        {
+            let mut hd = house.data();
+            hd.current_step = 2;
+            hd.base_action = 2;
+            hd.unit.model_id = 1085;
+        }
+        req.handle(&server, &mut owner.conn).await.unwrap();
+        assert_eq!(
+            owner.drain(),
+            vec![expected(vec![skills_enum::HOUSE_BUILD_INFO, 14574])]
+        );
+
+        // Finished house without attach point 0x39 plaque: [12106].
+        {
+            let mut hd = house.data();
+            hd.current_step = -1;
+            hd.unit.model_id = 1086;
+        }
+        req.handle(&server, &mut owner.conn).await.unwrap();
+        assert_eq!(
+            owner.drain(),
+            vec![expected(vec![skills_enum::HOUSE_VIEW_INFO])]
+        );
+
+        // Demolished house (owner_id == 0): no reply.
+        house.data().unit.owner_id = 0;
+        req.handle(&server, &mut owner.conn).await.unwrap();
+        assert!(owner.drain().is_empty());
+
+        // Finished house whose model declares attach point 0x39 plaque: no reply (plaque doodad
+        // owns the interaction).
+        let server_plaque = test_server_with(cottage_172_game_data(true));
+        let mut c = TestClient::new(&server_plaque, 1, 1001);
+        let pc = spawn_player(
+            &server_plaque,
+            &c,
+            test_character(1, "Owner", 109.0, 100.0),
+            0x100,
+        );
+        c.conn.active_char = Some(pc);
+        let world_p = server_plaque.world.world(0).unwrap();
+        let mut hp = House::new(2, 172);
+        hp.unit.owner_id = 1;
+        hp.unit.hp = 10_000;
+        hp.unit.max_hp = 10_000;
+        hp.unit.model_id = 1086;
+        hp.unit.transform.set_xyz(100.0, 100.0, 100.0);
+        hp.current_step = -1;
+        world_p.spawn(Entity::new(0x401, hp), &server_plaque.view_ctx());
+        c.drain();
+        CSStartInteractionPacket {
+            npc_obj_id: 0x401,
+            ..req
+        }
+        .handle(&server_plaque, &mut c.conn)
+        .await
+        .unwrap();
+        assert!(c.drain().is_empty());
+    }
+
+    #[tokio::test]
+    async fn start_interaction_house_enforces_reach_with_garden_radius() {
+        use crate::models::house::House;
+        use crate::test_support::*;
+        use crate::world::Entity;
+
+        let server = test_server_with(cottage_172_game_data(false));
+        let mut a = TestClient::new(&server, 1, 1001);
+        let pa = spawn_player(&server, &a, test_character(1, "Alpha", 112.0, 100.0), 0x100);
+        a.conn.active_char = Some(pa.clone());
+        let world = server.world.world(0).unwrap();
+        let mut h = House::new(1, 172);
+        h.unit.owner_id = 1;
+        h.unit.hp = 10_000;
+        h.unit.max_hp = 10_000;
+        h.unit.model_id = 1083;
+        h.unit.transform.set_xyz(100.0, 100.0, 100.0);
+        h.current_step = 0;
+        h.all_action = 3;
+        world.spawn(Entity::new(0x400, h), &server.view_ctx());
+        a.drain();
+
+        let req = CSStartInteractionPacket {
+            npc_obj_id: 0x400,
+            obj_id: 0,
+            extra_info: 1,
+            pick_id: 0,
+            mouse_button: 3,
+            modifier_keys: 0,
+        };
+        // garden_radius = 8.0 m, default reach = 3.0 + 2.0 = 5.0 m -> 13.0 m from center.
+        for (x, accepted) in [(112.0, true), (112.9, true), (120.0, false)] {
+            pa.data().unit.transform.set_xyz(x, 100.0, 100.0);
+            req.handle(&server, &mut a.conn).await.unwrap();
+            let frames = a.drain();
+            assert_eq!(
+                !frames.is_empty(),
+                accepted,
+                "x={x}: expected accepted={accepted}, got {frames:?}"
+            );
+        }
+
+        // Disabling `npc_reach_check` allows the far house interaction too.
+        let mut config = crate::config::AppConfig::default();
+        config.interaction.npc_reach_check = false;
+        let server_far = test_server_with_config(cottage_172_game_data(false), config);
+        let mut b = TestClient::new(&server_far, 1, 1001);
+        let pb = spawn_player(
+            &server_far,
+            &b,
+            test_character(1, "Alpha", 120.0, 100.0),
+            0x100,
+        );
+        b.conn.active_char = Some(pb);
+        let world_far = server_far.world.world(0).unwrap();
+        let mut hf = House::new(1, 172);
+        hf.unit.owner_id = 1;
+        hf.unit.hp = 10_000;
+        hf.unit.max_hp = 10_000;
+        hf.unit.model_id = 1083;
+        hf.unit.transform.set_xyz(100.0, 100.0, 100.0);
+        hf.current_step = 0;
+        hf.all_action = 3;
+        world_far.spawn(Entity::new(0x400, hf), &server_far.view_ctx());
+        b.drain();
+
+        req.handle(&server_far, &mut b.conn).await.unwrap();
+        assert_eq!(b.drain_ops(), vec![sc::SCNpcInteractionSkillListPacket]);
+    }
+
+    #[tokio::test]
+    async fn start_interaction_house_guard_tower_branch() {
+        use crate::models::house::House;
+        use crate::systems::housing::data::{HousingBuildStep, HousingTemplate};
+        use crate::test_support::*;
+        use crate::world::Entity;
+
+        let mut d = crate::data::GameData::empty();
+        let mut t = HousingTemplate {
+            id: 139,
+            main_model_id: 2000,
+            hp: 100_000,
+            garden_radius: 5.0,
+            guard_tower_setting_id: 1,
+            ..HousingTemplate::default()
+        };
+        t.build_steps.insert(
+            0,
+            HousingBuildStep {
+                id: 1,
+                housing_id: 139,
+                step: 0,
+                model_id: 2001,
+                skill_id: 13661,
+                num_actions: 1,
+            },
+        );
+        d.systems.housing.add_template(t);
+
+        let server = test_server_with(d);
+        let mut a = TestClient::new(&server, 1, 1001);
+        let pa = spawn_player(&server, &a, test_character(1, "Lord", 104.0, 100.0), 0x100);
+        a.conn.active_char = Some(pa.clone());
+        let world = server.world.world(0).unwrap();
+        let mut h = House::new(10, 139);
+        h.unit.hp = 100_000;
+        h.unit.max_hp = 100_000;
+        h.unit.model_id = 2001;
+        h.unit.transform.set_xyz(100.0, 100.0, 100.0);
+        h.current_step = 0;
+        h.all_action = 1;
+        let tower = Entity::new(0x402, h);
+        world.spawn(&tower, &server.view_ctx());
+        a.drain();
+
+        let req = CSStartInteractionPacket {
+            npc_obj_id: 0x402,
+            obj_id: 0,
+            extra_info: 1,
+            pick_id: 0,
+            mouse_button: 3,
+            modifier_keys: 0,
+        };
+        // Without an expedition: guard tower offers no skills (never 11001).
+        req.handle(&server, &mut a.conn).await.unwrap();
+        assert!(a.drain().is_empty());
+
+        // Non-pirate expedition member on unfinished unclaimed guard tower: offers 13661.
+        pa.data().unit.expedition_id = 42;
+        pa.data().unit.faction_id = 101;
+        req.handle(&server, &mut a.conn).await.unwrap();
+        let expected = SCNpcInteractionSkillListPacket {
+            npc_obj_id: 0x402,
+            obj_id: 0,
+            extra_info: 1,
+            pick_id: 0,
+            mouse_button: 3,
+            modifier_keys: 0,
+            skill_list: vec![13661],
+        };
+        let mut body = PacketStream::new();
+        expected.write(&mut body);
+        assert_eq!(
+            a.drain(),
+            vec![(sc::SCNpcInteractionSkillListPacket, body.into_bytes())]
+        );
+
+        // Finished guard tower outside active siege: no reply (never 12106).
+        tower.data().current_step = -1;
+        req.handle(&server, &mut a.conn).await.unwrap();
+        assert!(a.drain().is_empty());
     }
 }

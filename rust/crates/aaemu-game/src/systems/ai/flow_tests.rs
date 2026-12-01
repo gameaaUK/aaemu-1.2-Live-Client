@@ -324,7 +324,15 @@ fn server() -> Arc<GameServer> {
 
 /// [`data`]'s server setup (shared by [`server`]).
 fn server_with_data(data: GameData) -> Arc<GameServer> {
-    let server = Arc::new(test_server_with(data));
+    server_with_data_in_zone(data, TEST_ZONE)
+}
+
+/// [`server_with_data`] on a synthetic `main_world` whose cells all belong to `zone`.
+fn server_with_data_in_zone(data: GameData, zone: u32) -> Arc<GameServer> {
+    let server = Arc::new(test_server_with_world(
+        data,
+        crate::data::world_templates::WorldTemplate::synthetic(0, "main_world", 2, 2, zone),
+    ));
     server.set_self();
     // The command-set interaction lock is opt-in; these flow tests exercise it.
     server
@@ -371,6 +379,18 @@ fn spawn_npc(
     y: f32,
     kind: AiKind,
 ) -> NpcRef {
+    spawn_npc_at(server, obj_id, template, [x, y, 100.0], TEST_ZONE, kind)
+}
+
+/// [`spawn_npc`] at a given height and zone.
+fn spawn_npc_at(
+    server: &Arc<GameServer>,
+    obj_id: u32,
+    template: u32,
+    xyz: [f32; 3],
+    zone: u32,
+    kind: AiKind,
+) -> NpcRef {
     let mut n = Npc::new(template);
     n.unit.name = "Wolf".into();
     n.unit.level = 10;
@@ -380,8 +400,8 @@ fn spawn_npc(
     n.unit.max_mp = 100;
     n.unit.model_id = MODEL;
     n.unit.scale = 1.0;
-    n.unit.transform.set_xyz(x, y, 100.0);
-    n.unit.transform.zone_id = TEST_ZONE;
+    n.unit.transform.set_xyz(xyz[0], xyz[1], xyz[2]);
+    n.unit.transform.zone_id = zone;
     // `NpcManager.Create` adds the template's `unit_modifiers` (`owner_type='Npc'`).
     if let Some(t) = server.game_data.systems.npcs.npc.template(template) {
         for bt in &t.bonuses {
@@ -574,6 +594,102 @@ async fn aggressive_npc_chases_hits_and_returns_home() {
         .contains(&NPC_OBJ));
 }
 
+fn hit_with_engage_flag(f: &Fixture, engage_combat: bool, aggro_multiplier: f32) {
+    use crate::systems::skills::effects::{combat::damage, EffectArgs, EffectSource};
+    use crate::systems::skills::geometry::Target;
+    use crate::systems::skills::types::{CastAction, SkillCastTarget, SkillCaster, SkillObject};
+
+    let mut effect = damage_effect(1, HIT_DAMAGE);
+    effect.engage_combat = engage_combat;
+    effect.aggro_multiplier = aggro_multiplier;
+    let mut source = EffectSource::default();
+    source.always_hit = true;
+    let args = EffectArgs {
+        caster: Some((&f.player).into()),
+        caster_caster: SkillCaster::Unit(PLAYER_OBJ),
+        target: Target::Obj((&f.npc).into()),
+        target_caster: SkillCastTarget::Unit(NPC_OBJ),
+        cast: CastAction::Skill {
+            skill_id: 1,
+            tl_id: 0,
+        },
+        source,
+        skill_object: &SkillObject::None,
+    };
+    damage(&f.server, &effect, &args, None);
+}
+
+#[tokio::test]
+async fn silent_damage_does_not_engage_after_command_set_or_call_help() {
+    let f = fixture(103.0);
+    let helper = spawn_npc(
+        &f.server,
+        HELPER_OBJ,
+        HELPER_TEMPLATE,
+        95.0,
+        100.0,
+        AiKind::Default,
+    );
+    post(&f.server, HELPER_OBJ, |c| {
+        c.go_to_idle();
+        c.go_to_default_behavior();
+    });
+    post(&f.server, NPC_OBJ, |c| c.go_to_run_command_set());
+    hit_with_engage_flag(&f, false, 1.0);
+    assert_eq!(
+        f.npc.data().unit.skill_state.aggro_table[&PLAYER_OBJ].damage_aggro,
+        HIT_DAMAGE
+    );
+
+    post(&f.server, NPC_OBJ, |c| {
+        super::behaviors::tick(c, B::RunCommandSet, 100)
+    });
+    assert_eq!(behavior(&f.server, NPC_OBJ), Some(B::Idle));
+    assert!(!f.npc.data().unit.is_in_battle);
+    assert!(helper.data().unit.skill_state.aggro_table.is_empty());
+
+    // Healing the silent attacker cannot use the reverse aggro watch to start combat.
+    let attacker = WorldObject::from(&f.player);
+    crate::systems::skills::combat::on_abuser_healed(&f.server, &attacker, &attacker, 50);
+    assert!(!f.player.data().unit.is_in_battle);
+    assert_eq!(
+        f.npc.data().unit.skill_state.aggro_table[&PLAYER_OBJ].heal_aggro,
+        0
+    );
+
+    post(&f.server, NPC_OBJ, |c| c.go_to_default_behavior());
+    // An engaging hit with no additional threat can still activate the existing entry.
+    hit_with_engage_flag(&f, true, 0.0);
+    assert_eq!(behavior(&f.server, NPC_OBJ), Some(B::Attack));
+    post(&f.server, NPC_OBJ, |c| {
+        super::behaviors::tick(c, B::Attack, 100)
+    });
+    assert_eq!(f.npc.data().unit.current_target, PLAYER_OBJ);
+    assert_eq!(behavior(&f.server, HELPER_OBJ), Some(B::Attack));
+}
+
+/// Silent damage only withholds the fight that this damage would start. A sight-aggressive NPC
+/// still notices the attacker in its sight range exactly as it would without the hit: the
+/// silent entry must not hide the player from perception.
+#[tokio::test]
+async fn silent_damage_leaves_sight_perception_unchanged() {
+    let f = fixture(103.0);
+    f.npc.data().unit.transform.rot_z = FACE_PLUS_X;
+    hit_with_engage_flag(&f, false, 1.0);
+    assert!(f.npc.data().unit.skill_state.aggro_table[&PLAYER_OBJ].combat_notice_pending);
+    assert!(!f.npc.data().unit.is_in_battle);
+
+    post(&f.server, NPC_OBJ, |c| {
+        c.go_to_idle();
+        super::behaviors::check_alert(c, B::Idle);
+    });
+    assert_eq!(behavior(&f.server, NPC_OBJ), Some(B::Alert));
+    assert_eq!(
+        f.npc.data().unit.skill_state.aggro_table[&PLAYER_OBJ].damage_aggro,
+        HIT_DAMAGE
+    );
+}
+
 #[tokio::test]
 async fn passive_npc_fights_back_and_calls_for_help() {
     let server = server();
@@ -681,50 +797,41 @@ async fn ai_state_machine_events_and_go_tos() {
     assert_eq!(behavior(&server, NPC_OBJ), Some(B::Dead));
 }
 
-/// A tower defense controller casts its wave plot (`OnSpawn`: seconds of projectile steps) while
-/// its AI settles from Spawning into Idle / HoldPosition. Those behaviors interrupt the skills
-/// of every other NPC, but must not cancel the plot of the event's own controllers, or no wave
-/// ever appears.
+/// The compact gives tower defense controller 8828 skill 15311 through its OnSpawn row.
 #[tokio::test]
 async fn event_controller_keeps_its_wave_plot_while_the_ai_settles() {
     use crate::systems::instances::tower_def::{adopt_for_test, EventKey};
-    use crate::systems::skills::geometry::Target;
-    use crate::systems::skills::plots::PlotState;
-    use crate::systems::skills::skill::CastCtx;
-    use crate::systems::skills::state::{PlotStateRef, SkillRun};
-    use crate::systems::skills::types::{SkillCastTarget, SkillCaster, SkillObject};
+    use crate::systems::npcs::npc::data::NpcSkill;
 
-    let server = server();
-    let plot_of = |npc: &NpcRef| {
-        let skill = SkillRun::new(
-            Arc::new(SkillTemplate {
-                id: 15311,
-                ..SkillTemplate::default()
-            }),
-            1,
-        );
-        let caster = WorldObject::from(npc);
-        let plot = PlotState::new(
-            skill,
-            CastCtx {
-                caster: caster.clone(),
-                caster_caster: SkillCaster::Unit(npc.obj_id),
-                target: Target::Obj(caster),
-                target_caster: SkillCastTarget::Unit(npc.obj_id),
-                skill_object: SkillObject::None,
-            },
-        );
-        npc.data().unit.skill_state.active_plot = Some(PlotStateRef(plot.clone()));
-        plot
-    };
-    let ordinary = spawn_npc(
-        &server,
-        NPC_OBJ,
-        PASSIVE_TEMPLATE,
-        100.0,
-        100.0,
-        AiKind::HoldPosition,
-    );
+    const WAVE: u32 = 15_311;
+    let mut data = data();
+    crate::systems::skills::plots::cast_tests::synthetic_plot(&mut data);
+    data.systems.skills.add_skill(SkillTemplate {
+        id: WAVE,
+        plot_id: Some(1),
+        plot_only: true,
+        ..SkillTemplate::default()
+    });
+    let on_spawn = super::skills::SkillUseConditionKind::OnSpawn.raw();
+    data.systems
+        .npcs
+        .npc
+        .templates
+        .get_mut(&HELPER_TEMPLATE)
+        .unwrap()
+        .skills = vec![(
+        on_spawn,
+        vec![NpcSkill {
+            id: 1,
+            owner_id: HELPER_TEMPLATE,
+            owner_type: "Npc".into(),
+            skill_id: WAVE,
+            skill_use_condition: on_spawn,
+            skill_use_param1: 0.0,
+            skill_use_param2: 0.0,
+        }],
+    )];
+    let server = server_with_data(data);
     let controller = spawn_npc(
         &server,
         HELPER_OBJ,
@@ -742,27 +849,167 @@ async fn event_controller_keeps_its_wave_plot_while_the_ai_settles() {
         },
         &controller,
     );
-    let ordinary_plot = plot_of(&ordinary);
-    let controller_plot = plot_of(&controller);
-    for obj in [NPC_OBJ, HELPER_OBJ] {
-        post(&server, obj, |c| c.go_to_idle());
-    }
+    let plot = controller
+        .data()
+        .unit
+        .skill_state
+        .active_plot
+        .clone()
+        .expect("OnSpawn started the wave plot")
+        .0;
+    assert_eq!(plot.skill.id, WAVE);
+    post(&server, HELPER_OBJ, |c| c.go_to_idle());
     assert_eq!(behavior(&server, HELPER_OBJ), Some(B::Idle));
-    assert!(
-        ordinary_plot.cancellation_requested(),
-        "Idle interrupts the skills of an ordinary NPC"
-    );
-    assert!(
-        !controller_plot.cancellation_requested(),
-        "Idle must not cancel the wave plot of an event controller"
-    );
-    for obj in [NPC_OBJ, HELPER_OBJ] {
-        post(&server, obj, |c| c.go_to_default_behavior());
-    }
+    assert!(!plot.cancellation_requested());
+    post(&server, HELPER_OBJ, |c| c.go_to_default_behavior());
     assert_eq!(behavior(&server, HELPER_OBJ), Some(B::HoldPosition));
+    assert!(!plot.cancellation_requested());
+}
+
+#[tokio::test]
+async fn returning_to_idle_interrupts_an_ai_chosen_combat_cast() {
+    use crate::systems::skills::types::skill_result;
+
+    let mut data = data();
+    let mut hit = data
+        .systems
+        .skills
+        .skill(HIT_SKILL)
+        .unwrap()
+        .as_ref()
+        .clone();
+    hit.casting_time = 3000;
+    data.systems.skills.add_skill(hit);
+    let server = server_with_data(data);
+    let client = TestClient::new(&server, 1, 1);
+    let mut character = test_character(1, "Target", 103.0, 100.0);
+    character.unit.hp = 1000;
+    character.unit.max_hp = 1000;
+    let player = spawn_player(&server, &client, character, PLAYER_OBJ);
+    let npc = spawn_npc(
+        &server,
+        NPC_OBJ,
+        NPC_TEMPLATE,
+        100.0,
+        100.0,
+        AiKind::HoldPosition,
+    );
+    let target = WorldObject::from(&player);
+    post(&server, NPC_OBJ, move |c| {
+        c.go_to_combat();
+        assert_eq!(c.ai.current_behavior(), Some(B::Attack));
+        assert_eq!(
+            super::behaviors::pick_skill_and_use_it(
+                c,
+                B::Attack,
+                super::skills::SkillUseConditionKind::InCombat,
+                &target,
+                3.0,
+            ),
+            skill_result::SUCCESS
+        );
+    });
+    let task = npc
+        .data()
+        .unit
+        .skill_state
+        .skill_task
+        .clone()
+        .expect("timed cast");
+    post(&server, NPC_OBJ, |c| c.on_no_aggro_target());
+    assert_eq!(behavior(&server, NPC_OBJ), Some(B::ReturnState));
+    assert!(!task.cancel.is_cancelled());
+
+    // The caster fought from its home position, so its first return tick settles it.
+    post(&server, NPC_OBJ, |c| {
+        super::behaviors::tick(c, B::ReturnState, 100)
+    });
+    assert_eq!(behavior(&server, NPC_OBJ), Some(B::Idle));
+    assert!(task.cancel.is_cancelled());
+    assert!(npc.data().unit.skill_state.skill_task.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn buff_triggered_plot_survives_an_ordinary_npc_settling() {
+    use crate::systems::skills::data::effects::SpecialEffect;
+
+    const BUFF: u32 = 700;
+    const SKILL: u32 = 702;
+    let mut data = data();
+    crate::systems::skills::plots::cast_tests::synthetic_plot(&mut data);
+    let skills = &mut data.systems.skills;
+    skills.add_skill(SkillTemplate {
+        id: SKILL,
+        plot_id: Some(1),
+        plot_only: true,
+        ..SkillTemplate::default()
+    });
+    skills.add_buff(BuffTemplate {
+        id: BUFF,
+        kind: 1,
+        duration: 100,
+        ..BuffTemplate::default()
+    });
+    skills.add_effect(
+        EffectKind::SpecialEffect,
+        EffectTemplate::Special(SpecialEffect {
+            id: 1,
+            special_effect_type_id: 33, // SkillUse
+            value1: SKILL as i32,
+            value2: 0,
+            value3: 0,
+            value4: 0,
+        }),
+        1,
+    );
+    skills.buff_triggers.insert(
+        BUFF,
+        vec![BuffTriggerTemplate {
+            id: 1,
+            kind: BuffEventTriggerKind::Started as u16,
+            effect_on_source: false,
+            effect: (EffectKind::SpecialEffect, 1),
+            use_damage_amount: false,
+            use_original_source: false,
+            target_buff_tag_id: 0,
+            target_no_buff_tag_id: 0,
+            synergy: false,
+        }],
+    );
+    let server = server_with_data(data);
+    let npc = spawn_npc(
+        &server,
+        NPC_OBJ,
+        PASSIVE_TEMPLATE,
+        100.0,
+        100.0,
+        AiKind::HoldPosition,
+    );
+    let obj = WorldObject::from(&npc);
+    crate::systems::skills::buffs::add_buff_by_id(&server, &obj, BUFF, &obj, 0);
+    // SkillUse runs in a scheduled task. Wait until it publishes the plot, whose next event
+    // is still several seconds away.
+    let plot = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if let Some(plot) = npc.data().unit.skill_state.active_plot.clone() {
+                break plot.0;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("buff trigger started its plot");
+    assert_eq!(plot.skill.id, SKILL);
+    post(&server, NPC_OBJ, |c| c.go_to_idle());
+    assert_eq!(behavior(&server, NPC_OBJ), Some(B::Idle));
+    assert!(!plot.cancellation_requested());
+    post(&server, NPC_OBJ, |c| c.go_to_default_behavior());
+    assert_eq!(behavior(&server, NPC_OBJ), Some(B::HoldPosition));
+    assert!(!plot.cancellation_requested());
+    post(&server, NPC_OBJ, |c| c.go_to_dead());
     assert!(
-        !controller_plot.cancellation_requested(),
-        "HoldPosition must not cancel the wave plot of an event controller"
+        plot.cancellation_requested(),
+        "death still interrupts a scripted plot"
     );
 }
 
@@ -930,13 +1177,7 @@ fn path_point(x: f32, y: f32, z: f32) -> AiPathPoint {
 }
 
 fn ai_command(cmd_id: AiCommandCategory, param1: u32, param2: &str) -> AiCommands {
-    AiCommands {
-        id: 0,
-        cmd_set_id: 0,
-        cmd_id,
-        param1,
-        param2: param2.to_string(),
-    }
+    AiCommands::new(0, 0, cmd_id, param1, param2)
 }
 
 /// A `NpcControlEffect` `RunCommandSet` `FollowPath` walks the scripted route at the authored
@@ -1929,13 +2170,13 @@ async fn run_command_set_effect_does_not_start_the_simulation_mover_for_an_ai_np
     let mut game_data = data();
     game_data.systems.ai.ai.commands.insert(
         900,
-        vec![AiCommands {
-            id: 1,
-            cmd_set_id: 900,
-            cmd_id: AiCommandCategory::FollowPath,
-            param1: 1,
-            param2: "public_farm".to_string(),
-        }],
+        vec![AiCommands::new(
+            1,
+            900,
+            AiCommandCategory::FollowPath,
+            1,
+            "public_farm",
+        )],
     );
     let server = server_with_data(game_data);
     let npc = spawn_npc(
@@ -3044,13 +3285,7 @@ async fn stealth_detection_broken_formula_keeps_target_visible() {
 // ===========================================================================================
 
 fn set_command(cmd_set_id: u32, cmd_id: AiCommandCategory, param1: u32) -> AiCommands {
-    AiCommands {
-        id: 0,
-        cmd_set_id,
-        cmd_id,
-        param1,
-        param2: String::new(),
-    }
+    AiCommands::new(0, cmd_set_id, cmd_id, param1, "")
 }
 
 /// The bodies of the frames of one opcode (level-2 frames keep the `0x8000` tag).
@@ -3826,4 +4061,263 @@ async fn a_guard_aggroes_a_hostile_pirate() {
         .skill_state
         .aggro_table
         .contains_key(&PLAYER_OBJ));
+}
+
+// ===========================================================================================
+// Dungeon special cases of the shared AI (characterization before the encounter registry)
+// ===========================================================================================
+
+/// A queued command of an encounter intro set (Hadir 79, Armory 103) keeps the actor in its
+/// behavior when it gains an aggro target, so it finishes the route into the boss room
+/// (`NpcAi::running_encounter_intro`). A queued command of a neighbouring set does not.
+#[tokio::test]
+async fn encounter_intro_command_sets_ignore_a_new_aggro_target() {
+    for (set, intro) in [
+        (79, true),
+        (103, true),
+        (78, false),
+        (82, false),
+        (104, false),
+    ] {
+        let server = server();
+        spawn_npc(
+            &server,
+            NPC_OBJ,
+            PASSIVE_TEMPLATE,
+            100.0,
+            100.0,
+            AiKind::HoldPosition,
+        );
+        post(&server, NPC_OBJ, |c| c.go_to_idle());
+        post(&server, NPC_OBJ, |c| c.go_to_default_behavior());
+        assert_eq!(behavior(&server, NPC_OBJ), Some(B::HoldPosition));
+        post(&server, NPC_OBJ, move |c| {
+            c.ai.commands_queue
+                .push_back(set_command(set, AiCommandCategory::Timeout, 5_000));
+        });
+        post(&server, NPC_OBJ, |c| c.on_aggro_target_changed());
+        let expected = if intro { B::HoldPosition } else { B::Attack };
+        assert_eq!(
+            behavior(&server, NPC_OBJ),
+            Some(expected),
+            "a queued command of set {set}"
+        );
+    }
+}
+
+fn distance_2d(a: Vec3, b: Vec3) -> f32 {
+    (a.x - b.x).hypot(a.y - b.y)
+}
+
+fn place_player_at(server: &GameServer, p: &PlayerRef, xyz: [f32; 3]) {
+    p.data().unit.transform.set_xyz(xyz[0], xyz[1], xyz[2]);
+    let world = server.world.world(0).expect("world");
+    world.add_visible_object(p, &server.view_ctx());
+}
+
+/// Ticks the AI manager (250 ms per tick, a short real pause for the skill delays) until
+/// `done`, at most `max` ticks. The victim is kept alive.
+async fn tick_victim_until(
+    server: &Arc<GameServer>,
+    victim: &PlayerRef,
+    max: usize,
+    mut done: impl FnMut() -> bool,
+) -> bool {
+    for _ in 0..max {
+        tick_all(server, 250);
+        victim.data().unit.hp = 1_000_000;
+        if done() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    false
+}
+
+/// Hieronimus's wave adds (templates 8964-8969 in the Armory, zone 236) first walk out of
+/// their portal recess to within 34 m of the room centre (200, 312) before they fight, and
+/// they leash to the 50 m arena around it (z 18-26) instead of their spawn point. Template
+/// 8970 in the same zone is an ordinary NPC: it fights at the portal and leashes to its spawn.
+#[tokio::test]
+async fn armory_wave_adds_leave_their_portal_and_leash_to_the_arena() {
+    const ARMORY_ZONE: u32 = 236;
+    let centre = Vec3::new(200.0, 312.0, 20.0);
+    let home = Vec3::new(240.0, 312.0, 20.0);
+    for (template, wave_add) in [(8964, true), (8969, true), (8970, false)] {
+        let mut data = data();
+        let base = data.systems.npcs.npc.templates[&NPC_TEMPLATE].clone();
+        data.systems.npcs.npc.templates.insert(
+            template,
+            NpcTemplate {
+                id: template,
+                ..base
+            },
+        );
+        let server = server_with_data_in_zone(data, ARMORY_ZONE);
+        let client = TestClient::new(&server, 1, 1);
+        let mut c = test_character(1, "Raider", 236.0, 300.0);
+        c.unit.hp = 1_000_000;
+        c.unit.max_hp = 1_000_000;
+        c.unit.transform.set_xyz(236.0, 300.0, 20.0);
+        c.unit.transform.zone_id = ARMORY_ZONE;
+        let player = spawn_player(&server, &client, c, PLAYER_OBJ);
+        let npc = spawn_npc_at(
+            &server,
+            NPC_OBJ,
+            template,
+            [home.x, home.y, home.z],
+            ARMORY_ZONE,
+            AiKind::HoldPosition,
+        );
+        post(&server, NPC_OBJ, |c| c.go_to_idle());
+        post(&server, NPC_OBJ, |c| c.go_to_default_behavior());
+        let attacker = WorldObject::from(&player);
+        super::combat::add_unit_aggro(
+            &server,
+            &WorldObject::from(&npc),
+            AggroKind::Damage,
+            &attacker,
+            50,
+        );
+        server
+            .systems
+            .skills
+            .ext
+            .npcs()
+            .npc_damage_received(&server, &npc, &attacker, 50);
+        assert_eq!(behavior(&server, NPC_OBJ), Some(B::Attack), "{template}");
+
+        // The victim stands 12.6 m from the portal and 37.9 m from the centre.
+        let mut closest = f32::MAX;
+        tick_victim_until(&server, &player, 40, || {
+            closest = closest.min(distance_2d(npc_pos(&npc), centre));
+            false
+        })
+        .await;
+        if wave_add {
+            assert!(
+                closest <= 34.0,
+                "wave add {template} never left its portal: {closest} m from the centre"
+            );
+        } else {
+            assert!(
+                closest > 36.0,
+                "NPC {template} walked to the centre ({closest} m) instead of its victim"
+            );
+        }
+
+        // The victim runs to the far side of the arena, 75 m from the portal.
+        place_player_at(&server, &player, [165.0, 312.0, 20.0]);
+        if wave_add {
+            let mut fought_on = true;
+            let dragged = tick_victim_until(&server, &player, 120, || {
+                fought_on &= behavior(&server, NPC_OBJ) == Some(B::Attack);
+                distance_2d(npc_pos(&npc), home) > 55.0
+            })
+            .await;
+            assert!(
+                fought_on && dragged,
+                "wave add {template} gave up a victim inside the arena: {:?} at {:?}",
+                behavior(&server, NPC_OBJ),
+                npc_pos(&npc)
+            );
+            // Out of the arena (above its floor band): the add returns.
+            place_player_at(&server, &player, [165.0, 312.0, 30.0]);
+        }
+        let gave_up = tick_victim_until(&server, &player, 40, || {
+            behavior(&server, NPC_OBJ) != Some(B::Attack)
+        })
+        .await;
+        assert!(
+            gave_up,
+            "NPC {template} should leave its victim: {:?} at {:?}",
+            behavior(&server, NPC_OBJ),
+            npc_pos(&npc)
+        );
+    }
+}
+
+/// The Sharpwind tornado spawn (18983) and arena cinema cue (19535) `OnSpawn` skills wait
+/// until their caster is in the world. Another `OnSpawn` skill is used at once.
+#[tokio::test]
+async fn sharpwind_spawn_cues_wait_until_the_caster_is_visible() {
+    use super::framework::{AiCtx, NpcAi};
+    use crate::systems::npcs::npc::data::NpcSkill;
+
+    const CUE_TEMPLATE: u32 = 7_010;
+    const ARENA_CUE: u32 = 19_535;
+    const TORNADO: u32 = 18_983;
+    const OTHER: u32 = 18_984;
+    let mut data = data();
+    for id in [TORNADO, ARENA_CUE, OTHER] {
+        // No cooldown: the handler blocks the skill (`AddCooldown(id, uint.MaxValue)`) when
+        // it uses it, whatever the cast does.
+        data.systems.skills.add_skill(SkillTemplate {
+            id,
+            target_type: 0,
+            ..SkillTemplate::default()
+        });
+    }
+    let base = data.systems.npcs.npc.templates[&NPC_TEMPLATE].clone();
+    let skills = [TORNADO, ARENA_CUE, OTHER]
+        .into_iter()
+        .map(|skill_id| NpcSkill {
+            id: skill_id,
+            owner_id: CUE_TEMPLATE,
+            owner_type: "Npc".into(),
+            skill_id,
+            skill_use_condition: 5, // OnSpawn
+            skill_use_param1: 0.0,
+            skill_use_param2: 0.0,
+        })
+        .collect();
+    data.systems.npcs.npc.templates.insert(
+        CUE_TEMPLATE,
+        NpcTemplate {
+            id: CUE_TEMPLATE,
+            skills: vec![(5, skills)],
+            ..base
+        },
+    );
+    let server = server_with_data(data);
+    let mut n = Npc::new(CUE_TEMPLATE);
+    n.unit.hp = 1000;
+    n.unit.max_hp = 1000;
+    n.unit.transform.set_xyz(100.0, 100.0, 100.0);
+    n.unit.transform.zone_id = TEST_ZONE;
+    let npc = Entity::new(NPC_OBJ, n);
+    let mut ai = NpcAi::new(AiKind::HoldPosition, &npc);
+    ai.events_registered = true;
+    let used = |id: u32| {
+        npc.data()
+            .unit
+            .cooldowns
+            .check_cooldown(id, crate::world::now_ms())
+    };
+    {
+        let mut c = AiCtx {
+            server: &server,
+            npc: npc.clone(),
+            obj: WorldObject::from(&npc),
+            ai: &mut ai,
+        };
+        super::npc_events::on_spawn(&mut c);
+    }
+    assert!(used(OTHER), "an ordinary OnSpawn skill is used at once");
+    assert!(!used(TORNADO), "the tornado spawn waits for its caster");
+    assert!(!used(ARENA_CUE), "the arena cue waits for its caster");
+
+    let world = server.world.world(0).expect("world");
+    world.spawn(&npc, &server.view_ctx());
+    {
+        let mut c = AiCtx {
+            server: &server,
+            npc: npc.clone(),
+            obj: WorldObject::from(&npc),
+            ai: &mut ai,
+        };
+        super::npc_events::on_spawn(&mut c);
+    }
+    assert!(used(TORNADO), "the visible tornado starts its hazard");
+    assert!(used(ARENA_CUE), "the visible cue finds its audience");
 }

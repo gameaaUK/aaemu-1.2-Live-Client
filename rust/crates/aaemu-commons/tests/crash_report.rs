@@ -81,3 +81,57 @@ fn native_stack_overflow_is_reported() {
     assert_eq!(dumps, 1, "{log}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Takes `first`, waits until the other thread holds `second`, then blocks on `second`: two of
+/// these with the locks swapped are the two-thread lock cycle that wedged the game server.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[inline(never)]
+fn lock_cycle_half(
+    first: &std::sync::Mutex<()>,
+    second: &std::sync::Mutex<()>,
+    ready: &std::sync::Barrier,
+) {
+    let _held = first.lock().unwrap();
+    ready.wait();
+    let _never = second.lock().unwrap();
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn stalled_threads_are_reported_with_their_stacks() {
+    use std::sync::{Arc, Barrier, Mutex};
+    if let Ok(dir) = std::env::var(CHILD_ENV) {
+        aaemu_commons::crash::install(Path::new(&dir));
+        let a = Arc::new(Mutex::new(()));
+        let b = Arc::new(Mutex::new(()));
+        let ready = Arc::new(Barrier::new(3));
+        for (name, first, second) in [
+            ("wedged-a", a.clone(), b.clone()),
+            ("wedged-b", b.clone(), a.clone()),
+        ] {
+            let ready = ready.clone();
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(move || lock_cycle_half(&first, &second, &ready))
+                .unwrap();
+        }
+        ready.wait();
+        // Both threads are now blocked on each other's lock (give them time to get there).
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let text = aaemu_commons::crash::report_stall("test: two threads in a lock cycle");
+        assert!(text.contains("wedged-a"), "{text}");
+        // Exit non-zero like the other children; the wedged threads die with the process.
+        std::process::exit(3);
+    }
+    let dir = temp_dir("stall");
+    let log = run_child("stalled_threads_are_reported_with_their_stacks", &dir);
+    assert!(log.contains("STALL"), "{log}");
+    assert!(log.contains("test: two threads in a lock cycle"), "{log}");
+    assert!(log.contains("thread 'wedged-a'"), "{log}");
+    assert!(log.contains("thread 'wedged-b'"), "{log}");
+    assert!(log.contains("crash_report::lock_cycle_half"), "{log}");
+    assert!(log.contains("minidump: "), "{log}");
+    let dumps = std::fs::read_dir(dir.join("Crash")).unwrap().count();
+    assert_eq!(dumps, 1, "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

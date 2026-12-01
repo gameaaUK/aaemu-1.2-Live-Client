@@ -7,6 +7,9 @@
 //!   appends the exception, the unwound stack of the crashing thread (with a recursion summary
 //!   for stack overflows) to `Logs/Crash.log` and writes a minidump to `Logs/Crash/`.
 //!
+//! * A process that is still alive but wedged (a lock cycle) can be reported on demand with
+//!   [`report_stall`]: every thread's stack and a minidump (the game server's watchdog).
+//!
 //! `Crash.log` is appended to and never deleted on startup, so a report survives a restart.
 
 use std::backtrace::Backtrace;
@@ -37,6 +40,45 @@ pub fn install(logs_dir: &Path) {
     install_panic_hook();
     #[cfg(all(windows, target_arch = "x86_64"))]
     windows::install();
+}
+
+/// Reports a process that is alive but wedged (the game server's stall watchdog): `reason`,
+/// then (Windows x64) the unwound stack of every other thread and a minidump in `Logs/Crash/`,
+/// appended to `Crash.log` as a `STALL` report. Returns the report text. Elsewhere only the
+/// reason is recorded. Needs [`install`] first for the log directory.
+///
+/// The stacks are symbolized from the `.pdb` next to the executable; without it each frame is
+/// `module+offset`, which the minidump and the build's `.pdb` resolve later.
+pub fn report_stall(reason: &str) -> String {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        windows::report_stall(reason)
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        append_report("STALL", reason);
+        reason.to_string()
+    }
+}
+
+/// Starts recording console control events (Ctrl+C, Ctrl+Break, console close) without
+/// consuming them: the handlers registered before (the async runtime's) still run. Install it
+/// after the runtime's handler. No-op outside Windows x64.
+pub fn observe_console_ctrl() {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    windows::observe_console_ctrl();
+}
+
+/// Whether a console control event arrived since [`observe_console_ctrl`].
+pub fn console_ctrl_requested() -> bool {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        windows::console_ctrl_requested()
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        false
+    }
 }
 
 fn program_name() -> String {

@@ -813,8 +813,9 @@ async fn new_house_prepaid_period_is_paid_before_first_bill_and_renewal_covers_o
         .find(|(op, _)| *op == sc::SCHouseTaxInfoPacket)
         .unwrap()
         .1;
-    assert_eq!(body[22], 1); // original 1.2 paid flag
-    assert_eq!(i32::from_le_bytes(body[23..27].try_into().unwrap()), -1);
+    // r208022 codec 0x7c40d0: weeksWithoutPay (i32) at 22..26, then the paid flag at 26.
+    assert_eq!(body[26], 1);
+    assert_eq!(i32::from_le_bytes(body[22..26].try_into().unwrap()), -1);
 
     // Move the persisted schedule past the prepaid period without sleeping seven days.
     {
@@ -861,8 +862,8 @@ async fn new_house_prepaid_period_is_paid_before_first_bill_and_renewal_covers_o
         .find(|(op, _)| *op == sc::SCHouseTaxInfoPacket)
         .unwrap()
         .1;
-    assert_eq!(body[22], 1);
-    assert_eq!(i32::from_le_bytes(body[23..27].try_into().unwrap()), -1);
+    assert_eq!(body[26], 1);
+    assert_eq!(i32::from_le_bytes(body[22..26].try_into().unwrap()), -1);
 }
 
 #[tokio::test]

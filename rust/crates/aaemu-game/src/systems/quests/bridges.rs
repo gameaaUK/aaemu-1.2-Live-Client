@@ -19,6 +19,7 @@ use std::sync::Arc;
 use crate::models::character::Character;
 use crate::models::item::Item;
 use crate::server::GameServer;
+use crate::systems::instances::encounters::registry as encounters;
 use crate::systems::npcs::hooks::QuestsBridge;
 use crate::systems::npcs::sphere_quest::{QuestComponentInfo, SphereQuest as NpcSphereQuest};
 use crate::systems::skills::data::{EffectKind, EffectTemplate};
@@ -186,7 +187,7 @@ impl QuestSkillHooks for QuestsForSkills {
             EffectTemplate::Cinema { cinema_id, .. } => {
                 tracing::trace!("CinemalEffect");
                 if let Target::Obj(target) = &args.target {
-                    if target.as_npc().is_some() && matches!(*cinema_id, 51 | 53 | 133) {
+                    if target.as_npc().is_some() && encounters::broadcasts_room_cinema(*cinema_id) {
                         // Sharpwind Mines and Howling Abyss cast their final-room cue on an NPC.
                         // Play it for characters in the same room on this instance.
                         if let Some(world) = server.world.world_of(target) {
@@ -202,8 +203,9 @@ impl QuestSkillHooks for QuestsForSkills {
                             }
                         }
                     } else if let Some(character) = target.as_player() {
-                        // Hieronimus and Akmit's final-room skills require a playback cue.
-                        if matches!(*cinema_id, 8 | 9) {
+                        // Hieronimus, Akmit and Metamoze (Kroloal Cradle, `id_264_01`) reach the
+                        // players of their room through area skills that need a playback cue.
+                        if encounters::plays_cinema_directly(*cinema_id) {
                             super::events::play_cinema(server, character, *cinema_id);
                         } else {
                             super::events::request_cinema(server, character, *cinema_id);
@@ -249,13 +251,21 @@ impl QuestsBridge for QuestsForNpcs {
         &self,
         server: &GameServer,
         player: &PlayerRef,
-        _interaction: u32,
+        interaction: u32,
         target: &WorldObject,
     ) {
-        if let Some(d) = target.as_doodad() {
-            let template_id = d.data().template_id;
-            super::events::on_doodad_interaction(server, player, player, template_id);
-        }
+        let (template_id, phase) = target.as_doodad().map_or((0, 0), |doodad| {
+            let d = doodad.data();
+            (d.template_id, d.func_group_id)
+        });
+        super::events::on_world_interaction(
+            server,
+            player,
+            player,
+            template_id,
+            interaction as i32,
+            phase,
+        );
     }
 
     fn on_npc_died(&self, server: &GameServer, npc: &NpcRef) {
@@ -278,8 +288,14 @@ impl QuestsBridge for QuestsForNpcs {
         }
     }
 
-    fn on_npc_killed(&self, server: &GameServer, player: &PlayerRef, npc: &NpcRef) {
-        super::events::on_npc_killed(server, player, npc);
+    fn on_npc_killed_by(
+        &self,
+        server: &GameServer,
+        player: &PlayerRef,
+        npc: &NpcRef,
+        killer: Option<&WorldObject>,
+    ) {
+        super::events::on_npc_killed_by(server, player, npc, killer);
     }
 
     fn on_npc_scripted_kill(&self, server: &GameServer, player: &PlayerRef, npc: &NpcRef) {

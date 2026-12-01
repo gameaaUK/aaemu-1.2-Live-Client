@@ -226,19 +226,88 @@ async fn real_data_sharpwind_frozen_zone_hits_enemies_only() {
     let (server, world) = fixture();
     let (_client, victim) = place_player(&server, 1, 410.0, 330.0, 166.0);
     victim.data().unit.hp = 10_000;
-    let illusionist = place_npc(&server, &world, 11111, 415.0, 330.0, 166.0);
+    let illusionist = place_npc(&server, &world, 11111, 410.5, 330.0, 166.0);
     let ally = place_npc(&server, &world, 11110, 411.0, 330.0, 166.0);
+    let friendly_hp = [&illusionist, &ally].map(|npc| npc.as_npc().unwrap().data().unit.hp);
+    let tasks = &server.systems.npcs.doodads.tasks;
+    tasks.set_manual(true);
     let pos = crate::systems::skills::geometry::pos_unit_from(
         &server,
         &Target::Obj(WorldObject::from(&victim)),
     );
     super::doodad::interactions::summon_doodad_at(&server, &illusionist, &pos, 5150);
-    for _ in 0..24 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        server.systems.npcs.area_triggers.tick(&server);
-    }
+    let hazard = world
+        .all_doodads()
+        .into_iter()
+        .find(|d| d.data().template_id == 5150)
+        .expect("Frozen Zone");
+    tasks.advance(&server, 2_000);
+    let triggers = &server.systems.npcs.area_triggers;
+    let attached = triggers.attached_to(hazard.obj_id);
+    assert_eq!(attached.len(), 1);
+    assert_eq!(attached[0].inside_buff_id, None);
     assert!(victim.data().unit.buffs.check_buff(3903));
-    assert!(!ally.with_base_unit(|unit| unit.buffs().check_buff(3903)));
+    assert!(victim.data().unit.hp < 10_000, "1152 applies direct damage");
+    for (npc, hp) in [&illusionist, &ally].into_iter().zip(friendly_hp) {
+        assert!(!npc.with_base_unit(|unit| unit.buffs().check_buff(3903)));
+        assert_eq!(npc.as_npc().unwrap().data().unit.hp, hp);
+    }
+    tasks.advance(&server, 200);
+    assert!(attached[0].is_removed());
+    assert!(triggers.attached_to(hazard.obj_id).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_data_generic_clout_damage_uses_its_source_and_ends_with_its_phase() {
+    use super::doodad::manager;
+
+    let (server, world) = fixture();
+    let tasks = &server.systems.npcs.doodads.tasks;
+    tasks.set_manual(true);
+    let (_source_client, player) = place_player(&server, 1, 410.0, 330.0, 166.0);
+    let (_ally_client, ally) = place_player(&server, 2, 410.5, 330.0, 166.0);
+    let enemy = place_npc(&server, &world, 11111, 411.0, 330.0, 166.0);
+    let prop = place_doodad(&server, &world, 5362, 409.0, 330.0, 166.0);
+    let prop_group = prop.as_doodad().unwrap().data().func_group_id;
+
+    // Use the real 1650 pulse (Hostile, no inside buff, no origin lookup) with a player
+    // source and with a summoning NPC whose source would otherwise resolve to the doodad.
+    let player_source = WorldObject::from(&player);
+    let triggers = &server.systems.npcs.area_triggers;
+    for source in [&enemy, &player_source] {
+        let hazard = manager::create(&server, &world, 0, 6599, Some(source), true).unwrap();
+        hazard.data().transform = player_source.transform();
+        manager::spawn(&server, &world, &hazard);
+        let hp = enemy.as_npc().unwrap().data().unit.hp;
+        manager::do_change_phase(&server, &world, &hazard, Some(source), 17461);
+        let attached = triggers.attached_to(hazard.obj_id);
+        assert_eq!(attached.len(), 1);
+        assert_eq!(attached[0].inside_buff_id, None);
+        assert!(triggers.attached_to(prop.obj_id()).is_empty());
+        if source.as_player().is_some() {
+            assert!(enemy.as_npc().unwrap().data().unit.hp < hp);
+        } else {
+            assert_eq!(
+                enemy.as_npc().unwrap().data().unit.hp,
+                hp,
+                "the faction-less clout cannot harm its summoner"
+            );
+        }
+        assert_eq!(player.data().unit.hp, 100);
+        assert_eq!(ally.data().unit.hp, 100);
+
+        tasks.advance(&server, 200);
+        assert!(attached[0].is_removed());
+        // 1650 advances to group 17740, whose clout 1695 is a non-pulsing wait.
+        let next = triggers.attached_to(hazard.obj_id);
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].func_group_id, 17740);
+        assert_eq!(next[0].tick_rate, 0);
+        manager::delete(&server, &world, &hazard);
+        assert!(triggers.attached_to(hazard.obj_id).is_empty());
+        assert_eq!(prop.as_doodad().unwrap().data().func_group_id, prop_group);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -355,6 +424,11 @@ async fn real_data_sharpwind_allistair_runs_and_opens_the_warehouse_chest() {
 #[ignore = "needs AAEMU_COMPACT_DB"]
 async fn real_data_sharpwind_powder_keg_consumes_the_pack_then_breaks_the_wall() {
     let (server, world) = fixture();
+    // The keg's fuse (Timer 6543, 5000 ms) and its Final (2918, after 1000 ms) end exactly
+    // 6 s after it is placed. A real 6 s sleep raced that, so the doodad tasks run on the
+    // virtual clock here.
+    let doodad_tasks = &server.systems.npcs.doodads.tasks;
+    doodad_tasks.set_manual(true);
     let (_client, player) = place_player(&server, 1, 519.932, 362.755, 169.029);
     let rock = place_doodad(&server, &world, 5280, 519.932, 365.755, 169.029);
     let objects = || {
@@ -377,11 +451,12 @@ async fn real_data_sharpwind_powder_keg_consumes_the_pack_then_breaks_the_wall()
         skill::unit_use_skill(&server, &caster, 18715, &caster),
         skill_result::SUCCESS
     );
-    for _ in 0..40 {
-        if super::hooks::backpack_slot_empty(&player) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    // The cast's plot runs on real time: poll with a generous deadline.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !(super::hooks::backpack_slot_empty(&player) && objects() == 1)
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(super::hooks::backpack_slot_empty(&player));
     assert_eq!(objects(), 1);
@@ -389,9 +464,100 @@ async fn real_data_sharpwind_powder_keg_consumes_the_pack_then_breaks_the_wall()
         skill::unit_use_skill(&server, &caster, 18715, &caster),
         skill_result::SUCCESS
     );
-    tokio::time::sleep(Duration::from_secs(6)).await;
+    let rock_intact = || rock.as_doodad().unwrap().data().func_group_id == 13665;
+    // One millisecond before the fuse fires, the keg and the wall still stand.
+    doodad_tasks.advance(&server, 4_999);
+    assert_eq!(objects(), 1, "the keg waits for its five-second fuse");
+    assert!(rock_intact());
+    // The fuse detonates the keg; its invisible Final phase stays one more second.
+    doodad_tasks.advance(&server, 1);
+    assert_eq!(objects(), 1, "the detonated keg waits for its Final");
+    doodad_tasks.advance(&server, 1_000);
     assert_eq!(objects(), 0);
-    assert_ne!(rock.as_doodad().unwrap().data().func_group_id, 13665);
+    // The explosion skill's hit on the wall may still be in flight on real time.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while rock_intact() && std::time::Instant::now() < deadline {
+        doodad_tasks.advance(&server, 100);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!rock_intact(), "the explosion breaks the wall");
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_data_sharpwind_powder_keg_blast_fires_once_with_player_in_contact() {
+    use crate::systems::instances::encounters::sharpwind::{
+        KEG_BLAST_SKILL, KEG_SPENT_PHASE, POWDER_KEG_DOODAD,
+    };
+    use crate::systems::npcs::{gimmick::manager::tick_all, hooks::SkillsBridge};
+
+    struct TickDuringDetonation(Arc<dyn SkillsBridge>);
+
+    impl SkillsBridge for TickDuringDetonation {
+        fn use_gimmick_skill(
+            &self,
+            server: &GameServer,
+            caster: Option<&WorldObject>,
+            gimmick: &WorldObject,
+            skill_id: u32,
+            pos: (f32, f32, f32),
+        ) -> bool {
+            let fired = self
+                .0
+                .use_gimmick_skill(server, caster, gimmick, skill_id, pos);
+            // Run the real contact scan after the fuse's cast and before it removes the
+            // gimmick, reproducing the two live casts without racing the tick task.
+            tick_all(server, Duration::from_millis(50));
+            fired
+        }
+
+        fn use_gimmick_collision_skill(
+            &self,
+            server: &GameServer,
+            gimmick: &WorldObject,
+            unit: &WorldObject,
+            skill_id: u32,
+        ) -> bool {
+            self.0
+                .use_gimmick_collision_skill(server, gimmick, unit, skill_id)
+        }
+    }
+
+    let (server, world) = fixture();
+    let skills = &server.systems.npcs.hooks.skills;
+    skills.install(Arc::new(TickDuringDetonation(skills.get().unwrap())));
+    let tasks = &server.systems.npcs.doodads.tasks;
+    tasks.set_manual(true);
+    let (mut client, player) = place_player(&server, 1, 519.932, 362.755, 169.029);
+    player.data().unit.hp = 10_000;
+    let keg = place_doodad(
+        &server,
+        &world,
+        POWDER_KEG_DOODAD,
+        519.932,
+        363.755,
+        169.029,
+    );
+    let blast_count = |client: &mut TestClient| {
+        client
+            .drain()
+            .iter()
+            .filter(|(opcode, body)| {
+                *opcode == crate::opcodes::sc::SCSkillFiredPacket
+                    && body.starts_with(&KEG_BLAST_SKILL.to_le_bytes())
+            })
+            .count()
+    };
+
+    tasks.advance(&server, 4_999);
+    assert_eq!(blast_count(&mut client), 0);
+    tasks.advance(&server, 1);
+    assert_eq!(
+        keg.as_doodad().unwrap().data().func_group_id,
+        KEG_SPENT_PHASE as u32
+    );
+    assert_eq!(blast_count(&mut client), 1);
+    assert!(world.all_of_kind(ObjectKind::Gimmick).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

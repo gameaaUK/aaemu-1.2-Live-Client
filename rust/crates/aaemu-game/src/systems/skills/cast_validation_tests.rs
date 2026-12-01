@@ -2339,3 +2339,173 @@ async fn gimmick_source_exemptions_do_not_apply_to_players_and_npcs() {
     assert!(check(&alive, &gimmick).is_ok(), "a gimmick has no health");
     assert!(check(&alive, &WorldObject::from(&player)).is_ok());
 }
+
+/// A `SkillUse` follow-up starts while the caster runs a timed cast of another skill, when it
+/// is instant itself (Lady Velarre's Bound Soul summon 16442 during Hellfire Flower 16020).
+/// The cast in progress keeps the caster's task slot. A direct use, and a follow-up with a cast
+/// time of its own, are still refused.
+#[tokio::test]
+async fn an_instant_triggered_skill_goes_through_a_timed_cast_in_progress() {
+    use super::skill::use_triggered_skill;
+    use super::state::{CancelToken, SkillTaskKind, SkillTaskSlot};
+
+    let (server, _client, player, npc) = fixture(GameData::empty());
+    let caster = WorldObject::from(&player);
+    let casting = SkillRun::new(
+        Arc::new(SkillTemplate {
+            casting_time: 2_000,
+            ..super::tests::skill_template(1)
+        }),
+        1,
+    );
+    player.data().unit.skill_state.skill_task = Some(SkillTaskSlot {
+        kind: SkillTaskKind::Cast,
+        skill: casting.clone(),
+        cancel: CancelToken::new(),
+        extend_ms: 0,
+    });
+    let instant = SkillRun::new(Arc::new(super::tests::skill_template(2)), 1);
+    let timed = SkillRun::new(
+        Arc::new(SkillTemplate {
+            casting_time: 1_000,
+            ..super::tests::skill_template(3)
+        }),
+        1,
+    );
+    let on_casting = super::unit_reqs::skill_result_for_key("skill_on_casting");
+    let triggered = |skill: &SkillRef| {
+        use_triggered_skill(
+            &server,
+            skill,
+            &caster,
+            SkillCaster::Unit(player.obj_id),
+            &mut SkillCastTarget::Unit(npc.obj_id),
+            Some(SkillObject::None),
+        )
+        .0
+    };
+    assert_eq!(cast(&server, &instant, &player, &npc).0, on_casting);
+    assert_eq!(triggered(&timed), on_casting);
+    assert_eq!(triggered(&instant), skill_result::SUCCESS);
+    let task = player.data().unit.skill_state.skill_task.clone();
+    assert!(
+        task.is_some_and(
+            |task| task.kind == SkillTaskKind::Cast && Arc::ptr_eq(&task.skill, &casting)
+        ),
+        "the timed cast keeps its task slot"
+    );
+}
+
+#[tokio::test]
+async fn tosare_portal_requires_the_open_machinery() {
+    let (server, _client, player, _) = fixture(GameData::empty());
+    let skill = SkillRun::new(
+        Arc::new(SkillTemplate {
+            id: 17_292,
+            max_range: 10,
+            ..Default::default()
+        }),
+        1,
+    );
+    let caster = WorldObject::from(&player);
+    for (template_id, phase, expected) in [
+        (4499, 10_996, Ok(())),
+        (4499, 10_995, Err((skill_result::INVALID_TARGET, 0))),
+        (4498, 10_996, Err((skill_result::INVALID_TARGET, 0))),
+    ] {
+        let mut doodad = crate::models::doodad::Doodad::new(template_id);
+        doodad.func_group_id = phase;
+        doodad.transform.set_xyz(100.0, 100.0, 100.0);
+        let target = Target::Obj(WorldObject::from(Entity::new(0x300, doodad)));
+        assert_eq!(
+            super::validation::check(&server, &skill, &caster, &target),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn ameds_cannon_releases_its_operator_and_grants_the_launch() {
+    use crate::models::slave::Slave;
+    use crate::systems::vehicles::{data::attach_point, slaves};
+
+    for (controller_id, slave_template_id, launches) in
+        [(6678, 99, true), (6679, 99, false), (6678, 100, false)]
+    {
+        let (server, _client, player, _) = fixture(GameData::empty());
+        let world = server.world.world(0).unwrap();
+        let mut slave = Slave::new(1, slave_template_id);
+        slave.unit.hp = 100;
+        slave.unit.tl_id = 1;
+        slave.unit.transform.set_xyz(100.0, 100.0, 100.0);
+        let slave = Entity::new(0x300, slave);
+        world.spawn(&slave, &server.view_ctx());
+        slaves::bind_slave(
+            &server,
+            &player,
+            slave.obj_id,
+            attach_point::DRIVER,
+            0,
+            None,
+        );
+        assert!(slaves::get_is_mounted(&world, player.obj_id).is_some());
+        let caster = WorldObject::from(&player);
+        super::effects::combat::skill_controller(
+            &server,
+            &super::data::SkillControllerTemplate {
+                id: controller_id,
+                ..Default::default()
+            },
+            &super::effects::EffectArgs {
+                caster: Some(caster.clone()),
+                caster_caster: SkillCaster::Unit(player.obj_id),
+                target: Target::Obj(caster),
+                target_caster: SkillCastTarget::Unit(player.obj_id),
+                cast: crate::systems::skills::types::CastAction::Skill {
+                    skill_id: 0,
+                    tl_id: 0,
+                },
+                source: super::effects::EffectSource::default(),
+                skill_object: &SkillObject::None,
+            },
+        );
+        assert_eq!(
+            slaves::get_is_mounted(&world, player.obj_id).is_none(),
+            launches
+        );
+        assert_eq!(
+            server.systems.services.move_guard.len(),
+            usize::from(launches)
+        );
+    }
+}
+
+#[tokio::test]
+async fn wind_sealstone_grants_the_launch_when_the_skill_fires() {
+    for (skill_id, launches) in [(17_539, true), (17_538, false)] {
+        let (server, _client, player, _) = fixture(GameData::empty());
+        let caster = WorldObject::from(&player);
+        let skill = SkillRun::new(
+            Arc::new(SkillTemplate {
+                id: skill_id,
+                ..Default::default()
+            }),
+            1,
+        );
+        super::skill::schedule_effects(
+            &server,
+            &skill,
+            &CastCtx {
+                caster: caster.clone(),
+                caster_caster: SkillCaster::Unit(player.obj_id),
+                target: Target::Obj(caster),
+                target_caster: SkillCastTarget::Unit(player.obj_id),
+                skill_object: SkillObject::None,
+            },
+        );
+        assert_eq!(
+            server.systems.services.move_guard.len(),
+            usize::from(launches)
+        );
+    }
+}

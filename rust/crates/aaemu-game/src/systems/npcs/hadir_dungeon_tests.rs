@@ -3,9 +3,9 @@
 //! The 1.2 compact data carries the level chain: the `SphereSkill` spheres 1284/1285/
 //! 1298-1312/1331/1457/2246 cast their `sphere_skills` rows, the 13 `tags` rows select the
 //! invisible "Spawn Slave" / captive trigger NPCs, and the buff-trigger / command-set / NPC
-//! event skills name 74 of the 86 level spawner ids (the sphere 1298/1299 camps 60909-60911,
-//! 61146-61148 and 68235-68240 are 10.x-only effects; see `PORTING.md`). The shipped `npc_spawns.json` therefore needs the
-//! level's event rows (one per referenced spawner id, `NpcSpawnerIds`), the trigger NPCs whose
+//! event skills and timed skill plots name the level spawner ids. In particular, spheres
+//! 1298 and 1299 use plots 276 and 282 for the two entrance camps. The shipped
+//! `npc_spawns.json` needs the level's event rows (one per referenced spawner id, `NpcSpawnerIds`), the trigger NPCs whose
 //! level spawner is active at start as plain rows, the start-active skeleton camp (9473 x10) and
 //! Bloodmage (10021) rows the 1.2-era file misses, and the scripted doodads of the golem and
 //! cauldron chains. The event rows are listed first in the file: the loader's duplicate filter
@@ -724,6 +724,123 @@ fn spawner_force_spawn(server: &Arc<GameServer>, spawner_id: u32) -> Option<NpcR
         .and_then(|s| s.force_spawn(server, 0))
 }
 
+/// Apply compact effect 273 directly so the test controls the summoner's combat state.
+fn spawn_hadir_zero_lifetime_add(
+    server: &GameServer,
+    world: &Arc<WorldInstance>,
+    summoner: &NpcRef,
+) -> NpcRef {
+    spawn_hadir_zero_lifetime_add_by(server, world, WorldObject::from(summoner))
+}
+
+/// Applies Hadir spawn effect 273 (spawner 60909) with `caster` as the summoner.
+fn spawn_hadir_zero_lifetime_add_by(
+    server: &GameServer,
+    world: &Arc<WorldInstance>,
+    caster: WorldObject,
+) -> NpcRef {
+    use crate::systems::npcs::bridges::NpcSkills;
+    use crate::systems::skills::data::{EffectKind, EffectTemplate};
+    use crate::systems::skills::effects::{EffectArgs, EffectSource};
+    use crate::systems::skills::ext::NpcSkillHooks;
+    use crate::systems::skills::geometry::Target;
+    use crate::systems::skills::types::{CastAction, SkillCastTarget, SkillCaster, SkillObject};
+
+    let kind = EffectKind::NpcSpawnerSpawnEffect;
+    let template = server
+        .game_data
+        .systems
+        .skills
+        .effect(kind, 273)
+        .expect("Hadir spawn effect 273");
+    let EffectTemplate::NpcSpawnerSpawn(effect) = template else {
+        panic!("expected a spawner effect");
+    };
+    assert_eq!(effect.spawner_id, 60909);
+    assert_eq!(effect.life_time, 0.0);
+    assert!(effect.use_summoner_aggro_target);
+
+    let caster_id = caster.obj_id();
+    let args = EffectArgs {
+        caster: Some(caster.clone()),
+        caster_caster: SkillCaster::Unit(caster_id),
+        target: Target::Obj(caster),
+        target_caster: SkillCastTarget::Unit(caster_id),
+        cast: CastAction::Skill {
+            skill_id: 16726,
+            tl_id: 0,
+        },
+        source: EffectSource::default(),
+        skill_object: &SkillObject::None,
+    };
+    assert!(NpcSkills.apply_effect(server, kind, template, &args));
+    let mut adds = npcs_of(world, 9477);
+    assert_eq!(adds.len(), 1, "spawner 60909 fills one mobile add");
+    adds.pop().unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs AAEMU_COMPACT_DB (read-only 1.2 compact.sqlite3)"]
+async fn real_data_hadir_zero_lifetime_add_inherits_the_summoners_aggro_target() {
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let server = real_server(&db);
+    load_shipped(&server);
+    let world = server.world.world(0).unwrap();
+    let summoner = place_npc(&server, &world, 10021, [700.0, 580.0, 136.0]);
+    let player = place_player(&server, &world, 1, 701.0, 580.0, 136.0);
+    let victim = WorldObject::from(&player);
+    crate::systems::ai::hooks::engage(&server, &summoner, &victim);
+    crate::systems::ai::npc::set_current_aggro_target(&summoner, Some(&victim));
+
+    let add = spawn_hadir_zero_lifetime_add(&server, &world, &summoner);
+    let add = add.data();
+    let aggro = &add.unit.skill_state.aggro_table;
+    assert!(aggro.contains_key(&player.obj_id));
+    assert!(!aggro.contains_key(&summoner.obj_id));
+}
+
+#[tokio::test]
+#[ignore = "needs AAEMU_COMPACT_DB (read-only 1.2 compact.sqlite3)"]
+async fn real_data_hadir_zero_lifetime_add_stays_idle_without_a_summoner_target() {
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let server = real_server(&db);
+    load_shipped(&server);
+    let world = server.world.world(0).unwrap();
+    let summoner = place_npc(&server, &world, 10021, [700.0, 580.0, 136.0]);
+    assert_eq!(summoner.data().current_aggro_target, 0);
+
+    let add = spawn_hadir_zero_lifetime_add(&server, &world, &summoner);
+    let add = add.data();
+    assert!(add.unit.skill_state.aggro_table.is_empty());
+    assert!(!add.unit.is_in_battle);
+}
+
+/// A player summoner has no aggro table. An inheriting add aims at the player, as the
+/// quest-item summons (item skills 21684, 23291) did before the lifetime gate was dropped.
+#[tokio::test]
+#[ignore = "needs AAEMU_COMPACT_DB (read-only 1.2 compact.sqlite3)"]
+async fn real_data_inheriting_add_of_a_player_summoner_targets_the_player() {
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let server = real_server(&db);
+    load_shipped(&server);
+    let world = server.world.world(0).unwrap();
+    let player = place_player(&server, &world, 1, 700.0, 580.0, 136.0);
+
+    let add = spawn_hadir_zero_lifetime_add_by(&server, &world, WorldObject::from(&player));
+    let add = add.data();
+    assert!(add
+        .unit
+        .skill_state
+        .aggro_table
+        .contains_key(&player.obj_id));
+}
+
 fn tick_ai(server: &Arc<GameServer>, ticks: usize) {
     for _ in 0..ticks {
         crate::systems::ai::manager::tick_all(server, 100);
@@ -785,10 +902,17 @@ async fn real_data_hadir_golem_appears_once_at_the_pond() {
     assert_eq!(spawned_count(&server, 58186), 1);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 #[ignore = "needs AAEMU_COMPACT_DB (read-only 1.2 compact.sqlite3)"]
 async fn real_data_hadir_slam_lands_and_the_poison_pool_ticks() {
     use crate::systems::skills::{controllers, skill::unit_use_skill, types::skill_result};
+
+    async fn wait_for(seconds: u64, ready: impl Fn() -> bool) {
+        let end = tokio::time::Instant::now() + Duration::from_secs(seconds);
+        while !ready() && tokio::time::Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
 
     let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
         return;
@@ -803,58 +927,170 @@ async fn real_data_hadir_slam_lands_and_the_poison_pool_ticks() {
         unit_use_skill(&server, &golem, 16038, &victim),
         skill_result::SUCCESS
     );
-    run_until(&server, 2, || victim.transform().z > 135.5).await;
+    // Let the real skill and controller tasks run on Tokio's paused clock.
+    wait_for(2, || victim.transform().z > 135.5).await;
     assert!(victim.transform().z > 135.5, "Slam lifts the target");
-    run_until(&server, 3, || controllers::active(&victim).is_none()).await;
+    wait_for(3, || controllers::active(&victim).is_none()).await;
     assert!(controllers::active(&victim).is_none());
     assert!((victim.transform().z - 135.0).abs() < 0.1, "victim lands");
 
-    // Poisonous Explosion places the puddles through plot 234.
+    // Plot 234 uses wall time for projectile arrivals. Keep the spawned puddle on the
+    // manual doodad clock so it cannot expire before we move the player into it.
+    server.systems.npcs.doodads.tasks.set_manual(true);
     let puddles = || {
         world
             .all_doodads()
             .into_iter()
             .find(|doodad| doodad.data().template_id == 3956)
     };
+    tokio::time::resume();
     assert_eq!(
         unit_use_skill(&server, &golem, 16204, &golem),
         skill_result::SUCCESS
     );
-    run_until(&server, 8, || puddles().is_some()).await;
+    wait_for(20, || puddles().is_some()).await;
+    tokio::time::pause();
     let puddle = puddles().expect("Poisonous Explosion creates a puddle");
     let pos = puddle.data().transform;
     player.data().unit.transform.set_xyz(pos.x, pos.y, pos.z);
-    run_until(&server, 1, || player.data().unit.buffs.check_buff(2850)).await;
+    server.systems.npcs.area_triggers.tick(&server);
     assert!(player.data().unit.buffs.check_buff(2850));
     let hp = player.data().unit.hp;
-    run_until(&server, 3, || player.data().unit.hp < hp).await;
+    wait_for(3, || player.data().unit.hp < hp).await;
     assert!(player.data().unit.hp < hp, "poison deals damage over time");
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "needs AAEMU_COMPACT_DB (read-only 1.2 compact.sqlite3)"]
+async fn real_data_hadir_clout_payloads_spare_the_summoner_and_allies() {
+    use super::doodad::manager;
+
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let server = real_server(&db);
+    let world = server.world.world(0).unwrap();
+    let tasks = &server.systems.npcs.doodads.tasks;
+    tasks.set_manual(true);
+    let xyz = [700.0, 580.0, 136.8];
+    let owner = place_npc(&server, &world, 9473, xyz);
+    let ally = place_npc(&server, &world, 9472, xyz);
+    let player = place_player(&server, &world, 1, xyz[0], xyz[1], xyz[2]);
+    let caster = WorldObject::from(&owner);
+    let friendly_hp = [&owner, &ally].map(|npc| npc.data().unit.hp);
+
+    // 941 applies poison 2850 as a linked effect, while 1038 links direct damage.
+    for (template, phase, duration) in [(3874, 11008, 100), (3956, 9614, 2_000)] {
+        let hazard = manager::create(&server, &world, 0, template, Some(&caster), true).unwrap();
+        hazard.data().transform = caster.transform();
+        manager::spawn(&server, &world, &hazard);
+        let hp = player.data().unit.hp;
+        manager::do_change_phase(&server, &world, &hazard, None, phase);
+        let triggers = &server.systems.npcs.area_triggers;
+        let attached = triggers.attached_to(hazard.obj_id);
+        assert_eq!(attached.len(), 1);
+        assert_eq!(attached[0].inside_buff_id, None);
+        triggers.tick(&server);
+        if template == 3874 {
+            assert!(player.data().unit.hp < hp, "1038 deals direct damage");
+        } else {
+            assert!(player.data().unit.buffs.check_buff(2850));
+        }
+        for (npc, hp) in [&owner, &ally].into_iter().zip(friendly_hp) {
+            let unit = &npc.data().unit;
+            assert!(!unit.buffs.check_buff(2850));
+            assert_eq!(unit.hp, hp);
+        }
+
+        tasks.advance(&server, duration);
+        assert!(attached[0].is_removed());
+        assert!(triggers.attached_to(hazard.obj_id).is_empty());
+        if template == 3956 {
+            assert!(
+                player.data().unit.buffs.check_buff(2850),
+                "the poison keeps its own duration"
+            );
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs AAEMU_COMPACT_DB (read-only 1.2 compact.sqlite3)"]
 async fn real_data_hadir_velarre_tombstone_summons_hostile_souls() {
+    use crate::systems::skills::{
+        skill::unit_use_skill, state::SkillTaskKind, types::skill_result,
+    };
+
     let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
         return;
     };
     let server = real_server(&db);
     load_shipped(&server);
+    // The tombstone's phases run on the virtual clock. On real time the ticked boss AI picked
+    // her skills at random, and the souls were missing (about 2% of runs) whenever the mark
+    // timed out during her 2 s Hellfire Flower cast. That case is now set up on purpose.
+    let doodad_tasks = &server.systems.npcs.doodads.tasks;
+    doodad_tasks.set_manual(true);
     let world = server.world.world(0).unwrap();
     let boss = spawner_force_spawn(&server, 62021).unwrap();
+    let boss_obj = WorldObject::from(&boss);
     let player = place_player(&server, &world, 1, 789.0, 610.6, 136.6);
     let target = WorldObject::from(&player);
     crate::systems::ai::npc::set_current_aggro_target(&boss, Some(&target));
     super::doodad::interactions::execute_interaction(
         &server,
         SUMMON_DOODAD,
-        &WorldObject::from(&boss),
+        &boss_obj,
         Some(&target),
         16084,
         3874,
         None,
     );
+    let tombstone = world
+        .all_doodads()
+        .into_iter()
+        .find(|doodad| doodad.data().template_id == 3874)
+        .expect("the tombstone is summoned");
+    let phase = || tombstone.data().func_group_id;
+    let marked = || player.data().unit.buffs.check_buff(2586);
+    // Timers 3017 and 3018 (1 s each), the damage clout 1038 (100 ms), then Timer 4308 (5 s)
+    // ends one millisecond after this.
+    assert_eq!(phase(), 9374);
+    for (delay, expected) in [(1_000, 9428), (1_000, 11008), (100, 11390), (4_999, 11390)] {
+        doodad_tasks.advance(&server, delay);
+        assert_eq!(phase(), expected);
+    }
+    assert!(!marked());
     assert!(npcs_of(&world, 9808).is_empty());
-    run_until(&server, 10, || !npcs_of(&world, 9808).is_empty()).await;
+    // Lady Velarre starts her basic attack, the 2 s Hellfire Flower cast. The Bound Soul mark
+    // (clout 852, buff 2586, 100 ms) times out during that cast and must still summon.
+    assert_eq!(
+        unit_use_skill(&server, &boss_obj, 16020, &target),
+        skill_result::SUCCESS
+    );
+    let casting = || {
+        boss.data()
+            .unit
+            .skill_state
+            .skill_task
+            .as_ref()
+            .is_some_and(|task| task.kind == SkillTaskKind::Cast && task.skill.template.id == 16020)
+    };
+    assert!(casting(), "Velarre is casting Hellfire Flower");
+    doodad_tasks.advance(&server, 1);
+    assert_eq!(phase(), 9431);
+    assert!(marked(), "the tombstone marks the player");
+    assert!(casting(), "the cast is still running when the mark lands");
+    // The 110 ms clout ends; its area has no inside buff, so the mark stays, and the area
+    // cannot mark the player again while the souls are awaited.
+    doodad_tasks.advance(&server, 110);
+    assert_eq!(phase(), 9435);
+    // The mark's timeout and the summon run on real time. The AI is not ticked here: entering
+    // its combat behaviour would interrupt the cast.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while npcs_of(&world, 9808).is_empty() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let souls = npcs_of(&world, 9808);
     assert!(!souls.is_empty());
     assert!(souls.iter().all(|n| n.data().unit.faction_id == 115));
@@ -959,6 +1195,9 @@ async fn real_data_hadir_spheres_run_the_buff_trigger_chains() {
     }
     let slave1 = npc_near(&world, 10076, 696.076, 579.37).expect("trigger NPC 10076 near 61971");
     assert_eq!(npcs_of(&world, 10076).len(), 4, "four plain 10076 rows");
+    let controller = server.game_data.systems.npcs.npc.template(10076).unwrap();
+    assert_eq!(controller.opacity, 0.0);
+    assert_eq!(slave1.data().current_aggro_target, 0);
     let in_camp = |npc: &NpcRef| {
         let t = npc.data().unit.transform;
         (680.0..=735.0).contains(&t.x) && (560.0..=596.0).contains(&t.y) && t.z < 139.0
@@ -986,10 +1225,15 @@ async fn real_data_hadir_spheres_run_the_buff_trigger_chains() {
         npcs_at(&world, 9472, 688.126, 585.682) == 1,
         "a Restless Skeleton Peasant stands at spawner 61979's level placement"
     );
-    assert_eq!(
-        npcs_of(&world, 9472).iter().filter(|n| in_camp(n)).count(),
-        10
-    );
+    let skeletons: Vec<_> = npcs_of(&world, 9472).into_iter().filter(in_camp).collect();
+    assert_eq!(skeletons.len(), 10);
+    for skeleton in skeletons {
+        let skeleton = skeleton.data();
+        assert!(
+            skeleton.unit.skill_state.aggro_table.is_empty() && !skeleton.unit.is_in_battle,
+            "the invisible controller has no combat target for the skeleton to inherit"
+        );
+    }
     assert!(
         server.world.object(slave1.obj_id).is_none(),
         "the chain's KillNpcWithoutCorpseEffect consumes the trigger NPC"
@@ -1021,6 +1265,57 @@ async fn real_data_hadir_spheres_run_the_buff_trigger_chains() {
     );
 }
 
+/// The entrance waves use timeout-triggered skill plots instead of direct skill effects.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs AAEMU_COMPACT_DB (read-only 1.2 compact.sqlite3)"]
+async fn real_data_hadir_entrance_plots_spawn_both_camps() {
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let server = real_server(&db);
+    load_shipped(&server);
+    enter_hadir_spheres(&server, &[1298, 1299]);
+    let world = server.world.world(0).unwrap();
+    let player = place_player(&server, &world, 1, 572.226, 516.605, 135.933);
+    for _ in 0..4 {
+        super::spawn_manager::active_region_tick(&server);
+    }
+
+    for (position, trigger, trigger_xy, buff, spawners) in [
+        (
+            (572.226, 516.605, 135.933),
+            10076,
+            (575.956, 519.605),
+            2929,
+            [60909, 60910, 60911, 61148, 61146, 61147],
+        ),
+        (
+            (588.693, 539.544, 135.076),
+            10164,
+            (579.607, 540.513),
+            2930,
+            [68235, 68236, 68237, 68238, 68239, 68240],
+        ),
+    ] {
+        let trigger = npc_near(&world, trigger, trigger_xy.0, trigger_xy.1)
+            .expect("start-active entrance trigger");
+        let (x, y, z) = position;
+        player.data().unit.transform.set_xyz(x, y, z);
+        assert!(spawners.iter().all(|&id| spawned_count(&server, id) == 0));
+        server.systems.quests.spheres.tick_at(&server, 0);
+        assert!(trigger.data().unit.buffs.check_buff(buff));
+        run_until(&server, 10, || {
+            server.world.object(trigger.obj_id).is_none()
+                && spawners.iter().all(|&id| spawned_count(&server, id) == 1)
+        })
+        .await;
+        for id in spawners {
+            assert_eq!(spawned_count(&server, id), 1, "entrance spawner {id}");
+        }
+        assert!(server.world.object(trigger.obj_id).is_none());
+    }
+}
+
 /// The Rotten Flesh Golem's `OnDeath` skill 17608 spawns the cleanup slaves 10805, 10806 and
 /// 10810 through the shipped event rows 68524, 68525 and 62019.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1050,4 +1345,48 @@ async fn real_data_hadir_golem_death_spawns_the_cleanup_slaves() {
             "skill 17608 must spawn the cleanup slave {unit} through {spawner}"
         );
     }
+}
+
+/// A Hadir mob placed like a spawner would (AI positioned and its spawn hooks run).
+fn place_npc(server: &GameServer, world: &WorldInstance, template: u32, xyz: [f32; 3]) -> NpcRef {
+    let npc = super::npc::manager::create(server, 0, template).expect("NPC template");
+    {
+        let mut data = npc.data();
+        data.unit.transform.set_xyz(xyz[0], xyz[1], xyz[2]);
+        data.unit.transform.zone_id = ZONE;
+    }
+    crate::systems::ai::hooks::spawn_positioned(server, &npc);
+    world.spawn(&npc, &server.view_ctx());
+    crate::systems::ai::hooks::spawned(server, &npc, "");
+    npc
+}
+
+/// A4: in Hadir (as in Sharpwind) incidental aggro help stays near the pull: a skeleton serf
+/// within its 15 m help distance but 5 m above the fight does not join. One on the floor of
+/// the fight does.
+#[tokio::test(start_paused = true)]
+#[ignore = "needs AAEMU_COMPACT_DB (read-only 1.2 compact.sqlite3)"]
+async fn real_data_hadir_aggro_help_stays_near_the_pull() {
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let (server, world) = super::burntcastle_dungeon_tests::real_encounter_server(&db, WORLD, ZONE);
+    let player = place_player(&server, &world, 1, 720.0, 582.0, 136.8);
+    let victim = WorldObject::from(&player);
+    let leader = place_npc(&server, &world, 9473, [721.0, 582.0, 136.8]);
+    let ally = place_npc(&server, &world, 9472, [726.0, 582.0, 136.8]);
+    let upstairs = place_npc(&server, &world, 9472, [726.0, 582.0, 141.8]);
+    let has_aggro = |npc: &NpcRef| {
+        npc.data()
+            .unit
+            .skill_state
+            .aggro_table
+            .contains_key(&victim.obj_id())
+    };
+    crate::systems::ai::manager::run_now(&server, leader.obj_id, |context| {
+        crate::systems::ai::behaviors::update_aggro_help(context, &victim, 200.0)
+    })
+    .unwrap();
+    assert!(has_aggro(&ally), "the nearby skeleton joins");
+    assert!(!has_aggro(&upstairs), "the skeleton 5 m above stays idle");
 }

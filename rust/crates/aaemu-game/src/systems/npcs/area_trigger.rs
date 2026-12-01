@@ -314,6 +314,10 @@ pub struct AreaTrigger {
     pub inside_buff_id: Option<u32>,
     /// A contact effect lasts for its buff template's duration after leaving the shape.
     pub contact_buff: bool,
+    /// A contact buff that expired is applied again while the unit is still inside. Without
+    /// it a contact buff hits once per entry (and again on the next trigger the doodad's
+    /// phase cycle creates).
+    pub reapply_while_inside: bool,
     /// A water hazard only affects units below the surface of an actual pool.
     pub requires_submersion: bool,
     /// `EffectsPerBuff` (buff id → effect template ids).
@@ -540,9 +544,13 @@ impl AreaTrigger {
             .filter(|n| old.iter().all(|o| !std::ptr::eq(o.core(), n.core())))
             .cloned()
             .collect();
-        // A short contact debuff can expire while a unit remains in a fire jet.
-        // Reapply after expiry without resetting the buff's damage tick.
-        let entering = if self.contact_buff { &current } else { &new };
+        // A contact debuff that expires while a unit remains inside is reapplied only for
+        // the triggers that ask for it. The others act on entry.
+        let entering = if self.contact_buff && self.reapply_while_inside {
+            &current
+        } else {
+            &new
+        };
         for unit in entering {
             self.on_enter(server, unit);
             debug!(
@@ -579,7 +587,7 @@ impl AreaTrigger {
     }
 
     /// `ApplyEffects()`. A trigger without an inside buff applies the effects stored under key
-    /// 0 (the beneficial buffs of an effect-only `DoodadFuncClout`; the C# applied nothing).
+    /// 0 using the same relation and effect dispatch as a trigger with an inside buff.
     fn apply_effects(&self, server: &GameServer) {
         let Some(caster) = &self.caster else {
             return;
@@ -1198,9 +1206,8 @@ mod tests {
         }
     }
 
-    /// An effect-only `DoodadFuncClout` (Lake Bubbles 4336: clout 997, no buff, effect 17315 =
-    /// BuffEffect of Air Bubble 3036) keeps only its Good buffs, and its trigger applies them
-    /// to a player inside on its tick; a Bad buff of the same clout is not applied.
+    /// A clout restricted to Good buffs can still apply them through key 0. Use Lake Bubbles
+    /// 4336 (clout 997, effect 17315 applies Air Bubble 3036) and a synthetic Bad buff.
     #[tokio::test]
     async fn effect_only_clout_applies_its_good_buffs() {
         use crate::data::skills::{BuffKind, BuffTemplate as DataBuff};

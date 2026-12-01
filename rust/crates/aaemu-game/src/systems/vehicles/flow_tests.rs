@@ -70,6 +70,9 @@ mod move_guard_flow_tests;
 #[path = "pr38_regression_tests.rs"]
 mod pr38_regression_tests;
 
+#[path = "rider_death_resurrect_tests.rs"]
+mod rider_death_resurrect_tests;
+
 #[path = "rider_heading_tests.rs"]
 mod rider_heading_tests;
 

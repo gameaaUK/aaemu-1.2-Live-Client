@@ -50,10 +50,13 @@ pub mod sus;
 pub mod tasks;
 pub mod tick;
 pub mod timed_rewards;
+pub mod watchdog;
 pub mod webapi;
 
 #[cfg(test)]
 mod manager_tests;
+#[cfg(test)]
+mod watchdog_tests;
 
 use std::sync::Arc;
 

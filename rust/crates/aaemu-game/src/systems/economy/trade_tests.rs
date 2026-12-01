@@ -1535,3 +1535,52 @@ async fn the_periodic_check_cancels_a_trade_whose_partner_disappeared() {
     assert!(w.b.drain().is_empty());
     assert!(w.server.systems.economy.trade.trades().is_empty());
 }
+
+#[tokio::test]
+async fn right_click_putup_with_amount_zero_offers_and_trades_the_whole_stack() {
+    // The retail client's bag right-click sends `CSPutupTradeItem` with amount 0
+    // (`X2Trade:PutupTradeItem(bagIdx, 0)`, `Trade_PutupItem` 0x50ebc0); that is the whole stack.
+    let mut w = world();
+    let pa = w.pa.clone();
+    let pb = w.pb.clone();
+    let id = give(&w, &pa, slot_type::INVENTORY, STACK, 5, 3);
+    start(&mut w);
+    w.a.drain();
+    w.b.drain();
+
+    let item = item_at(&pa, 2, 3).unwrap();
+    putup_item(&mut w, 0, 2, 3, 0);
+    assert_eq!(
+        w.a.drain(),
+        vec![(sc::SCTradeItemPutupPacket, vec![2, 3, 5, 0, 0, 0])]
+    );
+    assert_eq!(
+        w.b.drain(),
+        vec![(sc::SCOtherTradeItemPutupPacket, body_of(&item))]
+    );
+    assert_eq!(
+        w.server.systems.economy.trade.trades()[0].owner_items,
+        vec![(id, 5)]
+    );
+
+    lock(&mut w, 0, true);
+    lock(&mut w, 1, true);
+    ok(&mut w, 0);
+    ok(&mut w, 1);
+    assert!(item_at(&pa, 2, 3).is_none(), "alice gave the whole stack");
+    let got = Inv::of(&pb)
+        .item_at(slot_type::INVENTORY, 0)
+        .expect("bob has the stack");
+    assert_eq!(got.count, 5);
+
+    // A negative amount is still refused.
+    w.a.drain();
+    w.b.drain();
+    give(&w, &pa, slot_type::INVENTORY, STACK, 2, 4);
+    start(&mut w);
+    w.a.drain();
+    w.b.drain();
+    putup_item(&mut w, 0, 2, 4, -1);
+    assert_eq!(w.a.drain(), vec![canceled(0, true)]);
+    assert_eq!(w.b.drain(), vec![canceled(0, false)]);
+}

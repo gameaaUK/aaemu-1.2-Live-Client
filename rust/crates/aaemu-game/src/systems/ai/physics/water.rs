@@ -16,6 +16,8 @@ use std::time::Instant;
 use crate::data::client_files::ClientFileManager;
 use crate::data::world_templates::CELL_SIZE;
 use crate::systems::ai::numerics::Vec3Ext;
+use crate::systems::instances::encounters::howling_abyss;
+use crate::systems::instances::encounters::registry as encounters;
 use crate::systems::npcs::heightmap::WorldHeightmap;
 use crate::systems::skills::controllers::Vec3;
 
@@ -436,10 +438,14 @@ struct Inner {
     index: HashMap<(i32, i32), Vec<u32>>,
     ingested_cells: HashSet<(i32, i32)>,
     calleil_level: Option<(u32, LevelChange)>,
+    phase_levels: HashMap<u32, LevelChange>,
 }
 
 impl Inner {
     fn surface_offset(&self, area: u32) -> f32 {
+        if let Some(change) = self.phase_levels.get(&area) {
+            return change.offset();
+        }
         self.calleil_level
             .as_ref()
             .filter(|(id, _)| *id == area)
@@ -517,11 +523,52 @@ impl WaterBodies {
         inner.index.clear();
         inner.ingested_cells.clear();
         inner.calleil_level = None;
+        inner.phase_levels.clear();
     }
 
     /// Adds an area (tests / tools; `Areas.Add` + `RebuildSpatialIndex`).
     pub fn add(&self, area: WaterBodyArea) {
         Self::add_area(&mut self.lock(), area);
+    }
+
+    /// Inferred from the signed 1.2 WaterVolume rows and the paired positive/negative changes.
+    /// Apply the delta to the nearest authored surface covering the doodad's position.
+    pub(crate) fn shift_phase_surface(&self, anchor: Vec3, delta: f32, duration: f32) {
+        if delta == 0.0 || !delta.is_finite() || !duration.is_finite() {
+            return;
+        }
+        let mut inner = self.lock();
+        let cell = (
+            (anchor.x / SPATIAL_CELL_SIZE).floor() as i32,
+            (anchor.y / SPATIAL_CELL_SIZE).floor() as i32,
+        );
+        let Some(ids) = inner.index.get(&cell) else {
+            return;
+        };
+        let Some((id, from, _)) = ids
+            .iter()
+            .filter_map(|&id| {
+                let area = &inner.areas[id as usize];
+                if !area.bounding_box.contains(anchor.x, anchor.y) {
+                    return None;
+                }
+                let (surface, _) = area.get_surface(anchor)?;
+                let from = inner.surface_offset(id);
+                Some((id, from, (surface.z + from - anchor.z).abs()))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+        else {
+            return;
+        };
+        inner.phase_levels.insert(
+            id,
+            LevelChange {
+                from,
+                to: from + delta,
+                duration,
+                start: Instant::now(),
+            },
+        );
     }
 
     /// Raise or lower the chamber's server-side surface over the authored phase duration.
@@ -530,27 +577,7 @@ impl WaterBodies {
         let (id, from) = if let Some((id, change)) = &inner.calleil_level {
             (*id, change.offset())
         } else {
-            // r208022 boss02_watervolume_01 is relative to the doodad, not in the cell octree.
-            let (sin, cos) = (yaw + std::f32::consts::PI).sin_cos();
-            let mut area =
-                WaterBodyArea::new("Calleil's water chamber", WaterBodyAreaType::Polygon);
-            area.depth = 13.0;
-            area.points = [
-                (0.0, 0.0, 0.0),
-                (-13.796, 38.706, 0.244),
-                (-50.568, 22.119, 0.152),
-                (-36.012, -14.010, 0.030),
-                (0.0, 0.0, 0.0),
-            ]
-            .map(|(x, y, z)| {
-                Vec3::new(
-                    anchor.x + x * cos - y * sin,
-                    anchor.y + x * sin + y * cos,
-                    anchor.z + z - 0.9564,
-                )
-            })
-            .to_vec();
-            area.update_bounds();
+            let area = howling_abyss::calleil_chamber(anchor, yaw);
             let id = inner.areas.len() as u32;
             Self::add_area(&mut inner, area);
             (id, 0.0)
@@ -830,15 +857,12 @@ impl WaterBodies {
         template_name: &str,
         template_ocean_level: f32,
     ) {
-        let cradle = template_name == "instance_cradle_of_destruction";
-        let has_indoor_pools = cradle || template_name == "instance_sal_temple";
+        let cells = encounters::water_cells(template_name);
+        let has_indoor_pools = cells.indoor_pools;
         // The Howling Abyss pools are small river sectors beside dry passages.
-        let river_sectors = matches!(
-            template_name,
-            "instance_howling_abyss" | "instance_howling_abyss_2"
-        );
+        let river_sectors = cells.river_sectors;
         // The level boat spawns before the first player enters and loads the cell.
-        if cradle && !hm.is_cell_loaded(0, 0) {
+        if cells.preload_origin && !hm.is_cell_loaded(0, 0) {
             let _ = hm.get_height(files, 0.0, 0.0);
         }
         let loaded = hm.loaded_cell_count();

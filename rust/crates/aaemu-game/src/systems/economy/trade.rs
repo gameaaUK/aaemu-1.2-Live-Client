@@ -636,7 +636,14 @@ pub fn on_player_teleported(server: &GameServer, player: &PlayerRef) {
 }
 
 /// `TradeManager.AddItem(character, slotType, slot, amount)`. Only `amount` units are traded:
-/// a larger stack is split when the trade is made (the C# moved the whole item).
+/// a larger stack is split when the trade is made. `amount == 0` offers the whole stack.
+///
+/// Amount 0 is what the retail r208022 client sends for a bag right-click. The stock UI calls
+/// `X2Trade:PutupTradeItem(bagIdx, 0)`: `inventory/sort_bag.alb` `PreUseSlot` calls
+/// `logic/trade.alb` `PutupTradeItem`, which passes no amount. `X2Trade_PutupTradeItem` (`0x4c41b0`)
+/// passes the 0 on unchanged. `Trade_PutupItem` (`0x50ebc0`) refuses only `stack < amount`, so
+/// `CSPutupTradeItem` goes out with 0. A drag sends the cursor's picked amount instead
+/// (`X2Cursor:GetCursorPickedBagItemAmount`).
 pub fn add_item(server: &GameServer, character: &PlayerRef, st: u8, slot: u8, amount: i32) {
     let mut trades = manager(server).lock();
     let trade_id = get_trade_id(&trades, character.obj_id);
@@ -653,6 +660,8 @@ pub fn add_item(server: &GameServer, character: &PlayerRef, st: u8, slot: u8, am
     }
     // C#: `item.Count` throws on an empty slot.
     let Some(item) = item else { return };
+    // Bag right-click: the retail client sends 0 for "the whole stack" (see the doc comment).
+    let amount = if amount == 0 { item.count } else { amount };
     if amount <= 0 || item.count < amount {
         cancel_locked(
             server,

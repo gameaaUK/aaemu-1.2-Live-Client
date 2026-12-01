@@ -14,6 +14,8 @@ use crate::data::world_data::Portal;
 use crate::models::npc::Npc;
 use crate::models::transform::{PositionAndRotation, Transform};
 use crate::server::GameServer;
+use crate::systems::instances::encounters::hooks as encounter_hooks;
+use crate::systems::instances::encounters::registry as encounters;
 use crate::systems::skills::data::{EffectKind, EffectTemplate};
 use crate::systems::skills::effects::special::movement::{add_distance_to_front_deg, deg_to_rad};
 use crate::systems::skills::effects::EffectArgs;
@@ -609,6 +611,8 @@ pub(crate) fn interaction_effect(
         Target::Obj(o) => Some(o.clone()),
         Target::Pos(_) => None,
     };
+    let doodad = target.as_ref().and_then(WorldObject::as_doodad);
+    let phase_before = doodad.map_or(0, |doodad| doodad.data().func_group_id);
     if let Some(skill) = args.source.skill() {
         // `MagicalEnchant` reads the `SkillItem` caster (the lunastone) and the
         // `SkillCastItemTarget` (the item to enchant); the other classes ignore them.
@@ -664,15 +668,23 @@ pub(crate) fn interaction_effect(
     if character.data().skill_char.skill_cancelled {
         return;
     }
-    if let Some(d) = target.as_ref().and_then(WorldObject::as_doodad) {
-        let template_id = d.data().template_id;
-        crate::systems::quests::events::on_doodad_interaction(
-            server,
-            character,
-            character,
-            template_id,
-        );
-    }
+    let (template_id, phase) = doodad.map_or((0, 0), |doodad| {
+        let d = doodad.data();
+        let entered_phase = if d.func_group_id != phase_before {
+            d.func_group_id
+        } else {
+            0
+        };
+        (d.template_id, entered_phase)
+    });
+    crate::systems::quests::events::on_world_interaction(
+        server,
+        character,
+        character,
+        template_id,
+        world_interaction,
+        phase,
+    );
 }
 
 /// `SpawnEffect.Apply` (the NPC owner type; slaves are the vehicles subsystem's).
@@ -759,13 +771,7 @@ fn spawn_effect(
     // self-despawn skill. The egg vanishes immediately after this effect.
     // Calleil's lightning elementals (21116-21118, 20106-20108) have the same idle
     // KillNpcWithoutCorpse skill (21114, 20111). Their summon is cast by the boss itself.
-    let encounter_boss = match e.sub_type {
-        11273 => Some(11265),
-        12959 => Some(12762),
-        12384 => Some(11201),
-        12912 => Some(12759),
-        _ => None,
-    };
+    let encounter_boss = encounters::summon_boss(e.sub_type);
     if let Some(boss_id) = encounter_boss {
         let boss_target = world.around(caster, |unit| {
             unit.as_npc()
@@ -1020,15 +1026,11 @@ fn npc_spawner_spawn_effect(
         return;
     }
     let world_id = caster.transform().world_id;
-    let caster_template = caster.as_npc().map_or(0, |n| n.data().unit.template_id);
-    let encounter_add = match caster_template {
-        8962 => e.use_summoner_aggro_target && (46629..=46656).contains(&e.spawner_id),
-        11265 | 12762 => e.use_summoner_aggro_target,
-        11201 => matches!(e.spawner_id, 102334 | 102337 | 102340..=102342),
-        12759 => matches!(e.spawner_id, 110540..=110541 | 110544..=110545 | 110548),
-        _ => false,
-    };
-    let wave_target = encounter_add
+    let inherit_target = e.use_summoner_aggro_target
+        || caster.as_npc().is_some_and(|npc| {
+            encounters::forces_spawner_aggro(npc.data().unit.template_id, e.spawner_id)
+        });
+    let summoner_target = inherit_target
         .then(|| npc_aggro_target(server, &world, caster))
         .flatten();
     for spawner in spawners {
@@ -1050,23 +1052,27 @@ fn npc_spawner_spawn_effect(
         if let Some(s) = server.systems.npcs.spawns.npc_spawner_of(npc.obj_id) {
             s.set_respawn_time(0);
         }
-        if let Some(victim) = &wave_target {
-            // These encounter adds join an active fight even with a zero lifetime.
+        if let Some(victim) = &summoner_target {
             for summoned in &spawned {
                 crate::systems::ai::hooks::engage(server, summoned, victim);
             }
-        } else if e.use_summoner_aggro_target && e.life_time != 0.0 {
+        } else if e.use_summoner_aggro_target && caster.as_player().is_some() {
+            // A player summoner has no aggro table. The 16 item skills that reach this path
+            // (quest summons such as 21684 / 23291) aim the add at the player's NPC target, or
+            // else at the player, as before.
             let victim = match &args.target {
                 Target::Obj(o) if o.as_npc().is_some() => o,
                 _ => caster,
             };
-            crate::systems::skills::combat::add_unit_aggro(
-                server,
-                &WorldObject::from(&npc),
-                crate::systems::skills::state::AggroKind::Damage,
-                victim,
-                1,
-            );
+            for summoned in &spawned {
+                crate::systems::skills::combat::add_unit_aggro(
+                    server,
+                    &WorldObject::from(summoned),
+                    crate::systems::skills::state::AggroKind::Damage,
+                    victim,
+                    1,
+                );
+            }
         }
         if e.life_time > 0.0 {
             super::npc::spawner::schedule_npc_do_despawn(server, &npc, e.life_time);
@@ -1083,7 +1089,7 @@ fn npc_spawner_spawn_effect(
     }
 }
 
-fn npc_aggro_target(
+pub(crate) fn npc_aggro_target(
     server: &GameServer,
     world: &crate::world::WorldInstance,
     caster: &WorldObject,
@@ -1244,26 +1250,8 @@ fn spawn_gimmick_effect(
         ang_vel_y: e.ang_vel[1],
         ang_vel_z: e.ang_vel[2],
     };
-    // Sorvell's high-health barrel is a self-cast. Its fixed eight-meter
-    // offset has no relation to where he's fighting. Use his current victim
-    // for that cast and the selected victim for the low-health barrage.
-    if e.gimmick_id == super::gimmick::manager::SORVELL_BARREL_TEMPLATE_ID
-        && caster
-            .as_npc()
-            .is_some_and(|n| n.data().unit.template_id == 8960)
-    {
-        let target = args
-            .target
-            .as_obj()
-            .filter(|o| o.obj_id() != caster.obj_id() && o.is_unit())
-            .cloned()
-            .or_else(|| npc_aggro_target(server, &world, caster));
-        if let Some(target) = target {
-            params.target_position = Some(world.world_pos_rot(&target));
-            params.offset_from_source = false;
-            params.offset_x = 0.0;
-            params.offset_y = 0.0;
-        }
+    for encounter in encounter_hooks::all() {
+        encounter.gimmick_spawn_target(server, e, args, caster, &world, &mut params);
     }
     super::gimmick::manager::spawn_from_effect(server, &world, &params, caster);
 }

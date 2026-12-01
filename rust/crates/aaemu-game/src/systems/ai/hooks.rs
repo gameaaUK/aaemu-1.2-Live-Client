@@ -12,6 +12,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::server::GameServer;
+use crate::systems::instances::encounters::registry as encounters;
 use crate::systems::skills::state::AggroKind;
 use crate::world::{NpcRef, PlayerRef, WorldObject};
 
@@ -164,7 +165,7 @@ pub fn spawned(server: &GameServer, npc: &NpcRef, follow_path: &str) {
     let template_id = npc.data().unit.template_id;
     post(server, npc.obj_id, move |c| {
         c.ai.has_simulation = true;
-        if matches!(template_id, 12014 | 12188) {
+        if encounters::runs_spawn_events_on_spawn(template_id) {
             super::npc_events::on_spawn(c);
         }
         if !path.trim().is_empty() && !c.load_ai_path_points(&path, false) {
@@ -266,6 +267,7 @@ pub fn spawn_spyglass(
         related_ids: None,
         family_id: 0,
         respawn_doodad_template_id: 0,
+        initial_func_group_id: 0,
     };
     let spawner = Arc::new(DoodadSpawner::new(def, Some(t.instance_id)));
     spawner.spawn(server, 0);
@@ -344,16 +346,18 @@ pub fn npc_control_effect(
                 return;
             }
             let mut queued = cmds.clone();
-            if e.param_int == 103 && target.data().unit.template_id == 10518 {
+            if let Some(skill_id) =
+                encounters::appended_intro_skill(e.param_int, || target.data().unit.template_id)
+            {
                 // Command set 103 uses the low-health staging actor for its opening lines.
                 // Finish with its authored vanish skill once the combat boss has appeared.
-                queued.push(super::params::AiCommands {
-                    id: 0,
-                    cmd_set_id: e.param_int,
-                    cmd_id: AiCommandCategory::UseSkill,
-                    param1: 17196,
-                    param2: String::new(),
-                });
+                queued.push(super::params::AiCommands::new(
+                    0,
+                    e.param_int,
+                    AiCommandCategory::UseSkill,
+                    skill_id,
+                    "",
+                ));
             }
             post(server, target.obj_id, move |c| {
                 c.enqueue_ai_commands(&queued, false)
@@ -542,6 +546,7 @@ impl crate::systems::services::commands::sub::AStarHooks for AiAStarHooks {
             related_ids: None,
             family_id: 0,
             respawn_doodad_template_id: 0,
+            initial_func_group_id: 0,
         };
         let spawner = Arc::new(DoodadSpawner::new(def, Some(t.instance_id)));
         // Spawn(0, 0, ownerObjId)

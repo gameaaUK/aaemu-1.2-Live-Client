@@ -407,20 +407,26 @@ and `battlefield_end_awards_bonus_honor` are the no-modifier regressions.
 #### Delayed `DisturbCasting` / `SCCastingDelayed` (2026-11-05)
 
 `systems::skills`: 1.2 packet `SCCastingDelayed` 0x0a6 (S->C, reader `FUN_397ca570`,
-`D:/aa-re/client12/out-x2game/x2game.dll.c`): `u16 skillId (0x40) ; u16 plotId (0x40) ; u32
-delay (0x3c)`. The client handler `FUN_391d5d70` calls `FUN_39395760(skillId, delay)` (adds the
-delay to the running cast of that skill id and rescales its animation) or
-`FUN_3938c520(plotId, delay)` (the same for a plot cast). Special effect 5 (`DisturbCasting`)
+`D:/aa-re/client12/out-x2game/x2game.dll.c`): `u16 tl (0x40) ; u16 plotTl (0x40) ; u32
+delay (0x3c)`. **Corrected 2026-11-23 (skill-audit cast #1):** both ids are *timeline* ids, not
+skill or plot template ids. The client handler (r208022 `0x1e5d70`) passes the first to
+`0x3a5760`, which looks up the active direct-cast timeline (the same lookup `OnSkillEnded` uses at
+`0x3a7ff0`) and extends its entry, and the second to `0x39c520`, which looks up the plot timeline.
+Zero leaves that timeline untouched. Special effect 5 (`DisturbCasting`)
 has `value1` chance % and `value2` delay ms: 22 of its 24 rows have delay 0; the delayed rows
 are 997 (10 %, 1000), 11220 (100 %, 100) and 14687 (100 %, 10). Joining `skill_effects ->
 effects.actual_id -> special_effects`, only skill 12390 Low Kick reaches a delayed row (skill
 effect 5134 -> effects 5134 -> special 997).
 
-Rule now implemented: `delay > 0` and the victim runs a direct `Cast` task -> the task's
+Rule now implemented: `delay > 0`, the victim runs a direct `Cast` task and its skill has
+`skills.casting_delayable` (2,981 delayable vs 3,896 non-delayable timed 1.2 skills; skill-audit
+cast #7) -> the task's
 pending wait (`SkillTaskSlot.extend_ms`) grows by the delay; the armed cast timer takes it
 under the slot lock and re-arms instead of completing, so the cast ends `delay` ms later.
-`SCCastingDelayed { skillId, 0, delay }` goes to the victim. `delay == 0` keeps the immediate
-interrupt. **Deviation from C#:** the C# `DisturbCasting` only cancelled the plot and never
+`SCCastingDelayed { tl, 0, delay }` (the cast's timeline) goes to the victim. A non-delayable cast
+keeps its original timer and gets no packet. `delay == 0` keeps the immediate interrupt. A
+scheduled channel or plot interrupt is bound to the task or plot instance it was aimed at, so it
+cannot hit a successor cast. **Deviation from C#:** the C# `DisturbCasting` only cancelled the plot and never
 sent `SCCastingDelayed`; the delayed interrupt this replaces was Rust-only
 (`git show a2ab80abd^:AAEmu.Game/Models/Game/Skills/Effects/SpecialEffects/DisturbCasting.cs`).
 
@@ -1355,6 +1361,7 @@ These are server-side changes to the C# behavior and preserve the client packet 
 | Packets: `CSInstanceLoaded`, `CSUnknownInstance`, `CSSelectSysInstanceChannel` (0x13d), `CSApplyToInstantGame`, `CSCancelInstantGame`, `CSJoinInstantGame`, `CSEnteredInstantGameWorld`, `CSLeaveInstantGame`; `SCProcessingInstance`, `SCSystemDungeonState`/`SCSystemDungeonChannel` (0x206/0x207), `SCAppliedToInstantGame`, `SCInviteToInstantGame`, `SCInstantGameJoined/Start/End/AddPoint/Kill/Killstreak`, `SCInstantGameRemainTime` (`SCInstantGameUnkPacket` opcode), `SCTowerDefList/Start/End/WaveStart`, `SCSkillCooldownReset`, the unsent `SCRaceCond/SCRacing/SCRacingResult` (see the racing bullet below) | `packets.rs` | done | Byte-exact tests. `SCLoadInstancePacket` is the npcs portal one. See "System-dungeon channel select (WP-X1)". |
 | Doodad funcs `EnterInstance`, `EnterSysInstance`, `ExitIndun`, `RemoveInstance`; skills hooks `leave_instance` (`ExitArchemall`) / `main_world_position` (`Return`); portal `UsePortal` court check | `npcs/doodad/funcs/world.rs`, `skills/ext.rs` (default bodies), `npcs/portal/mod.rs` | done | `DoodadFuncEnterSysInstance.selective` drives the channel list; see "System-dungeon channel select (WP-X1)". |
 | Tower defense runtime, `TowerDefenseAttackerAiCharacter` | `tower_def.rs`, `config.rs`, `scripts/tower_def.rs`, `ai/framework.rs` | extended | Rust adds event start/end, first-wave delay, timed/kill AND/OR progression, NPC controller/summon cleanup preserving normal corpse timers, client lists, GM controls and game-time/war schedules that are derived from the 1.2 data by default (an explicit `Events` list replaces them, `Enabled: false` turns them off). The attacker's C# behavior graph already matches `AiKind::TowerDefenseAttacker`. Unsupported target kinds and absent spawn positions fail preflight; rewards/victory event chains are not added. |
+| Dungeon encounter ids and behaviour (Rust only) | `encounters/` (`registry.rs`, `hooks.rs`, one file per dungeon: `armory.rs`, `palace_cellar.rs`, `hadir.rs`, `sharpwind.rs`, `cradle.rs`, `howling_abyss.rs`; `tests.rs`) | extended | The template, skill, command-set, cinema, clout, buff, controller and plot-event ids that the AI, doodad, gimmick, skill, buff, spawn and physics code treats specially for one dungeon, and the behaviour that goes with them. Engine code asks `encounters::registry` (`walks_scene_routes`, `clout_class`, `plot_ground`, ...) for a lookup, which delegates to the dungeon files; they keep the original id lists and comments under `// ---- keys` (zone, world) and `// ---- tables`. The behaviour runs through the `encounters::hooks::Encounter` trait (no-op defaults), which each dungeon implements under `// ---- hooks` by delegating to the free functions moved there: the Armory portal walk, arena leash, Winters's floor, Earthen Grip and Sorvell's barrel target; the Palace gate routing, Melkina's barrier and Akmit's Roar in the pool; the Sharpwind tornado, the Colossus leash, chase and floor, and the powder keg blast; the Cradle chest check and the 18462 knockback; Calleil's water funcs and chamber polygon. Hooks are picked by `for_zone` (AI, walker floor), `for_world` (character water) or `all()` (id-keyed skill, doodad, gimmick and buff hooks, in the order Armory, Palace Cellar, Hadir, Sharpwind, Cradle, Howling). Steps 1 and 2 of the encounter refactor (2026-11-22) only moved code, with no behaviour change. Truth tables: `instances::encounters::tests`. |
 
 Cross-subsystem: mates are despawned on dungeon entry and `PlayerCanEnter` checks the summoned vehicle (`systems::vehicles`); dungeon entry items use the economy's checked `EconomyBridge::bag_consume_item`; the permanent `Character.SetFaction` updates the owned houses (`SocialHooks::update_owned_housing_faction`, housing). Battlefield corps factions are temporary and skip every side effect (see the RPA-09 deviation below).
 
@@ -3990,11 +3997,12 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
     and NPC templates in the 1.2 data. The positions come from the shipped
     spawn file. The real-data readiness test checks all 36 IDs and the Yaksa
     population against the live event definitions.
-  * **AI settling cancelled the wave plot.** The rift summoners (`AiKind::Flytrap`, ai file 18) cast their wave plot as their `OnSpawn` skill (every 2 s, 25 tickets, `SpawnEffect` of the wave monsters). The AI walks `Spawning` -> `RunCommandSet` -> `Idle` -> `HoldPosition` within that time and the C# `Idle`/`HoldPosition` `Enter` call `InterruptSkills` (the Rust behaviors mirror them), which cancels the plot before the first tick. `ai/behaviors.rs` `interrupt_unless_event_controller` skips the interrupt for NPCs the running event owns (`tower_def::owns_npc`); every other NPC is interrupted as before.
+  * **AI settling cancelled the wave plot.** The rift summoners (`AiKind::Flytrap`, ai file 18) cast their wave plot as their `OnSpawn` skill (every 2 s, 25 tickets, `SpawnEffect` of the wave monsters). The AI walks `Spawning` -> `RunCommandSet` -> `Idle` -> `HoldPosition` within that time and the C# `Idle`/`HoldPosition` `Enter` call `InterruptSkills`, which cancels the plot before the first tick. Settling now interrupts only skills chosen by AI behavior, which lets the authored `OnSpawn` plots finish.
   * **`SpawnEffect` at a plot location.** The plots place the wave monsters through a plot `Location` target (`PlotTargetUpdateMethod` RandomArea, 15 m ring, 500 m above the landing point). The C# spawner reads the target's transform; the Rust bridge used the caster as stand-in for a position target, so the monsters appeared on the summoner. `npcs/bridges.rs` `spawn_effect` now spawns at the position (`SpawnManager::get_npc_spawner_at_pos`), on the ground below it for non-flying templates (`ground_level_for`).
   * **Rift flight speed.** `Data/Path/razlomPPZden1-3.path` (the rifts' fly-in, ai 17) had no `Speed` action, so the path walker used the 1.0 m/s default and a rift needed 14+ minutes for its ~800 m although the first wave starts after 170 s (`tower_defs.first_wave_after`). The three files now start with `Speed|x|y|z|5` (same x/y/z as the first point): about 155-165 s, so the target reaches its stand before wave 1. The retail speed is not in the data; 5 m/s is derived from path length / `first_wave_after`.
   * **`NpcGroup` wave spawners** (definitions 8, 28, 29, 31, 32, and 14 whose group has no positions: `npc_spawner_npcs.member_type = 'NpcGroup'`). The C# `SpawnNpcGroup` is `SpawnNpc` (the group id used as NPC template id), so nothing spawned; the spawn JSON has no group entry either, it lists every member of the group (one entry each, duplicates included) at the group's spawn site, which would have made the members permanent world NPCs. The loader (`SpawnManager::resolve_tower_groups`, data in `TowerDefData.{groups,spawner_groups,group_npcs}`) holds those entries back, treats a position whose entries are exactly an `npc_group_members` set as a group site, and registers one event spawner per member at site + `formation_offset` (rotated by the site yaw). Entries that complete no group are released as ordinary spawns (none in the shipped data). Group 143 (spawner 14344, definition 14) has no entries.
   * **Victory follow-ups.** A definition whose `kill_npc_id` is a wave kill target of another definition (19 -> relic 13661, 20 -> relic 13647, both kill targets of wave 105 of the Golden Plains War 18; the other definitions use `kill_npc_id` to end their own event) is a follow-up: the death of that NPC in the running wave (kill count met) starts it in the same world, zone group and zone, the scheduler never starts it by clock, and the same NPC does not end it. Nothing else of a reward is synthesized (the C# had no tower defense runtime at all).
+  * **Clock and notice scope (2026-11-23).** Timed crossings use the cached game day to detect midnight. Clock sets and discontinuous clock jumps re-baseline the scheduler. Start, wave and end notices are scoped to the event zone group within its world. Zone-group entry replays the active start and wave after a short loading delay. The active event list remains world-wide.
   * **Default open-world schedule (2026-11-09).** The shipped `Configurations/Dungeons.json` has no `TowerDefense` section, so neither the C# nor the old Rust runtime ever started the 1.2 open-world events. `Dungeons.TowerDefense.Enabled` now defaults to `true`; with no explicit `Events` list, `tower_def::default_events` derives the schedule from the data: every open `conflict_zones` row with a `war_tower_def_id` (group 22 Halcyona -> 18) and the victory follow-ups its waves can start (19, 20), plus every `tower_defs` row with `tod > 0` whose target controller positions stand in an open 1.2 zone (3/13 Cinderstone Moor, 5/15 Ynystere, 12 Hasla, 28/31 Lilyut Hills, 29/32 Tigerspine Mountains). Definitions in a closed zone (6 Sungold Fields, 8/27 Reedwind, 33 Mistmerrow is absent from `tower_defs`) and definitions without authored controller positions (14, 16, 17, 21, 23, 24, 25, 26) are not scheduled; the startup log lists the enabled events and warns about each skipped default. An explicit `Events` list still replaces the derived one and `Enabled: false` turns everything off. Evidence: the NA Sep 2014 - Jan 2015 videos show the Halcyona Golden Plains Battle (war banner, flag stage, relic stage, Haranya victory, 80-minute war; `D:/aaemu-audits/video-evidence/world-events-2014-15-ayin.md` section 1), the Ynystere Crimson Rift (section 2) and Grimghast Rift (section 3) running in the 1.2 era; the 1.2 patch notes list Oblivion Rift / Clockwork Rebellion. Tested by `tower_def_default_events_cover_the_1_2_open_world`, `tower_def_explicit_events_override_defaults_and_disable_empties_them` and `tower_def_default_halcyona_war_starts_and_stops_with_zone_22`; the gated `real_tower_def_event_readiness` pins the twelve default ids and validates each against the shipped compact and main_world spawn data.
   * **Still unavailable (no authored positions or content in the 1.2 data):** 4 (test dungeon: spawner 9880/NPC 8854 and wave NPCs 8842/8840/8841 have no position in any world file, a `DoodadAlmighty` kill target 3499), 14 (caravan escort: spawner 14460 and group 143 have no entries), 16 and 17 (fog-of-war notices: spawners 12271/12272), 21 (no target spawner, no waves), 23 (sun field test, spawner 15446), 24 (abyss entrance, spawner 15363), 25 (generic test spawner template 1), 26 (developer test, spawner 15687 and doodad 7297). Definition 33 (Mistmerrow's conflict) is absent from the compact. `/towerdef list` names the missing spawner for each.
 * systems::instances / world (2026-11-04, destroyed instances): in C# the gimmick, sphere quest, mate and transfer managers, the fish schools and the physics were members of the `WorldInstance` and went away with it. The Rust keeps them in per-instance-id tables, and nothing dropped them when a dungeon was destroyed, so the 50 ms gimmick tick (and the 500 ms sphere tick) kept calling `GetWorld` for the gone instance: `GetWorld: No such World Instance 100` was logged about 17 times a second for 4 hours (160,374 lines) after Sharpwind Mines was destroyed. `ai::gimmick::npc_gimmick` also created the gimmick registry of whatever instance an NPC stood in, even one without gimmicks. **Deviation:** `instances::worlds::remove_world` now ends with `forget_instance`, which drops those tables (gimmicks, spheres, fish schools, mates, transfers, ship physics, collision world); the gimmick and sphere ticks drop a registry whose instance is gone instead of asking for it; `npc_gimmick` and `despawn` only read the registry. `WorldManager::world` (`GetWorld`) counts every miss per instance id (`missing_lookups`) and logs a warning for the first one only (it was an error per call); the counter restarts when the id is created again, and `world_if_exists` is the quiet lookup for periodic walks. Tested by `instances::flow_tests::a_destroyed_dungeon_leaves_nothing_that_asks_for_its_instance`, `a_recycled_instance_id_starts_without_the_old_instances_registries`, `a_lookup_of_a_missing_instance_is_counted_and_logged_once` and (gated by `AAEMU_COMPACT_DB`) `real_dungeon_spawns_load_and_leave_returns_to_main_world`.
@@ -5532,6 +5540,242 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
   supplies the damage source for the injury. Flame jets reapply their short damage
   buff while the player remains in range. The corridor trash and four bosses use
   single-member compact spawners to avoid loading unrelated SPAWN members.
+* systems::npcs / ai (Kroloal Cradle skills and caster AI, 2026-11-22): tester items 2, 19,
+  20, 21 and 22 after #155.
+  - **NPC-summoned origin clouts.** Miasma (18431), Poison Belch (18451, plot 405) and Toxic
+    Globe (18425, plot 397) summon doodads 5115, 5151 and 5929 with `SummonDoodad`. Their
+    clouts 1139, 1151 and 1428 have `use_origin_source`. The C# area trigger casts as the
+    doodad unless the caster is a character. The doodad has no faction, so a Hostile area
+    took every unit, the Putrid Demon included (Miasma's 3884 on the demon). Poison Belch and
+    Toxic Globe have no inside buff. Their damage effects (4065, 4166) are DPS-scaled, so the
+    burst played and did nothing. The Rust port kept only beneficial buffs from such clouts.
+    **Deviation:** `doodad::phase_funcs::npc_origin_clout` covers a `use_origin_source` clout
+    whose caster is the NPC that owns the doodad (`owner_obj_id`, set by the summon). The NPC
+    is the trigger caster, so its relation and its damage source apply. The clout stays at its
+    own doodad. The 4 m lookup around the caster could move a belch from under the victim to
+    a prop beside the demon. A Friendly or Hostile clout of this kind applies all its effects.
+    An Any / Others one keeps only beneficial buffs, because it would take the NPC and its
+    allies. The encounter areas that already have their own rules keep them: the Howling and
+    Hadir hazards, Frozen Zone, the fish schools, the Cellar flame and the Burnt Castle Howl
+    ward (summoned by its marker NPC 10815, it still runs as the doodad). Outside those, the
+    r208022 compact has 101 `use_origin_source` clouts on doodads that NPC skills summon. Of
+    the 48 without an inside buff, 46 are Friendly or Hostile and now apply their damage,
+    heal, debuff and mana-burn effects, such as Lucius's Lightning Cloud (doodad 1231) and the
+    Unstable Healing Tree (1704, heals the summoner's allies). Flame Breath (3025, damage) and
+    Anima Orb (3657, mana) are Any and stay off. The 42 clouts with an inside buff now take
+    their relation from the NPC as well. The 1.2 data gives Poison Belch no debuff. Its
+    description says the damage dealt is reduced, but plot 405 and clout 1151 carry only
+    damage effect 4065.
+  - **Ranged big monsters.** Element Fanatic Blangar (11354, bow 10431, 15 m) and the
+    Maddened Shaman (11370, Flame Cluster 19981, 20 m) use `big_monster_hold_position`. A big
+    monster's combat-skill picks never set the chase range. Since #165 the base-skill fallback
+    does not set it either. `MoveInRange` therefore stopped at `attack_start_range_scale` (0.5
+    m), and the casters came to melee range before every shot. **Deviation:**
+    `big_monster_attack_enter` sets the weapon range from the base skill when that skill is a
+    ranged attack (not skill 2, no weapon range slot, `max_range` above 4 m) and the NPC is
+    not a dungeon boss (`npc_grade_id` 5). This replaces the Sharpwind template list (11110,
+    11111, 11358, 11363, 11582), all of which meet it. The bosses keep closing in: Calleil
+    (21084, 15 m) follows a victim through his north gate and Musperosa round her room. 191
+    of 920 big-monster templates qualify, the Academy Apprentice (19981) among them.
+  Tests: `npcs::cradle_skills_tests` (gated by `AAEMU_COMPACT_DB`:
+  `real_cradle_miasma_spares_the_putrid_demon`, `real_cradle_poison_belch_bursts_on_its_victim`,
+  `real_cradle_toxic_globe_damages_its_target`,
+  `real_cradle_element_fanatic_blangar_keeps_his_bow_range`,
+  `real_cradle_maddened_shaman_casts_from_range`),
+  `doodad::phase::tests::{npc_summoned_origin_clout_casts_as_its_npc_at_its_own_doodad,
+  origin_clout_of_a_doodad_the_npc_did_not_summon_keeps_the_doodad_as_caster}` and
+  `ai::behaviors::tests::big_monster_chase_range_follows_only_a_ranged_base_attack`.
+* Kroloal Cradle events (2026-11-22, tester items 24 and 25). **Metamoze's cut scene:**
+  sphere 1969 at the boss room's entrance casts 19565. Its `NpcControlEffect` (tag 830)
+  runs command set 207 on the invisible NPC 12157: 19566 gives it the 0.5 s buff 4526,
+  whose Timeout trigger casts 19562, and the cinema effect of 19562 reaches the players
+  within 50 m with cinema 52 `id_264_01` (a 22 s scene of Metamoze and Surya in the
+  r208022 world folder `cinemas/id_264_01.xml`). Two gaps stopped it. The set's
+  `Timeout 3` before 19567 removes the NPC ran as 3 ms, so the buff died with its owner
+  before it timed out. Cinema 52 was also only recorded, like a quest cinema, so no
+  `SCPlaySequencePacket` was sent. The set's pause is now seconds and cinema 52 plays for
+  each player the skill reaches, as the Armory and Palace Cellar cues do. **The squad after
+  the kill:** 19236 spawns Kuwon (12185) and
+  two Royal Stormers (12186/12187), whose command sets 234-236 walk route files without a
+  `Speed` point. The C# default of 1 m/s is 55% of the human walk (model 18: 1.8 m/s,
+  `ai_move_speed_walk`), which the client showed as a slow, sliding walk; before #159 the
+  same pace also played the run animation. Their pauses (10, 12.5, 23.5, 27 s) also ran as
+  milliseconds, so the lines and moves ran back to back. The Cradle scene sets (Kuwon's
+  squads in Sprigg's, Siranus's and Metamoze's rooms and Princess Surya: 222-224, 228-230,
+  234-237) now walk at the actor's stance walk speed with the walk flags, and every Cradle
+  set's `Timeout` (207, 222-237, 240, 260, 263) counts seconds. **Inferred:** the walk
+  rather than the run comes from Siranus's room, where the authored pauses (cast times
+  aside) bring the commander and both soldiers to their shared vanish (19652) together at
+  1.8-1.9 m/s. Fractional pauses (6.4, 12.5, 23.5) are truncated to whole seconds because
+  `ai_commands.param1` is read as an integer. Whether every 1.2 `Timeout` row is seconds
+  (some rows read "5 sec") was open. The AI follow-up below replaced the per-set rule
+  with a data rule and keeps the fractions. Tests (gated by
+  `AAEMU_COMPACT_DB`): `npcs::cradle_dungeon_tests::events::{
+  real_data_cradle_metamoze_sphere_plays_the_boss_room_cinema,
+  real_data_cradle_metamoze_squad_walks_its_scene_at_its_own_pace}`.
+* Kroloal Cradle and Howling Abyss AI follow-up (2026-11-22, the combined live passes).
+  - **Command-set pauses (deviation, replaces the per-set list).** The r208022 `ai_commands`
+    has 454 `Timeout` rows in 212 command sets. 453 are 1-60 (19 with a fraction such as
+    6.4, 12.5 or 23.5, and six written as text: "5 sec", "3 sec", "2 sec", "2sec", "10 sec").
+    One is 1500 (set 167, a sphere's Clan Ambusher dialogue line). The C# read every value as
+    milliseconds (`TimeSpan.FromMilliseconds`), so scripted scenes ran their lines back to back.
+    The server listed 20 sets by hand (Armory, Howling Abyss finale, Kroloal Cradle). Calleil's
+    intro (set 281 on Marius 12795, sphere 2186 -> 21448) was not on the list. Its six pauses
+    of 3, 2, 3, 3, 3 and 3 s ran as milliseconds, so the lines 21449-21455 ran within about 7 s
+    in the live pass. The rule is now `params::timeout_ms`: a value below 100 is seconds and a
+    value from 100 is milliseconds. Below 100 ms is shorter than one AI tick, and 100 s or more
+    is longer than any authored pause, so the data has no value in between. 1500 stays 1.5 s,
+    not 25 min. `AiCommands::param1_exact` keeps the fraction that the integer read truncated, so
+    Kuwon's 6.4 s is no longer 6 s. The other 192 sets (399 rows) now pause in seconds as well:
+    quest and event scenes, farmers and patrols with pauses between routes. **Inferred:** the unit
+    comes from the data alone (text rows and fractions), with no 1.2 server evidence.
+  - **Speed modifiers (deviation, C# bug fixed).** Every AI movement takes its pace from
+    `NpcAi.GetRealMovementSpeed`, which already multiplies by `MoveSpeedMul`. `Npc.MoveTowards`
+    multiplied by it again, so an NPC moved at the square of its modifier. The Sprigg squad casts
+    19652 "Hidden Suicide Team" before its last leg. That skill gives buff 4566 Stealth (20 s,
+    MoveSpeedMul -300), so the leg should be 1.8 x 0.7 = 1.26 m/s. Live it was about
+    0.8-0.9 m/s (1.8 x 0.7 x 0.7 = 0.88). `npc::move_towards` no longer applies the modifier.
+    The ledge probe of the chase and the Sharpwind vortex (12014) take the same single step. This
+    affects every NPC under one of the 533 MoveSpeedMul buffs (332 slows, 199 hastes): slows and
+    hastes now apply once. The spawner path simulation already applied it once.
+  - **Not changed, as authored.** The Academy Test Subject (11284, AI param 1836) casts 18409
+    (cooldown 30 s, skillDelay 8, plot 398). Two `SpawnEffect`s (1539 / 1540, 4 s and 8 s into
+    the plot) summon two Faceless Butchers (11160). They have no life time, do not despawn on
+    the creator's death, and take the summoner's victim. A butcher's InIdle skill 20066
+    (`KillNpcWithoutCorpse` 11160, radius 0, vanish) removes it when its fight ends. No
+    data row limits the number of live summons. Two subjects in the Academy room give about
+    eight butchers per minute while they fight. In the live pass each cast about every 47 s,
+    the cooldown held, and six butchers vanished when the player left. The Putrid Demon by the
+    Academy room (11357 at (813.2, 840.2), yaw 165.9) has the Academy pack's aggression settings:
+    aggressive, attack start 0.5 (5 m), sight 0.8 (12 m), fov 1.0, faction 115 and alertToAttack.
+    `CheckAggression` / `CheckAlert` notice a unit in the front half within 5 / 12 m, or within
+    1.2 / 1.6 m all round. The live player stood 4.3 m east, 104 degrees off its facing, so the
+    demon did not notice it. It has no path, so PR #168's patrol change does not apply.
+  Tests (gated by `AAEMU_COMPACT_DB`): `ai::data::tests::real_compact_db_timeouts_are_scene_pauses`
+  (every row 1-60 s, the single millisecond row, the fractions, the text rows, sets 281 / 282 /
+  207 / 102), `npcs::howling_event_tests::real_howling_calleil_intro_lines_keep_their_pauses`,
+  `npcs::cradle_dungeon_tests::events::real_data_cradle_sprigg_squad_stealth_leg_is_the_walk_slowed_once`,
+  `npcs::cradle_skills_tests::{real_cradle_test_subject_summons_two_butchers_per_cooldown,
+  real_cradle_putrid_demon_notices_a_player_in_front_or_close}`; unit tests
+  `ai::params::tests::timeout_values_below_one_hundred_are_seconds` and
+  `ai::npc::tests::a_speed_modifier_scales_an_ai_step_once`.
+* Kroloal Cradle world follow-up (2026-11-22, tests in `npcs::cradle_dungeon_tests` and
+  `ai::collision::real_data_tests::real_cradle_jets_stand_on_the_floor_and_the_rowboats_in_their_pools`).
+  The placements below are the Cradle editor files of a later client (ArcheAge Returns
+  r575 `game_pak`: `level_design/cells/000_000/doodad.g`, `zone/264/editor/slave.xml`,
+  `npc_spawners.g`), checked against the r208022 data. They replace PR #155's inferred
+  jets, pool hazards and rowboat.
+  - **Fire jets.** The level has 114 jets: 30 of 5246, 37 of 5249 and 47 of 5250, in the
+    tunnel to Bedlam Quarters (41), the passage after the Kitchen of Fearful Tastes (42)
+    and the northern passage (31). Each authored Z is the r208022 collision floor to
+    0.05 m. The inferred jets before the Dreadkiss Sitting Room and both area traps 5271
+    are not in the level and are removed. Two of them sat 1.0 to 1.2 m under the floor.
+    The 1.2 jets do damage: Fire Pillar 3996 ticks fixed fire damage 1500 to 2000.
+    A jet cycles a timer phase (fire_ground, 3/5/7 s) and a flame phase (clout 1182-1184,
+    3/5/7 s, tick 0), then the timer again. Fire Pillar now hits once per entry, as in the
+    C#. A player who stays on the grate is hit again only by the next flame phase, which
+    is a new area trigger. This replaces PR #155's rule, which reapplied the 300 ms buff
+    on every 200 ms area tick. Live, standing on a 5250 then killed an 8896 HP character
+    in about 2 s. The reapply now applies only to Miasma (clout 1139) and the spear windows
+    (1295, 1334, 1336). Their buffs (5 s, 2 s) outlast those clouts, so it never fired.
+    The Cradle pool hazards use inside buffs and are unchanged.
+  - **Pool hazards.** Each pool has its authored clout doodad. Each box top is within 2.5 m
+    of the `visareas.dat` water surface (eight of nine within 1.2 m). 5055 (Toxicity 3813)
+    is in the Dreadkiss pool. 5439 (Cursed
+    Blood 4362) is in the red-water corridor before the stair room and in the stair room
+    with 5889. 5875, 5877, 5878 and 5885 (Poison 4483) are in the stepping-stone pools.
+    5893 (Lava 4683) is in Arkanis's room. The corridor had no hazard before, so its red
+    water did nothing. All four buffs need a submerged unit, so boats and their crews are
+    clear.
+  - **Rowboats.** There are two level boats (template 15): the Dreadkiss pool landing
+    (430.083, 843.409, yaw 87°) and the red-water corridor (550.424, 510.19, yaw -82°).
+    The level Z is the pool floor. A spawner boat now keeps its X/Y and yaw and rides at
+    the water surface plus the summon keel offset (`summon_offset_z`, -0.6 m for this
+    model). Before, the boat kept its authored Z and sat on the landing rock, 0.85 m
+    above the floor, which looked like it was floating.
+  - **Kitchen Putrid Demon.** Level spawner 88939 places 11552, whose compact note is
+    "placed in the Kitchen of Fearful Tastes", with path `AIPath_264_nopeople_496`. The
+    1.2-era 11357 row 0.7 m away was a second demon. It is removed, and 11552 follows
+    that path. It is a 27-point loop in the r208022 zone 264 `areasmission0.bai` (the
+    designer patrol the server already reads for `AIPath_` names).
+  - **Statue room.** Gate 5038 opens after four Moving Stone Statue death skills (SkillHit
+    18263, `act_count` 4). The level has only the four inactive statue spawners that
+    sphere 1546 wakes (88999 to 89002). The five 1.2-era plain 11163 rows started as more
+    statues with the same death skill, so any four of nine kills opened the gate. Those
+    rows are removed.
+* Kroloal Cradle layout follow-up (2026-11-22, tests in `npcs::cradle_dungeon_tests`). The
+  rest of the level differences the world follow-up listed, from the same Returns r575 files,
+  checked against the r208022 compact DB (templates, funcs, phases) and collision.
+  - **Patrols.** 44 of the level's 122 spawners have a designer path. All 44 are in the
+    r208022 zone 264 `areasmission0.bai`, and each path's first point is within 1.6 m of its
+    spawn (Z within 0.4 m). Each now has one start row at the level spawn and yaw with its
+    `FollowPath`. 36 rows were the 1.2-era rows of the same NPC in the same room: 14 Putrid
+    Demons 11357 (with the Kitchen demon 11552, 15 demon patrols), 11 Cinderhorn Boars 11365,
+    4 Broken Toys 12160, 4 Guardian Golems 11164, the Nightmare Waker 11557 and one Academy
+    Apprentice 11156 (the pack spawner 88915). 31 of those rows sat within 30 m of the spawn,
+    mostly along their path. Eight patrols had no row and are added: four boars
+    (92487, 92488, 92494, 98025), three toys (92939, 92940, 92942) and the Venomous Marksman
+    11155 at 88945. The level spawns are on the floor or up to 0.6 m above it.
+    **Inferred:** the row for each spawner is the same NPC's nearest 1.2-era row in its room.
+    Where the level has as many spawners of an NPC as the file has rows, every row is one of
+    them. So three rows moved far: the demon at (637.5, 930.2) became 98023 (92 m), the toy at
+    (153.9, 830.2) became 92943 (77 m) and the demon at (268.1, 842.4) became 94649 (47 m).
+    21 paths are loops. The other 23 end 8.1 to 38.5 m from their start. The route handler
+    walked straight from the last point back to the first, and for `_172` and `_210` that line
+    crosses rock. **Inferred:** a designer path whose ends are more than 5 m apart
+    is walked out and back along its points (`ai::framework::designer_patrol_cycle`). The
+    Armory's two patrols are loops and do not change.
+  - **Mushroom room.** PR #155's two stone gates 5395 are replaced by the level's chain. The
+    five mushrooms 5257 (families 80000 to 80004) feed controller 5406 (80010, AND, 1 s, now
+    at the level spot (813.06, 844.0)). The controller pulses Poison Cloud Gate 6002 (80013),
+    and the gate pulses the two Poison Cloud walls 5545 (south, (789.1, 807.1)) and 6050
+    (north, (787.8, 873.6)), both family 80012. A wall is a `poison_wall` particle with no
+    collision. Its clout 1314 / 1462 gives Poison Cloud 4465, a 200 ms tick of 999999 damage.
+    The gate's start group 15491 has `PulseTrigger(t -> 15657)` and two `RatioChange` rows
+    (5000 -> 15657, 5000 -> 15658). 15657 pulses `t`, which opens 5545 (14252 -> 15493), and
+    15658 pulses `f`, which opens 6050 (15656 -> 15659). Run on entry, the ratio rows moved
+    the gate at spawn, so the walls would never open. **Inferred:** in a group with a
+    `PulseTrigger`, the `RatioChange` rows wait for the trigger. When it fires, one roll over
+    them picks the phase (`phase::pulse_trigger_next_phase`). 15491 is the only 1.2 group
+    with both. So all five mushrooms open one of the two exits, at random. On the r208022
+    collision the room leads on only through a wall, and either wall alone reaches the
+    Carnivore's Egg room (590, 845). Through the north wall the Kitchen is reached too, and
+    through the south wall the north room (690, 930), so the two routes join.
+  - **Secret room.** Boulder 5547 is at the level spot (301.536, 778.214, 184.777) at scale
+    1, not at (302, 758.5) at scale 0.55. Its model (`stone_door_2`, a cave rock about
+    35 x 31 x 51 m) fills the passage north of the room. A walk over the r208022 collision
+    from the passage below reaches the chests without it and does not with it. The level
+    gives the boulder family 80022, and device 5549 "Open Secret Room" (skill 19699, phase
+    14331 `Pulse(t)` to 80022) would break it (14281 -> 14287). The 2014 videos and the
+    tester show the room sealed. **Deviation from the level:** the boulder row has no family,
+    so the device's pulse reaches nothing.
+  - **Stair barriers.** The five Howling Abyss gate traps 5516 (invisible model) are replaced
+    by the level's twelve Impaling Barriers: eight 5423 (timer 1.5 s) and four 5424 (2 s).
+    Five of them stand within 1 m of the old rows. Their pulse (clout 1266 / 1267, 200 ms,
+    fixed physical 1500-2500) roots with Impaled 4351 for 2 s. Like the spears' Injury, the
+    buff now outlasts the pulse (contact buff). Each sits on the r208022 floor to 0.05 m.
+  - **Stepping stones.** The 18 rows of 5880 are replaced by the level's 22: 13 in the west
+    pools, 7 in the Soulscour Bathroom pool and 2 in the Death's Door pool, which had none.
+    A stone's top is 10.87 m above its origin (`stop_rock`). The level stones stand 0.21 to
+    0.76 m above their pool's water. The old Soulscour stones (Z 162.0) were 4 cm under it.
+    Under 14 of the 22 the r208022 collision has no pool floor, so the check is against
+    the water surface.
+  - **Not changed (reported):** the level's Metal Gate 5147 (a Howling Abyss trap) at the
+    5423 spot (684.345, 494.456); the level's Hidden Treasure Chest 5956 where the file
+    places 5550; three 5252 rows near the level's three; Moving Statue's Restricted Attack
+    Area 5950, Lava Runs 5320, Electric Connection 5955 x6, boulder 5569 at (324.3, 865.4),
+    device 5549's 1.8 m offset and the fifth mushroom's 0.4 m offset; patrol-less level
+    spawners with no row (boar 92492, golem 92900); and 1.2-era rows the level does not
+    explain (demon (508.1, 496.3, 191.0), next to the patrol-less level 92901 at Z 181.0; two
+    extra Academy rows; four extra Kitchen pack rows, one at (883, 728.8)).
+  - Tests: CI `cradle_level_patrols_are_placed_once_each_with_their_path`,
+    `cradle_level_gates_boulder_spikes_and_stones_are_the_authored_rows`,
+    `ai::framework::tests::designer_patrol_cycle_walks_an_open_route_back_along_its_points`;
+    gated `real_client_cradle_level_patrols_start_at_their_spawns`,
+    `real_client_cradle_layout_rows_stand_on_the_r208022_floor` (`AAEMU_GAME_PAK`),
+    `real_data_cradle_mushroom_doors_require_all_five_mushrooms` (both rolls),
+    `real_data_cradle_spike_pulse_damages_and_leaves_the_injury` (5423 and 5424),
+    `real_data_cradle_secret_room_boulder_ignores_the_device` (`AAEMU_COMPACT_DB`).
 * systems::npcs (Hadir Farm scripted data, 2026-11-12): the Hadir Farm instance
   (`instance_hadir_farm`, zone 241) now carries the level's scripted spawn data. The 1.2 compact
   has the whole activation chain (the `SphereSkill` spheres 1284/1285/1298-1312/1331/1457/2246 ->
@@ -5558,8 +5802,7 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
   it reached the spawn command. The encounter paths finish before reacting to nearby
   combat. Removed legacy placements overlapping
   the working skeleton, roadside and farm waves. These pack boundaries are inferred from
-  the sphere and spawner coordinates. Entrance packs with inactive 1.2 spawn chains retain
-  their legacy placements.
+  the sphere and spawner coordinates. The entrance area still has legacy plain placements.
   The golem's Slam (2659) runs its lift and fall on the server and sends the victim the
   landing position. Poison puddles (3956) apply their authored damage-over-time buff.
   Velarre's tombstones (3874) run their timed clout effects and attribute the chained
@@ -5583,11 +5826,18 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
   The start-active conformance snapshot (`instance_hadir_farm`) after removing the legacy
   placements is 68 inactive spawner skips, zero cutscene skips and zero plain rows with only
   event spawners.
-  **Open item (reported, not changed):** the 12 event rows for 60909-60911, 61146-61148 and
-  68235-68240 (the sphere 1298/1299 camps via skills 16726/16727) have no 1.2 producer: their
-  `npc_spawner_spawn_effects` rows exist, but the 1.2 `compact.sqlite3` has no `skill_effects`
-  rows for 16726/16727 (the 10.x data has them), so those camps stay dormant until the effect
-  rows exist. The other 74 rows are referenced by 1.2 rows.
+  **Entrance chain audit:** in the 1.2 compact, spheres 1298/1299 cast 16746/16747, applying
+  buffs 2929/2930 to NPC tags 469/496. The 100 ms timeout triggers 1572/1586 use
+  `SpecialEffect` 5352/5454 (type 33, `SkillUse`) to cast 16726/16727 on the trigger NPCs.
+  These skills use plots 276/282. Their `plot_effects` spawn 60909-60911 and 61146-61148,
+  or 68235-68240, respectively, at offsets of 0, 1500, 2250, 2750, 3250 and 3500 ms,
+  then remove trigger NPC 10076 or 10164. Neither wave skill has direct `skill_effects`.
+  On a fresh instance,
+  the trigger NPC's transition into Idle or HoldPosition interrupted the active plot
+  before its second spawn. Those transitions now interrupt only skills chosen by AI behavior.
+  `real_data_hadir_entrance_plots_spawn_both_camps` enters both areas, observes all
+  twelve spawns and checks removal of both trigger NPCs. The overlap between these wave
+  positions and some legacy entrance placements is still provisional.
 * systems::npcs (doodad phase packet, 2026-11-03): the C# `CSChangeDoodadPhasePacket` only
   logged a warning, so a `DoodadFuncBubble` / `DoodadFuncOpenPaper` never advanced the phase. The
   1.2 client sends the packet itself once its own bubble / paper UI finishes, with body
@@ -9720,3 +9970,20 @@ Follow-up of the 2026-11-08 bot combat run (`D:/aaemu-audits/bot-combat-2026-11-
   one-mob cast has no bounce event 119, a two-mob cast bounces onto the other mob; a 250 ms
   stall injected into the leap's flush still leaves the full delay). The stall test fails with
   the dequeue-time base (`damage 170 ms after the leap`).
+
+## An instant SkillUse follow-up runs during a timed cast (Rust only, 2026-11-22)
+
+- `use_skill` refuses a skill with `skill_on_casting` while the caster holds a `Cast` task. The
+  `SkillUse` special effect (33) started its follow-up through the same check, so a buff
+  trigger, plot or doodad chain was dropped whenever its caster was in a timed cast of another
+  skill. Lady Velarre's Bound Soul mark (tombstone clout 852, buff 2586, 100 ms) ends in a
+  Timeout trigger whose `SkillUse` makes her cast 16442, which summons a hostile soul 9808. Her
+  basic attack Hellfire Flower (16020) has a 2 s cast, so the souls were missing when the mark
+  ran out during it.
+- The effect now calls `skill::use_triggered_skill`: an instant follow-up (no cast or channel
+  time) goes through a `Cast` task of another skill. It never takes the caster's task slot
+  (`cast` clears only its own slot), so the cast in progress completes. Follow-ups with a cast or
+  channel time, and every direct use, are refused as before. Channels keep their own rule.
+- Tests: `systems::skills::cast_validation_tests::an_instant_triggered_skill_goes_through_a_timed_cast_in_progress`,
+  `systems::npcs::hadir_dungeon_tests::real_data_hadir_velarre_tombstone_summons_hostile_souls`
+  (the mark times out during a forced 16020 cast; it fails every run without the change).
