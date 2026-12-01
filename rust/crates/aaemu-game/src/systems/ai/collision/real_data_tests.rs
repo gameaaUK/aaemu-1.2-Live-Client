@@ -2049,6 +2049,8 @@ async fn real_howling_flagged_spawn_audit() {
         server.world.remove_world(100);
         server.systems.ai.collision.remove(100);
     }
+}
+
 /// Kroloal Cradle's level fire jets and rowboats against the r208022 collision and indoor
 /// water (`visareas.dat`). Every jet of the level data stands on the floor, which is where
 /// the client draws its grate. Both rowboats are in their pool, and the level boat height
