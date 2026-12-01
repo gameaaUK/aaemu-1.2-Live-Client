@@ -269,6 +269,41 @@ impl TeamManager {
             .cloned()
     }
 
+    /// `Team.GetTeamID(objId)`. Cache-first semantics retained from the hang-#19 work: the
+    /// looting permission hook (`npcs::doodad::permission::use_doodad_permission`) calls it
+    /// while holding the character lock, and a blocking state lock under it was the known
+    /// team/character lock cycle — a contended lock answers 0 (no team this tick) instead of
+    /// ever blocking.
+    pub fn team_of(&self, obj_id: u32) -> u32 {
+        let Ok(st) = self.state.try_lock() else {
+            return 0;
+        };
+        st.teams
+            .values()
+            .find(|t| {
+                t.members
+                    .iter()
+                    .flatten()
+                    .any(|m| m.character.obj_id == obj_id)
+            })
+            .map_or(0, |t| t.id)
+    }
+
+    /// Whether two character ids are in the same RAID (non-party) team. Non-blocking for the
+    /// same reason as `team_of` (it runs inside the looting permission check under the
+    /// character lock); contention answers false — no assistance granted this tick.
+    pub fn is_raid_member(&self, unit: u32, other: u32) -> bool {
+        let Ok(st) = self.state.try_lock() else {
+            return false;
+        };
+        let Some(id) = Self::team_id_by_unit(&st, unit) else {
+            return false;
+        };
+        st.teams
+            .get(&id)
+            .is_some_and(|t| !t.is_party && t.is_member(other))
+    }
+
     /// `GetActiveTeam(teamId)` (a copy; `None` for 0).
     pub fn active_team(&self, team_id: u32) -> Option<Team> {
         if team_id == 0 {
