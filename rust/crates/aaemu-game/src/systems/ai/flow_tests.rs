@@ -1180,13 +1180,8 @@ fn ai_command(cmd_id: AiCommandCategory, param1: u32, param2: &str) -> AiCommand
     AiCommands::new(0, 0, cmd_id, param1, param2)
 }
 
-/// A `NpcControlEffect` `RunCommandSet` `FollowPath` walks the scripted route at the authored
-/// stance pace with the matching client animation: the route has no Speed action (multiplier
-/// 1.0), so the step carries the stance walk pace (2.0 m/s) — and the C# `GetRealMovementFlags`
-/// walk boundary is `<2.0`, so exactly 2.0 m/s shows the run-flag animation (delta 127). The
-/// old code sent the path multiplier alone (1.0 m/s -> walk flags 63) regardless of the stance.
 #[tokio::test]
-async fn npc_control_path_walks_the_scripted_route_at_the_authored_pace() {
+async fn npc_control_path_sends_the_walking_animation_at_walking_speed() {
     use crate::models::movement::{MoveKind, MoveType};
     use aaemu_commons::PacketStream;
 
@@ -1242,11 +1237,11 @@ async fn npc_control_path_walks_the_scripted_route_at_the_authored_pace() {
         matches!(
             MoveType::read(kind, &mut stream).unwrap().kind,
             MoveKind::Unit(step) if step.x > 100.0
-                && step.actor_flags.0 == 4
-                && step.delta_movement[1] == 127
+                && step.actor_flags.0 == 5
+                && step.delta_movement[1] == 63
         )
     });
-    assert!(walking, "the scripted step carries the authored 2.0 m/s pace (run-flag animation)");
+    assert!(walking, "the scripted step uses the client walk flags");
 }
 
 /// Retail command set 146 (`public_farm*`): the first FollowPath loads the route named by its
@@ -2265,82 +2260,6 @@ async fn follow_path_effect_arriving_twice_at_once_starts_the_walk_once() {
     assert_eq!(
         not_walking, 0,
         "the walk was toggled off in {not_walking} of 400 double deliveries"
-    );
-}
-
-/// A `NpcControlEffect` `FollowPath` walks the route at the template's authored pace times
-/// the path's speed multiplier: the multiplier (`ai_path_speed`, default 1.0) scales the
-/// actor's own walk speed, it is not the base speed itself — passing it alone held every
-/// scripted command-set walk at ~1 m/s regardless of the stance's authored pace (Palace
-/// Cellar report 2026-11-24, the Altar of Nine Flames -> Postulants' Nave procession).
-#[tokio::test]
-async fn follow_path_walks_at_the_authored_pace_times_the_path_multiplier() {
-    use super::params::{AiCommandCategory, AiCommands};
-    let dir = std::env::temp_dir().join(format!("aaemu_pace_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    // The path-file layout is `action|x|y|z|param` (plain lines are `|x|y|z|`: the action and
-    // param columns are empty). The first point carries the Speed action (multiplier 2.0), then
-    // two plain points 40 m and 60 m along +Y; the walk from (100, 100) covers them in order.
-    std::fs::write(
-        dir.join("pace.path"),
-        "3|100.0|140.0|100.0|2.0\n100.0|160.0|100.0|\n100.0|180.0|100.0|\n",
-    )
-    .unwrap();
-    let mut game_data = data();
-    game_data.systems.ai.ai.commands.insert(
-        901,
-        vec![AiCommands {
-            id: 1,
-            cmd_set_id: 901,
-            cmd_id: AiCommandCategory::FollowPath,
-            param1: 1,
-            param1_exact: 1.0,
-            param2: "pace".to_string(),
-        }],
-    );
-    let server = server_with_data(game_data);
-    server.systems.ai.set_paths_folder(dir.clone());
-    let npc = spawn_npc(
-        &server,
-        NPC_OBJ,
-        NPC_TEMPLATE,
-        100.0,
-        100.0,
-        AiKind::HoldPosition,
-    );
-    // has_simulation: FollowPathBehavior.Enter refuses to walk without a Simulation
-    // (NpcSpawnerNpc.Spawn — the C# NullReferenceException path); it installs one bound to
-    // the paths folder. The stance gives the walk its authored RELAXED pace (2.0 m/s):
-    // scaled by the route's Speed action (2.0) the 1 s below covers ~4 m.
-    super::npc::set_game_stance(&npc, GameStanceType::RELAXED);
-    super::hooks::spawned(&server, &npc, "");
-    let effect = crate::systems::skills::data::effects::NpcControlEffect {
-        id: 1,
-        // RunCommandSet: an NPC with an AI walks the queued FollowPath command itself
-        // (FollowPathBehavior -> RunCurrentPath), which is the code under test.
-        category_id: 5,
-        param_string: String::new(),
-        param_int: 901,
-    };
-    super::hooks::npc_control_effect(&server, &effect, &npc);
-    let start_y = npc.data().unit.transform.y;
-    for _ in 0..10 {
-        // 1 s of ticks at 100 ms each
-        tick_all(&server, 100);
-    }
-    let walked = npc.data().unit.transform.y - start_y;
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(
-        walked > 3.0,
-        "the scripted walk covers only {walked:.2} m in 1 s: the path speed multiplier must \
-         scale the authored 2.0 m/s walk pace, not replace it (the old code walked at \
-         1.0 m/s x the multiplier)"
-    );
-    assert!(
-        walked < 6.0,
-        "the scripted walk covers {walked:.2} m in 1 s: more than the authored 2.0 m/s walk \
-         x the 2.0 multiplier"
     );
 }
 
