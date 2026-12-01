@@ -2295,6 +2295,7 @@ async fn follow_path_walks_at_the_authored_pace_times_the_path_multiplier() {
             cmd_set_id: 901,
             cmd_id: AiCommandCategory::FollowPath,
             param1: 1,
+            param1_exact: 1.0,
             param2: "pace".to_string(),
         }],
     );

@@ -1222,3 +1222,221 @@ fn warnings(f: impl FnOnce()) -> Vec<String> {
         .map(str::to_string)
         .collect()
 }
+
+/// Dungeon halls hug corners: inside an instance world the aggro scan has a 5 m floor in
+/// ANY direction (a mob facing away pulls a player within 5 m), while the open world keeps
+/// the authored front-cone behavior exactly (the same behind-mob layout stays peaceful).
+#[tokio::test]
+async fn instance_aggro_floor_pulls_a_player_from_behind_within_five_metres() {
+    use super::super::framework::{AiKind, NpcAi};
+    use super::perception::scan_for_enemy;
+    use crate::data::world_data::{FactionRelation, SystemFaction};
+    use crate::data::GameData;
+    use crate::models::npc::Npc;
+    use crate::systems::skills::types::RelationState;
+    use crate::test_support::{test_character, test_server_with, TestClient};
+    use crate::world::{Entity, Player, PlayerRef};
+
+    fn hostile_data() -> GameData {
+        let mut data = GameData::empty();
+        for (id, mother_id) in [(2, 0), (109, 149), (115, 0), (149, 0)] {
+            data.factions.add(SystemFaction {
+                id,
+                mother_id,
+                ..SystemFaction::default()
+            });
+        }
+        data.factions.relations.push(FactionRelation {
+            id: 149,
+            id2: 115,
+            state: RelationState::Hostile as u8,
+            exp_time: 0,
+        });
+        data.systems.npcs.npc.templates.insert(
+            7500,
+            crate::systems::npcs::npc::data::NpcTemplate {
+                id: 7500,
+                aggression: true,
+                // 2 m authored scan and 1.2 m authored near-bypass: both below the 5 m
+                // floor, exactly the dungeon-trash profile the corner-hug exploit hides in.
+                attack_start_range_scale: 0.2,
+                sight_range_scale: 0.8,
+                sight_fov_scale: 1.0,
+                ..Default::default()
+            },
+        );
+        data
+    }
+
+    for (instance, pulled) in [(true, true), (false, false)] {
+        let server = Arc::new(test_server_with(hostile_data()));
+        server.set_self();
+        crate::systems::skills::bind(&server);
+        let world = if instance {
+            let mut template = server
+                .game_data
+                .worlds
+                .get_world_template_by_id(0)
+                .unwrap()
+                .clone();
+            template.xml_world.is_instance = 1;
+            server.world.create_world_instance(Arc::new(template), 110)
+        } else {
+            server.world.world(0).unwrap()
+        };
+        let client = TestClient::new(&server, 1, 1001);
+        let mut character = test_character(1, "Hugger", 96.0, 100.0);
+        character.obj_id = 0x401;
+        character.unit.hp = 1000;
+        let player: PlayerRef = Player::new(character, client.conn.handle());
+        player.data().unit.faction_id = 109;
+        server.world.try_add_character(&player);
+        world.spawn(&player, &server.view_ctx());
+
+        // The mob stands at (100, 100) facing +X; the player hugs from 4 m BEHIND it.
+        let mut mob = Npc::new(7500);
+        mob.unit.faction_id = 115;
+        mob.unit.hp = 1000;
+        mob.unit.transform.set_xyz(100.0, 100.0, 100.0);
+        mob.unit.transform.rot_z = -std::f32::consts::FRAC_PI_2;
+        let mob = Entity::new(0x400, mob);
+        server.systems.ai.ais.add_ai(&mob, AiKind::HoldPosition);
+        world.spawn(&mob, &server.view_ctx());
+
+        let mut ai = NpcAi::new(AiKind::HoldPosition, &mob);
+        let context = AiCtx {
+            server: &server,
+            npc: mob.clone(),
+            obj: WorldObject::from(&mob),
+            ai: &mut ai,
+        };
+        // The radii `check_aggression` would pass for this template (scale 0.2 * 10).
+        let seen = scan_for_enemy(&context, 2.0, 3.5, 1.5, 1.5)
+            .is_some_and(|u| u.obj_id() == 0x401);
+        assert_eq!(seen, pulled, "behind-hug pull, instance={instance}");
+    }
+}
+
+#[tokio::test]
+async fn bigmonster_fallback_resets_weapon_range_to_the_base_skill() {
+    use super::super::framework::{AiKind, NpcAi};
+    use super::super::params::{AiParams, AiParamsKind, BigMonsterCombatSkill};
+    use crate::data::GameData;
+    use crate::models::npc::Npc;
+    use crate::systems::npcs::npc::data::NpcTemplate;
+    use crate::systems::skills::controllers::Vec3;
+    use crate::systems::skills::data::SkillTemplate;
+    use crate::systems::skills::state::Aggro;
+    use crate::test_support::test_server_with;
+    use crate::world::Entity;
+
+    // Template 14820's shape from the live fight (npc 1098080, 2026-11-29 01:46 UTC):
+    // combat skills 15958 (max_range 12) and 19883 (max_range 2), a melee base skill,
+    // and a scale that puts the stale chase stop at 8.5 m.
+    let mut data = GameData::empty();
+    data.systems.npcs.npc.templates.insert(
+        14820,
+        NpcTemplate {
+            id: 14820,
+            aggression: true,
+            attack_start_range_scale: 0.7,
+            base_skill_id: 2,
+            use_range_mod: true,
+            ..NpcTemplate::default()
+        },
+    );
+    for (id, max_range) in [(2u32, 4i32), (3001u32, 12i32), (3002u32, 2i32)] {
+        data.systems.skills.skills.insert(
+            id,
+            std::sync::Arc::new(SkillTemplate {
+                id,
+                max_range,
+                // Enemy-targeted, so the distance filter can reject them.
+                target_type: crate::systems::skills::types::SkillTargetType::Hostile as i32,
+                ..Default::default()
+            }),
+        );
+    }
+    let server = Arc::new(test_server_with(data));
+    server.set_self();
+    crate::systems::skills::bind(&server);
+    let world = server.world.world(0).unwrap();
+
+    let mut boss = Npc::new(14820);
+    boss.unit.hp = 1000;
+    boss.unit.max_hp = 1000;
+    boss.unit.transform.set_xyz(100.0, 100.0, 100.0);
+    boss.unit.current_target = 0x311;
+    boss.unit.skill_state.aggro_table.insert(
+        0x311,
+        Aggro {
+            damage_aggro: 10,
+            ..Default::default()
+        },
+    );
+    let boss = Entity::new(0x310, boss);
+    let mut victim = Npc::new(14821);
+    victim.unit.hp = 1000;
+    victim.unit.max_hp = 1000;
+    victim.unit.transform.set_xyz(108.5, 100.0, 100.0);
+    let victim = Entity::new(0x311, victim);
+    world.spawn(&boss, &server.view_ctx());
+    world.spawn(&victim, &server.view_ctx());
+
+    let mut ai = NpcAi::new(AiKind::BigMonsterHoldPosition, &boss);
+    ai.idle_position = Vec3 {
+        x: 100.0,
+        y: 100.0,
+        z: 100.0,
+    };
+    ai.home_position = ai.idle_position;
+    ai.param = Some(std::sync::Arc::new(AiParams::with_defaults(
+        AiParamsKind::BigMonster {
+            combat_skills: vec![
+                // 3001: out of the health band at full health (the filter drops it).
+                BigMonsterCombatSkill {
+                    skill_type: 3001,
+                    health_range_min: 0,
+                    health_range_max: 50,
+                    ..Default::default()
+                },
+                // 3002: in band but too far at 8.5 m (max_range 2).
+                BigMonsterCombatSkill {
+                    skill_type: 3002,
+                    health_range_min: 0,
+                    health_range_max: 100,
+                    ..Default::default()
+                },
+            ],
+        },
+    )));
+    // The stale range an earlier ranged pick left behind (15958's max_range 12), and the
+    // state-machine entry flag the tick's first gate reads.
+    ai.slot(BehaviorKind::BigMonsterAttack).enter = true;
+    ai.slot(BehaviorKind::BigMonsterAttack).max_weapon_range = 12.0;
+
+    let mut context = AiCtx {
+        server: &server,
+        npc: boss.clone(),
+        obj: WorldObject::from(boss.clone()),
+        ai: &mut ai,
+    };
+    let before = context.obj.transform().x;
+    big_monster_attack_tick(&mut context, BehaviorKind::BigMonsterAttack, 100);
+
+    // The fallback fired (both combat skills filtered out), and its SetWeaponRange must
+    // STICK: the state resets to the base-skill (melee) range instead of keeping the
+    // stale 12.0 that parked the boss at scale * 12 = 8.5 m.
+    let s = context.ai.slot(BehaviorKind::BigMonsterAttack);
+    assert!(
+        (s.max_weapon_range - 4.0).abs() < 0.01,
+        "the fallback must reset the weapon range to the base skill's 4 m, got {}",
+        s.max_weapon_range
+    );
+    // And the boss is closing (the movement step ran toward the victim).
+    let after = context.obj.transform().x;
+    assert!(
+        after > before + 0.05,
+        "the boss should close toward its target, x {before} -> {after}"
+    );
+}

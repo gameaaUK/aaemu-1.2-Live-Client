@@ -328,10 +328,15 @@ pub fn update_aggro_help(c: &mut AiCtx<'_>, abuser: &WorldObject, radius: f32) {
             continue;
         }
         // Keep incidental assistance near the pull. Authored groups have their own rules.
+        // 1.2 `aggro_links` members (`same_group`) answer by the helper-to-victim distance
+        // (gated above), so for them the pull-distance condition does not apply: a ranged
+        // pull must not split a 2-3 m pack only because the attacker stands far away. The
+        // vertical and sight gates still hold (the mine's floor-above test relies on them).
         if let Some(attacker) = attacker_pos.filter(|_| !group_link) {
             let helper = npc::world_pos(c.server, &other);
             if (helper.z - attacker.z).abs() > 4.0
-                || calculate_distance(helper, attacker, true) > help_dist.max(10.0)
+                || (!same_group
+                    && calculate_distance(helper, attacker, true) > help_dist.max(10.0))
                 || !npc::can_see_target(c.server, &other, abuser)
                 || super::collision::line_of_sight(
                     c.server,

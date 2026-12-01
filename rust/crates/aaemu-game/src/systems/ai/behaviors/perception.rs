@@ -42,8 +42,12 @@ fn unit_dead(u: &WorldObject) -> bool {
         .unwrap_or(false)
 }
 
+/// The minimum aggro scan radius, in metres, inside instance worlds, in any direction:
+/// [`scan_for_enemy`] floors both the scan radius and the front-cone near-bypass with it.
+const INSTANCE_AGGRO_MIN_RANGE: f32 = 5.0;
+
 /// The shared scan of `CheckAggression` / `CheckAlert`.
-fn scan_for_enemy(
+pub(super) fn scan_for_enemy(
     c: &AiCtx<'_>,
     radius: f32,
     gap_fly: f32,
@@ -62,6 +66,22 @@ fn scan_for_enemy(
     let model_size = npc::model_size(c.server, &c.obj);
     let origin = npc::world_pos_and_rot(c.server, &c.obj);
     let my_z = origin.z;
+    // Instance worlds floor the scan and the near-bypass with `INSTANCE_AGGRO_MIN_RANGE` in
+    // any direction. Dungeon halls and corners let players walk up beside or behind a pack:
+    // trash commonly authors 0.2-0.5 attack scales (2-5 m) read only inside the front cone,
+    // and from outside it only the tiny near-bypass (1.2-2.1 m) pulled — the corner-hug
+    // exploit survived the Howling Abyss template raises unchanged. Inside an instance the
+    // scan radius is lifted to the floor and within that radius the scan aggroes without
+    // the front-cone test; line-of-sight, floor separation and the height-gap rules stay
+    // exactly as they were. Open worlds keep the authored behavior exactly.
+    let instance_floor = f32::from(
+        c.server
+            .world
+            .world_of(&c.obj)
+            .is_some_and(|w| w.template.xml_world.is_instance != 0),
+    ) * INSTANCE_AGGRO_MIN_RANGE;
+    let radius = radius.max(instance_floor);
+    let near_limit = (near_mul * t.sight_range_scale).max(instance_floor);
     for (unit, range, pos) in units_by_distance(c, radius) {
         if unit_dead(&unit) || (separate_floors && (my_z - pos.z).abs() > encounters::FLOOR_GAP) {
             continue;
@@ -80,7 +100,7 @@ fn scan_for_enemy(
             if can_attack(c.server, &c.obj, &unit) && npc::can_see_target(c.server, &c.obj, &unit) {
                 return Some(unit);
             }
-        } else if range < near_mul * t.sight_range_scale
+        } else if range < near_limit
             && can_attack(c.server, &c.obj, &unit)
             && npc::can_see_target(c.server, &c.obj, &unit)
         {
