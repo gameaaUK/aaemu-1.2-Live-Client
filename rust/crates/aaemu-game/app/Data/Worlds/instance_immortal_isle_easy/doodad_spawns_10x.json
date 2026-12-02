@@ -1,0 +1,14 @@
+[
+  { "UnitId": 7096, "Title": "Dahuta's Chamber Entrance", "Position": { "X": 1698.897, "Y": 1326.384, "Z": 167.457, "Yaw": 0 } },
+  { "UnitId": 7097, "Title": "Sea of Drowned Love Exit (Fixed)", "Position": { "X": 1699.002, "Y": 1284.064, "Z": 167, "Yaw": 0 } },
+  { "UnitId": 7098, "Title": "Sea of Drowned Love Exit (Dynamic)", "Position": { "X": 1666.958, "Y": 1339.354, "Z": 7.261, "Yaw": -130 } },
+  { "UnitId": 7101, "FamilyId": 60004, "Title": "Lesser Dahuta's Pearl: Drain Water", "Position": { "X": 1694.596, "Y": 1311.601, "Z": 33.327, "Yaw": 0 } },
+  { "UnitId": 7103, "Title": "Lesser Sea of Drowned Love: Water Wall", "Position": { "X": 1631.466, "Y": 1294.438, "Z": 7.7, "Yaw": -76.0001 } },
+  { "UnitId": 7103, "Title": "Lesser Sea of Drowned Love: Water Wall", "Position": { "X": 1649.354, "Y": 1361.617, "Z": 7.6, "Yaw": -135.0001 } },
+  { "UnitId": 7103, "Title": "Lesser Sea of Drowned Love: Water Wall", "Position": { "X": 1676.597, "Y": 1245.979, "Z": 6.9865, "Yaw": -11.9999 } },
+  { "UnitId": 7103, "Title": "Lesser Sea of Drowned Love: Water Wall", "Position": { "X": 1718.569, "Y": 1379.719, "Z": 7.8, "Yaw": 161.0001 } },
+  { "UnitId": 7103, "Title": "Lesser Sea of Drowned Love: Water Wall", "Position": { "X": 1743.233, "Y": 1262.419, "Z": 7.7, "Yaw": 43 } },
+  { "UnitId": 7103, "Title": "Lesser Sea of Drowned Love: Water Wall", "Position": { "X": 1764.821, "Y": 1329.175, "Z": 7.7, "Yaw": 103 } },
+  { "UnitId": 7104, "Title": "Lesser Sea of Drowned Love: Rainstorm", "Position": { "X": 1694.852, "Y": 1313.242, "Z": 7.4988, "Yaw": 0 } },
+  { "UnitId": 7124, "Title": "Distorted Dimension Repair Bench", "Position": { "X": 1699.17, "Y": 1305.593, "Z": 170.08, "Yaw": 0 } }
+]

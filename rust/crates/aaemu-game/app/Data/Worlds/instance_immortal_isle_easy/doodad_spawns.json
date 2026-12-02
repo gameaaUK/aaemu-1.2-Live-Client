@@ -64,6 +64,7 @@
      }
   },
   {"UnitId": 7100, // Dahuta's Pearl
+  "FamilyId": 60005,
     "Position": {
       "X": 1697.3,
       "Y": 1312.2,
@@ -73,6 +74,7 @@
   },
   {
     "UnitId": 7102, // Lesser Dea of Drowned Love: Water Volume
+    "FamilyId": 60005,
     "Position": {
       "X": 1696.3,
       "Y": 1313.2,

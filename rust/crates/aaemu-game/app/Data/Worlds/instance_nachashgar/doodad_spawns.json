@@ -187,6 +187,7 @@
   },
   {
     "UnitId": 6914,
+    "FamilyId": 30308,
     "Title": "Nachashgar Dimensional Gate Room 8",
     "Position": {
       "X": 769.508,
@@ -3816,6 +3817,7 @@
   },
   {
     "UnitId": 6912,
+    "FamilyId": 30306,
     "Title": "Nachashgar Dimensional Gate Room 6",
     "Position": {
       "X": 411.19,
@@ -4012,6 +4014,7 @@
   },
   {
     "UnitId": 6727,
+    "FamilyId": 50110,
     "Title": "Nachashgar_Room6_Switch_3",
     "Position": {
       "X": 372.924,
@@ -4068,6 +4071,7 @@
   },
   {
     "UnitId": 6908,
+    "FamilyId": 30300,
     "Title": "Nachashgar Dimensional Gate Room 2",
     "Position": {
       "X": 548.682,
@@ -6910,6 +6914,7 @@
   },
   {
     "UnitId": 6737,
+    "FamilyId": 50114,
     "Title": "Nachashgar_Room7_Switch_Center",
     "Position": {
       "X": 547.766,
@@ -7009,6 +7014,7 @@
   },
   {
     "UnitId": 6647,
+    "FamilyId": 50106,
     "Title": "Nachashgar_Room4_Switch_Center",
     "Position": {
       "X": 896.278,

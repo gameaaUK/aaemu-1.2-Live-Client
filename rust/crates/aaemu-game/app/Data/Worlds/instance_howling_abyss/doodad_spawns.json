@@ -2,6 +2,7 @@
   {
     "Id": 183,
     "UnitId": 5746,
+    "FamilyId": 30050,
     "Title": "Door",
     "Position": {
       "X": 501.912,
@@ -17,6 +18,7 @@
   {
     "Id": 139,
     "UnitId": 5607,
+    "FamilyId": 30042,
     "Title": "Iron Gate",
     "Position": {
       "X": 435.018,
@@ -1101,6 +1103,7 @@
   {
     "Id": 140,
     "UnitId": 5608,
+    "FamilyId": 30040,
     "Title": "Iron Gate",
     "Position": {
       "X": 390.93,
@@ -1116,6 +1119,7 @@
   {
     "Id": 137,
     "UnitId": 5603,
+    "FamilyId": 30039,
     "Title": "Lion Gate",
     "Position": {
       "X": 372.624,
@@ -1794,6 +1798,7 @@
   {
     "Id": 66,
     "UnitId": 5135,
+    "FamilyId": 30020,
     "RelatedIds": [5132],
     "Title": "Strange Device 3",
     "Position": {
@@ -1810,6 +1815,7 @@
   {
     "Id": 65,
     "UnitId": 5134,
+    "FamilyId": 30018,
     "RelatedIds": [5132],
     "Title": "Strange Device 2",
     "Position": {
@@ -1826,6 +1832,7 @@
   {
     "Id": 64,
     "UnitId": 5132,
+    "FamilyId": 30019,
     "Title": "Howling_Water Backflow 1",
     "Position": {
       "X": 479.236,
@@ -1841,6 +1848,7 @@
   {
     "Id": 63,
     "UnitId": 5127,
+    "FamilyId": 30015,
     "Title": "Iron Gate",
     "Position": {
       "X": 498.252,
@@ -2051,6 +2059,7 @@
   {
     "Id": 3,
     "UnitId": 3788,
+    "FamilyId": 30017,
     "Title": "Howling_3 Puzzles_Gate",
     "Position": {
       "X": 486.59,
@@ -2111,6 +2120,7 @@
   {
     "Id": 182,
     "UnitId": 5745,
+    "FamilyId": 30049,
     "RelatedIds": [5601, 5746],
     "Title": "Hidden Device",
     "Position": {
@@ -2142,6 +2152,7 @@
   {
     "Id": 180,
     "UnitId": 5742,
+    "FamilyId": 30046,
     "Title": "Howling Abyss Teleport_Invisible Creature",
     "Position": {
       "X": 529.12,
@@ -2517,6 +2528,7 @@
   {
     "Id": 179,
     "UnitId": 5731,
+    "FamilyId": 30047,
     "RelatedIds": [5730],
     "Title": "Lion Statue",
     "Position": {
@@ -2713,6 +2725,7 @@
   {
     "Id": 135,
     "UnitId": 5601,
+    "FamilyId": 30045,
     "RelatedIds": [5599],
     "Title": "Howling Abyss Teleportation",
     "Position": {
@@ -2834,6 +2847,7 @@
   {
     "Id": 68,
     "UnitId": 5146,
+    "FamilyId": 30033,
     "Title": "Iron Gate",
     "Position": {
       "X": 516.092,

@@ -2537,5 +2537,75 @@
         "Z": 102.40,
         "ZRot": 27,
         "SubZoneId": 10680
+    },
+    {
+        // 10.x r575 main_world/level_design/zone/159/world_server/return_point.g (ReturnPoint_grave_forest_rest)
+        "Id": 202,
+        "Name": "Respawn: Forest of Repose",
+        "X": 23048.12,
+        "Y": 11547.73,
+        "Z": 252.44,
+        "ZRot": -164,
+        "SubZoneId": 10202
+    },
+    {
+        // 10.x r575 main_world/level_design/zone/159/world_server/return_point.g (ReturnPoint_Forest_Returned_Camp)
+        "Id": 205,
+        "Name": "Respawn: Returned Camp",
+        "X": 24355.12,
+        "Y": 11413.03,
+        "Z": 422.06,
+        "ZRot": -123,
+        "SubZoneId": 10205
+    },
+    {
+        // 10.x r575 main_world/level_design/zone/187/world_server/return_point.g (ReturnPoint_rain_fortune)
+        "Id": 211,
+        "Name": "Respawn: Hassan's Camp",
+        "X": 19434.66,
+        "Y": 7522.47,
+        "Z": 196.13,
+        "ZRot": 0,
+        "SubZoneId": 10211
+    },
+    {
+        // 10.x r575 main_world/level_design/zone/187/world_server/return_point.g (ReturnPoint_gv_rain_first)
+        "Id": 212,
+        "Name": "Respawn: First Cemetery",
+        "X": 19333.06,
+        "Y": 7591.30,
+        "Z": 207.44,
+        "ZRot": 0,
+        "SubZoneId": 10212
+    },
+    {
+        // 10.x r575 main_world/level_design/zone/138/world_server/return_point.g (ReturnPoint_loka_rt_solong)
+        "Id": 381,
+        "Name": "Respawn: Solongos Camp",
+        "X": 25948.21,
+        "Y": 8826.20,
+        "Z": 645.74,
+        "ZRot": -142,
+        "SubZoneId": 10381
+    },
+    {
+        // 10.x r575 main_world/level_design/zone/159/world_server/return_point.g (ReturnPoint_anci_gv_endroad)
+        "Id": 407,
+        "Name": "Respawn: Silent Forest Road",
+        "X": 23657.91,
+        "Y": 12144.47,
+        "Z": 267.01,
+        "ZRot": -16,
+        "SubZoneId": 10407
+    },
+    {
+        // 10.x r575 main_world/level_design/zone/189/world_server/return_point.g (ReturnPoint_gv_rain_rion_n)
+        "Id": 678,
+        "Name": "Respawn: Corner",
+        "X": 22191.16,
+        "Y": 7186.51,
+        "Z": 262.83,
+        "ZRot": 171,
+        "SubZoneId": 10678
     }
 ]

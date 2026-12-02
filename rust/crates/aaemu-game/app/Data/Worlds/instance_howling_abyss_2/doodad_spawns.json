@@ -47,6 +47,7 @@
   {
     "Id": 197,
     "UnitId": 6357,
+    "FamilyId": 30112,
     "Title": "Iron Gate",
     "Position": {
       "X": 435.018,
@@ -62,6 +63,7 @@
   {
     "Id": 196,
     "UnitId": 6356,
+    "FamilyId": 30111,
     "RelatedIds": [6357],
     "Title": "Strange Device",
     "Position": {
@@ -78,6 +80,7 @@
   {
     "Id": 195,
     "UnitId": 6355,
+    "FamilyId": 30110,
     "Title": "Door",
     "Position": {
       "X": 501.912,
@@ -1203,6 +1206,7 @@
   {
     "Id": 221,
     "UnitId": 6418,
+    "FamilyId": 30200,
     "Title": "Howling_3 Puzzles_Gate",
     "Position": {
       "X": 486.59,
@@ -1475,6 +1479,7 @@
   {
     "Id": 202,
     "UnitId": 6363,
+    "FamilyId": 30115,
     "Title": "Iron Gate",
     "Position": {
       "X": 390.93,
@@ -1852,6 +1857,7 @@
   {
     "Id": 164,
     "UnitId": 6347,
+    "FamilyId": 30105,
     "RelatedIds": [6348],
     "Title": "Howling Abyss Device",
     "Position": {
@@ -1868,6 +1874,7 @@
   {
     "Id": 163,
     "UnitId": 6346,
+    "FamilyId": 30103,
     "Title": "Iron Gate",
     "Position": {
       "X": 498.252,
@@ -3086,6 +3093,7 @@
   {
     "Id": 194,
     "UnitId": 6354,
+    "FamilyId": 30109,
     "RelatedIds": [6351, 6355],
     "Title": "Hidden Device",
     "Position": {
@@ -3117,6 +3125,7 @@
   {
     "Id": 192,
     "UnitId": 6352,
+    "FamilyId": 30108,
     "Title": "Howling Abyss Teleport_Invisible Creature",
     "Position": {
       "X": 529.118,
@@ -3402,6 +3411,7 @@
   {
     "Id": 191,
     "UnitId": 6351,
+    "FamilyId": 30107,
     "RelatedIds": [6361],
     "Title": "Howling Abyss Teleportation",
     "Position": {
@@ -3493,6 +3503,7 @@
   {
     "Id": 165,
     "UnitId": 6348,
+    "FamilyId": 30106,
     "Title": "Iron Gate",
     "Position": {
       "X": 516.092,
@@ -3523,6 +3534,7 @@
   {
     "Id": 144,
     "UnitId": 6335,
+    "FamilyId": 30100,
     "RelatedIds": [6334],
     "Title": "Lion Statue",
     "Position": {
@@ -3539,6 +3551,7 @@
   {
     "Id": 143,
     "UnitId": 6334,
+    "FamilyId": 30101,
     "Title": "Howling Ranch Exit",
     "Position": {
       "X": 664.628,
