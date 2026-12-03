@@ -1,7 +1,6 @@
 use crate::server::GameServer;
 use crate::systems::instances::encounters::registry as encounters;
 use crate::systems::npcs::npc::data::NpcTemplate;
-use crate::systems::skills::controllers::calculate_distance;
 use crate::systems::skills::state::AggroKind;
 use crate::world::{now_ms, WorldObject};
 
@@ -327,17 +326,19 @@ pub fn update_aggro_help(c: &mut AiCtx<'_>, abuser: &WorldObject, radius: f32) {
         {
             continue;
         }
-        // Keep incidental assistance near the pull. Authored groups have their own rules.
+        // Keep incidental assistance on the same floor and line-of-sight of the pulled mob so
+        // packmates 2-3 m apart still link on ranged or corner pulls without pulling other floors
+        // or rooms through walls. Authored groups have their own rules.
         if let Some(attacker) = attacker_pos.filter(|_| !group_link) {
             let helper = npc::world_pos(c.server, &other);
-            if (helper.z - attacker.z).abs() > 4.0
-                || calculate_distance(helper, attacker, true) > help_dist.max(10.0)
-                || !npc::can_see_target(c.server, &other, abuser)
+            let leader = npc::world_pos(c.server, &c.obj);
+            if (helper.z - leader.z).abs() > 4.0
+                || (helper.z - attacker.z).abs() > 4.0
                 || super::collision::line_of_sight(
                     c.server,
                     other.transform().instance_id,
                     [helper.x, helper.y, helper.z + 1.0],
-                    [attacker.x, attacker.y, attacker.z + 1.0],
+                    [leader.x, leader.y, leader.z + 1.0],
                 ) == Some(false)
             {
                 continue;

@@ -544,3 +544,48 @@ async fn real_data_sharpwind_spheres_run_the_slave_command_sets() {
         "skill 19534 removes the trigger NPC"
     );
 }
+
+/// An instance load (`disabled_set_position` -> `instance_loaded`) must hold area-sphere triggers
+/// until the client leaves its loading screen (`CSNotifyInGameCompletedPacket`), so entrance
+/// scenes like Sharpwind Mines' Allistair intro do not start behind the loading screen.
+#[tokio::test]
+async fn instance_load_parks_sphere_skill_until_in_game_completed() {
+    let server = test_server_with(data());
+    server.systems.quests.spheres.set_areas(vec![area()]);
+    let client = TestClient::new(&server, 1, 1);
+    let player = player_at(&server, &client, 100.0);
+    let tagged = spawn_npc(&server, 0x200, TRIGGER_TEMPLATE, 104.0);
+
+    // Server-initiated instance load locks position until `CSInstanceLoaded`.
+    player.data().set_disabled_set_position(true);
+    server.systems.quests.spheres.tick_at(&server, 0);
+    assert!(
+        !has_buff(&tagged),
+        "sphere must not fire while disabled_set_position is locked"
+    );
+
+    crate::systems::instances::worlds::instance_loaded(&server, &player);
+    assert!(!player.data().disabled_set_position);
+    assert!(server
+        .systems
+        .quests
+        .is_awaiting_in_game(player.character_id));
+
+    server.systems.quests.spheres.tick_at(&server, 500);
+    assert!(
+        !has_buff(&tagged),
+        "sphere must still wait behind the client loading screen after instance_loaded"
+    );
+
+    // Client finishes loading -> `CSNotifyInGameCompletedPacket`.
+    crate::systems::quests::on_in_game_completed(&server, player.character_id);
+    assert!(!server
+        .systems
+        .quests
+        .is_awaiting_in_game(player.character_id));
+    server.systems.quests.spheres.tick_at(&server, 1_000);
+    assert!(
+        has_buff(&tagged),
+        "sphere fires once the client finishes loading into the instance"
+    );
+}

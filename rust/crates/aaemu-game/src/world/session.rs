@@ -1332,6 +1332,14 @@ pub async fn move_unit(server: &GameServer, conn: &mut GameConnection, obj_id: u
                     direction_to_radian(rz),
                 )
             });
+            if target.as_player().is_some_and(|p| Arc::ptr_eq(p, &me))
+                && (u.vel_x != 0 || u.vel_y != 0 || (x - old_pos.0).hypot(y - old_pos.1) > 0.25)
+            {
+                server
+                    .systems
+                    .quests
+                    .finish_awaiting_in_game(me.character_id);
+            }
             let packet = SCOneUnitMovementPacket {
                 obj_id,
                 move_type: mt.clone(),

@@ -10,15 +10,18 @@ use super::{armory, cradle, hadir, howling_abyss, palace_cellar, sharpwind};
 // ---- AI and command sets
 
 /// Command sets whose `FollowPath` routes are walked at the actor's own walking pace
-/// (Kroloal Cradle). See [`cradle::walks_scene_routes`].
+/// (Kroloal Cradle, Sharpwind Mines). See [`cradle::walks_scene_routes`] and
+/// [`sharpwind::walks_scene_routes`].
 pub fn walks_scene_routes(cmd_set_id: u32) -> bool {
-    cradle::walks_scene_routes(cmd_set_id)
+    cradle::walks_scene_routes(cmd_set_id) || sharpwind::walks_scene_routes(cmd_set_id)
 }
 
 /// Command sets that play an encounter intro: while one runs or is queued, an aggro target
-/// change does not interrupt it (Hadir Farm, Burnt Castle Armory).
+/// change does not interrupt it (Hadir Farm, Burnt Castle Armory, Sharpwind Mines).
 pub fn is_encounter_intro(cmd_set_id: u32) -> bool {
-    hadir::is_encounter_intro(cmd_set_id) || armory::is_encounter_intro(cmd_set_id)
+    hadir::is_encounter_intro(cmd_set_id)
+        || armory::is_encounter_intro(cmd_set_id)
+        || sharpwind::is_encounter_intro(cmd_set_id)
 }
 
 /// The actor flags of a `FollowPath` route that is run rather than walked (Sharpwind Mines).
@@ -46,6 +49,18 @@ pub fn waits_for_visible_caster(skill_id: u32) -> bool {
 /// Mines).
 pub fn is_directional_self_skill(skill_id: u32) -> bool {
     sharpwind::is_directional_self_skill(skill_id)
+}
+
+/// Big-monster NPCs that close to melee reach instead of parking at their base attack's
+/// non-weapon `max_range` (Sharpwind Mines: Stonebrother Colossus 11363).
+pub fn closes_to_melee(template_id: u32) -> bool {
+    sharpwind::closes_to_melee(template_id)
+}
+
+/// Effective edge-to-edge AI cast reach cap for combat skills whose authored `max_range`
+/// exceeds the actual first hit circle (Sharpwind Mines: Rapid Strike 18422).
+pub fn combat_skill_max_range(skill_type: u32) -> Option<f32> {
+    sharpwind::combat_skill_max_range(skill_type)
 }
 
 /// A big monster's combat skill that is picked before a random one whenever it is available
@@ -170,10 +185,13 @@ pub use super::sharpwind::POWDER_KEG_ITEM;
 pub use super::armory::FALLING_BARREL;
 /// The rolling boulder (Palace Cellar).
 pub use super::palace_cellar::ROLLING_BOULDER;
+/// Stonebrother Colossus's falling boulder (Sharpwind Mines).
+pub use super::sharpwind::FALLING_ROCK;
 
-/// Thrown trap gimmicks: ballistic, with an offset that turns with the thrower (Howling Abyss).
+/// Thrown trap gimmicks: ballistic, with an offset that turns with the thrower (Howling Abyss,
+/// Sharpwind Mines).
 pub fn is_thrown_trap(template_id: u32) -> bool {
-    howling_abyss::is_thrown_trap(template_id)
+    howling_abyss::is_thrown_trap(template_id) || sharpwind::is_thrown_trap(template_id)
 }
 
 // ---- skills, plots, buffs and controllers

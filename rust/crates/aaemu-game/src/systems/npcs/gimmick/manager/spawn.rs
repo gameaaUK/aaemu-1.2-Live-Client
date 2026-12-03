@@ -231,7 +231,9 @@ fn spawn_effect_gimmick(
     let caster_t = caster.transform();
     let caster_world = world.world_pos_rot(caster);
     let falling_barrel = params.gimmick_id == SORVELL_BARREL_TEMPLATE_ID && !doodad_motion;
-    let origin = if falling_barrel && !params.offset_from_source {
+    let falling_rock = params.gimmick_id == COLOSSUS_ROCK_TEMPLATE_ID && !doodad_motion;
+    let ceiling_drop = falling_barrel || falling_rock;
+    let origin = if ceiling_drop && !params.offset_from_source {
         params.target_position.unwrap_or(caster_world)
     } else {
         caster_world
@@ -271,7 +273,7 @@ fn spawn_effect_gimmick(
     // overrides it with the authored `faction_id`).
     g.unit.faction_id = caster.with_base_unit(|b| b.faction_id());
     match params.offset_coordinate_id {
-        1 if falling_barrel => {
+        1 if ceiling_drop => {
             g.unit.transform.set_xyz(
                 origin.x + params.offset_x,
                 origin.y + params.offset_y,
@@ -314,7 +316,7 @@ fn spawn_effect_gimmick(
             origin.z + params.offset_z,
         );
     }
-    let barrel_floor = falling_barrel.then(|| {
+    let barrel_floor = ceiling_drop.then(|| {
         use crate::systems::ai::collision;
         let t = &mut g.unit.transform;
         let floor = collision::ground_height_probe(server, world.id, t.x, t.y, origin.z, 0.5, 6.0)
@@ -384,7 +386,7 @@ fn spawn_effect_gimmick(
     if params.ang_vel_coordinate_id == 2 {
         g.ang_vel = rotate_local([params.ang_vel_x, params.ang_vel_y, params.ang_vel_z]);
         authored_motion = true;
-    } else if falling_barrel && params.ang_vel_coordinate_id == 1 {
+    } else if (falling_barrel && params.ang_vel_coordinate_id == 1) || falling_rock {
         g.ang_vel = [params.ang_vel_x, params.ang_vel_y, params.ang_vel_z];
         authored_motion = true;
     }
@@ -429,7 +431,7 @@ fn spawn_effect_gimmick(
                 // Sweep the muzzle offset on the first tick as well, so a
                 // cannon held against a wall cannot start on its far side.
                 [origin.x, origin.y, origin.z + params.offset_z]
-            } else if uses_ballistic_motion(params.gimmick_id) {
+            } else if uses_ballistic_motion(params.gimmick_id) || falling_rock {
                 initial_pos
             } else {
                 [0.0; 3]

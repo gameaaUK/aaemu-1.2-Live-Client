@@ -49,8 +49,8 @@ fn keys() {
 fn walks_scene_routes() {
     table(
         r::walks_scene_routes,
-        &[222, 223, 224, 228, 229, 230, 234, 235, 236, 237],
-        &[0, 207, 221, 225, 227, 231, 232, 233, 238, 240],
+        &[197, 222, 223, 224, 228, 229, 230, 234, 235, 236, 237],
+        &[0, 196, 198, 207, 221, 225, 227, 231, 232, 233, 238, 240],
     );
 }
 
@@ -58,8 +58,8 @@ fn walks_scene_routes() {
 fn is_encounter_intro() {
     table(
         r::is_encounter_intro,
-        &[65, 79, 80, 81, 103, 106, 107, 126],
-        &[0, 64, 66, 78, 82, 102, 104, 105, 108, 125, 127],
+        &[65, 79, 80, 81, 103, 106, 107, 126, 197],
+        &[0, 64, 66, 78, 82, 102, 104, 105, 108, 125, 127, 196, 198],
     );
 }
 
@@ -108,11 +108,23 @@ fn waits_for_visible_caster() {
 fn is_directional_self_skill() {
     table(
         r::is_directional_self_skill,
-        &[15935, 19980, 18374, 18401, 18406, 19248],
         &[
-            0, 15934, 15936, 19979, 19981, 18373, 18375, 18400, 18402, 18405, 18407, 19247, 19249,
+            15935, 18104, 18374, 18401, 18406, 18422, 18840, 19248, 19528, 19980,
+        ],
+        &[
+            0, 15934, 15936, 18103, 18105, 18373, 18375, 18400, 18402, 18405, 18407, 18421, 18423,
+            18839, 18841, 19247, 19249, 19527, 19529, 19979, 19981,
         ],
     );
+}
+
+#[test]
+fn closes_to_melee_and_combat_skill_max_range() {
+    table(r::closes_to_melee, &[11363], &[0, 11362, 11364, 12150]);
+    assert_eq!(r::combat_skill_max_range(18422), Some(1.8));
+    for skill in [0, 2, 18421, 18423, 18374, 18840] {
+        assert_eq!(r::combat_skill_max_range(skill), None, "skill {skill}");
+    }
 }
 
 #[test]
@@ -302,13 +314,14 @@ fn powder_keg_ids() {
 fn gimmick_ids() {
     assert_eq!(r::FALLING_BARREL, 39);
     assert_eq!(r::ROLLING_BOULDER, 42);
+    assert_eq!(r::FALLING_ROCK, 50);
 }
 
 #[test]
 fn is_thrown_trap() {
     table(
         r::is_thrown_trap,
-        &[49, 64, 66],
+        &[47, 49, 64, 66],
         &[0, 39, 42, 45, 46, 48, 50, 56, 63, 65, 67],
     );
 }
@@ -319,6 +332,7 @@ fn is_thrown_trap() {
 fn applies_to_source() {
     let pairs = [
         (17635, 19275),
+        (18252, 20908),
         (19342, 23729),
         (19343, 23746),
         (19372, 23742),
@@ -558,7 +572,7 @@ fn plot_ground() {
             "skill {skill}, event {event}"
         );
     }
-    for skill in [18374, 18401, 18406, 19248] {
+    for skill in [18374, 18401, 18406, 19248, 19528] {
         for event in [3199, 3201] {
             assert_eq!(
                 r::plot_ground(skill, event, || 262),
@@ -575,7 +589,9 @@ fn plot_ground() {
             assert_eq!(r::plot_ground(skill, 3199, || zone), None, "zone {zone}");
         }
     }
-    for skill in [18373, 18375, 18400, 18402, 18405, 18407, 19247, 19249] {
+    for skill in [
+        18373, 18375, 18400, 18402, 18405, 18407, 19247, 19249, 19527, 19529,
+    ] {
         assert_eq!(r::plot_ground(skill, 3199, no_zone), None, "skill {skill}");
     }
 }

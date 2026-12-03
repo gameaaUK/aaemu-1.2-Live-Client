@@ -464,6 +464,12 @@ pub fn instance_loaded(server: &GameServer, p: &PlayerRef) {
     });
     // A load the server sent locks the position; a repeated `CSInstanceLoaded` finds it unlocked.
     let load_pending = p.data().disabled_set_position;
+    if load_pending {
+        // Hold area-sphere triggers until `CSNotifyInGameCompletedPacket` (or the client's first
+        // movement) so entrance events like Sharpwind Mines' Allistair intro do not start while
+        // the client still shows the loading screen.
+        server.systems.quests.begin_awaiting_in_game(p.character_id);
+    }
     p.data().set_disabled_set_position(false);
     if load_pending {
         crate::systems::skills::skill::send_recall_cooldown(p);

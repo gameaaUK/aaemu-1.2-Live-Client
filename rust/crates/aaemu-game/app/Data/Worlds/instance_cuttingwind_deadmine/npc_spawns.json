@@ -36,7 +36,8 @@
     }
   },
   {
-    "UnitId": 11572,
+    "UnitId": 11107,
+    "SpawnerId": 12336,
     "Position": {
       "X": 594.7,
       "Y": 332.2,
@@ -54,7 +55,8 @@
     }
   },
   {
-    "UnitId": 11572,
+    "UnitId": 11107,
+    "SpawnerId": 12336,
     "Position": {
       "X": 567.2,
       "Y": 328,
@@ -99,7 +101,8 @@
     }
   },
   {
-    "UnitId": 11572,
+    "UnitId": 11107,
+    "SpawnerId": 12336,
     "Position": {
       "X": 540.3,
       "Y": 339.2,
@@ -108,7 +111,8 @@
     }
   },
   {
-    "UnitId": 11572,
+    "UnitId": 11107,
+    "SpawnerId": 12336,
     "Position": {
       "X": 529.7,
       "Y": 336.5,
@@ -135,7 +139,8 @@
     }
   },
   {
-    "UnitId": 11572,
+    "UnitId": 11107,
+    "SpawnerId": 12336,
     "Position": {
       "X": 521.9,
       "Y": 329.3,

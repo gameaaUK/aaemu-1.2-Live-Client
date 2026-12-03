@@ -910,3 +910,30 @@ async fn real_data_open_worlds_keep_inactive_at_start_npcs() {
         );
     }
 }
+
+/// Sharpwind Mines' five Blackbeard Thieves Killers must spawn as the real combat template
+/// `11107` via its AUTOCREATED single-NPC spawner `12336`, never as the 69-HP doppelganger
+/// `11572` and never double-expanding into the roamer spawner `13017`.
+#[test]
+fn sharpwind_killers_use_real_11107_template_not_doppelganger_11572() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("app/Data/Worlds/instance_cuttingwind_deadmine/npc_spawns.json");
+    let text = std::fs::read_to_string(path).expect("sharpwind npc_spawns.json");
+    let defs = parse_list(&text, NpcSpawnerDef::from_json).expect("npc_spawns.json parses");
+    assert!(
+        !defs.iter().any(|d| d.base.unit_id == 11572),
+        "69-HP doppelganger 11572 must not be placed in Sharpwind Mines"
+    );
+    let killers: Vec<_> = defs.iter().filter(|d| d.base.unit_id == 11107).collect();
+    assert_eq!(
+        killers.len(),
+        5,
+        "five Blackbeard Thieves Killer 11107 rows"
+    );
+    for killer in killers {
+        assert_eq!(
+            killer.base.spawner_id, 12336,
+            "11107 must pin AUTOCREATED spawner 12336 so it does not double-spawn roamer 13017"
+        );
+    }
+}

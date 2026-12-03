@@ -14,8 +14,45 @@ use super::registry::PlotGround;
 
 /// These self-target plots project their strikes from the caster's heading.
 pub(super) fn is_directional_self_skill(skill_id: u32) -> bool {
-    matches!(skill_id, 15935 | 19980 | 18374 | 18401 | 18406 | 19248)
+    matches!(
+        skill_id,
+        15935 | 18104 | 18374 | 18401 | 18406 | 18422 | 18840 | 19248 | 19528 | 19980
+    )
 }
+
+/// Nerta's spawn intro (command set 197, `aipath_nerta_boss1`): walk at the actor's own pace so
+/// it finishes inside her 10 s neutral spawn buff (4504), and let the intro finish before combat.
+pub(super) fn is_encounter_intro(cmd_set_id: u32) -> bool {
+    cmd_set_id == 197
+}
+
+/// Nerta's spawn intro route (`aipath_nerta_boss1`, 16 m) carries no `Speed` point, so the C#
+/// 1 m/s default overran her 10 s spawn buff (4504) by 6 s. Walk it at the actor's walking pace.
+pub(super) fn walks_scene_routes(cmd_set_id: u32) -> bool {
+    cmd_set_id == 197
+}
+
+/// Stonebrother Colossus (11363, `npc_grade_id = 2`) has a 5 m base smash (18374) and a 5 m
+/// actor radius; close to melee reach like a dungeon boss instead of parking 10.5 m away.
+pub(super) fn closes_to_melee(template_id: u32) -> bool {
+    template_id == 11363
+}
+
+/// Rapid Strike (18422, plot 396) has `max_range = 4` (edge-to-edge = 5.1 m centre-to-centre),
+/// while its first hit circle (`aoe 2046`, r 3.0 m) only reaches ~1.95 m edge-to-edge. Close in
+/// before casting so all three strikes connect.
+pub(super) fn combat_skill_max_range(skill_type: u32) -> Option<f32> {
+    (skill_type == 18422).then_some(1.8)
+}
+
+/// The Blackbeard bomb gimmick (47, Bomber 18104 and Nerta's Bomb Drop 18813): flies
+/// ballistically under gravity with its launch offset turned with the thrower.
+pub(super) fn is_thrown_trap(template_id: u32) -> bool {
+    template_id == 47
+}
+
+/// Stonebrother Colossus's falling boulder (gimmick 50, Overwhelm 18406 -> 18252).
+pub const FALLING_ROCK: u32 = 50;
 
 /// Keep incidental assistance near the pull.
 pub(super) fn helps_only_near_the_pull(world: &str) -> bool {
@@ -59,12 +96,13 @@ pub const POWDER_KEG_DOODAD: u32 = 5951;
 /// The powder keg item (equipped in the backpack slot).
 pub const POWDER_KEG_ITEM: u32 = 25002;
 
-/// The final-room cinematic timer belongs to the invisible cue actor, and the bandits' staff
-/// pickups run once from the caster.
+/// The final-room cinematic timer belongs to the invisible cue actor, the bandits' staff
+/// pickups run once from the caster, and the Colossus boulder impact (18252) spawns one shatter
+/// particle doodad (5080, effect 20908) at the rock instead of multiplying across nearby targets.
 pub(super) fn applies_to_source(skill_id: u32, effect_id: u32) -> bool {
     matches!(
         (skill_id, effect_id),
-        (19535, 24195) | (19019, 24232) | (19022, 24231)
+        (19535, 24195) | (19019, 24232) | (19022, 24231) | (18252, 20908)
     )
 }
 
@@ -93,7 +131,7 @@ pub(super) fn plot_ground(
     event_id: u32,
     zone_id: impl FnOnce() -> u32,
 ) -> Option<PlotGround> {
-    let colossus = matches!(skill_id, 18374 | 18401 | 18406 | 19248) && zone_id() == 262;
+    let colossus = matches!(skill_id, 18374 | 18401 | 18406 | 19248 | 19528) && zone_id() == 262;
     colossus.then_some(PlotGround::ColossusFist {
         near: matches!(event_id, 3199 | 3201),
     })
@@ -167,12 +205,22 @@ fn is_stonebrother(c: &AiCtx<'_>) -> bool {
     c.npc.data().unit.template_id == 11363 && c.obj.transform().zone_id == 262
 }
 
-/// `ShouldReturn` of the Colossus: it leashes to its room.
+fn is_nerta(c: &AiCtx<'_>) -> bool {
+    c.npc.data().unit.template_id == 11362 && c.obj.transform().zone_id == 262
+}
+
+/// `ShouldReturn` of the Colossus and Nerta: each leashes to its boss room.
+/// Nerta's intro path moves her `idle_position` to the west end `(500.3, 330.1)`, 52-64 m from
+/// her room's east entrance (`X = 552..565`), which otherwise exceeded her 50 m / 40 m return
+/// distances and immediately reset her when chasing players entering from the east.
 pub(super) fn leash(c: &AiCtx<'_>, me: Vec3, target_position: Vec3) -> Option<bool> {
     if is_stonebrother(c) {
         return Some(
             !npc::in_stonebrother_arena(me) || !npc::in_stonebrother_arena(target_position),
         );
+    }
+    if is_nerta(c) {
+        return Some(!in_nerta_arena(me) || !in_nerta_arena(target_position));
     }
     None
 }
@@ -203,16 +251,28 @@ pub(super) fn walker_floor(
     {
         // Keep the large ground actor on the room's level if a ray hits the
         // floor beneath the arena or the collision mesh above its feet.
-        if let Some(floor) = spawner_z.filter(|_| !(149.0..=156.0).contains(&target_z)) {
+        if let Some(floor) = spawner_z.filter(|_| !(148.0..=158.0).contains(&target_z)) {
             target_z = floor;
         }
     }
     target_z
 }
 
-/// The Colossus room around the authored spawn, above the passages underneath.
+/// The Colossus room around the authored spawn (`X = 573..650, Y = 386..468`), including its
+/// west entry and four corners above the passages underneath, stopping short of the west
+/// corridor (`X < 572`) and the north exit rock wall (`Y = 470`).
 pub(crate) fn in_stonebrother_arena(pos: Vec3) -> bool {
-    (pos.x - 614.4).hypot(pos.y - 423.4) <= 31.0 && (149.0..=160.0).contains(&pos.z)
+    (573.0..=650.0).contains(&pos.x)
+        && (386.0..=468.0).contains(&pos.y)
+        && (148.0..=160.0).contains(&pos.z)
+}
+
+/// Nerta's room (`X = 486..566, Y = 302..366`), stopping at the locked storage door (`X = 487`)
+/// and the north rock wall (`Y = 365.8`) while covering the east entrance ramp (`X = 552..566`).
+pub(crate) fn in_nerta_arena(pos: Vec3) -> bool {
+    (486.0..=566.0).contains(&pos.x)
+        && (302.0..=366.0).contains(&pos.y)
+        && (162.0..=174.0).contains(&pos.z)
 }
 
 /// A placed powder keg's `SpawnGimmick` detonates the keg.

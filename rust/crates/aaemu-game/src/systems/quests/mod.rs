@@ -104,6 +104,10 @@ pub struct System {
     /// Characters that were selected but have not sent `CSNotifyInGameCompletedPacket` yet
     /// (deviation, see `PORTING.md`): their evaluations wait in `deferred`.
     entering: Mutex<HashSet<u32>>,
+    /// Characters mid-instance load (`CSInstanceLoaded` handled, waiting for
+    /// `CSNotifyInGameCompletedPacket` or first movement): area spheres wait until the client
+    /// leaves its loading screen so entrance events do not start behind the loading screen.
+    awaiting_in_game: Mutex<HashSet<u32>>,
     /// Evaluations requested for a character in `entering`; moved to `queue` once it is in game.
     deferred: Mutex<VecDeque<(Weak<Player>, u32, QuestHandle)>>,
     /// Serializes `DoQueuedEvaluations`.
@@ -342,6 +346,31 @@ impl System {
             .retain(|(_, c, _)| *c != character_id);
     }
 
+    /// `CSInstanceLoadedPacket` (after a server-initiated load): park area-sphere triggers until
+    /// the client finishes loading (`CSNotifyInGameCompletedPacket`) or begins moving.
+    pub fn begin_awaiting_in_game(&self, character_id: u32) {
+        self.awaiting_in_game
+            .lock()
+            .expect("awaiting_in_game poisoned")
+            .insert(character_id);
+    }
+
+    /// Releases an instance-loading character so area spheres fire normally.
+    pub fn finish_awaiting_in_game(&self, character_id: u32) {
+        self.awaiting_in_game
+            .lock()
+            .expect("awaiting_in_game poisoned")
+            .remove(&character_id);
+    }
+
+    /// Whether the character is still behind an instance loading screen.
+    pub fn is_awaiting_in_game(&self, character_id: u32) -> bool {
+        self.awaiting_in_game
+            .lock()
+            .expect("awaiting_in_game poisoned")
+            .contains(&character_id)
+    }
+
     /// `DoQueuedEvaluations`: runs `RunCurrentStep` for every queued quest (evaluations
     /// requested meanwhile are processed in the same loop).
     pub fn run_queued_evaluations(&self, server: &GameServer) {
@@ -517,6 +546,7 @@ pub fn on_character_selected(server: &GameServer, player: &PlayerRef) {
 pub fn on_leave_world(server: &GameServer, character_id: u32) {
     server.systems.quests.remove_quest_timer(character_id, 0);
     server.systems.quests.forget_entering(character_id);
+    server.systems.quests.finish_awaiting_in_game(character_id);
     server.systems.quests.spheres.forget_character(character_id);
     server.systems.quests.quest_map.forget(character_id);
 }
@@ -525,6 +555,7 @@ pub fn on_leave_world(server: &GameServer, character_id: u32) {
 /// parked since [`on_character_selected`].
 pub fn on_in_game_completed(server: &GameServer, character_id: u32) {
     server.systems.quests.finish_entering(character_id);
+    server.systems.quests.finish_awaiting_in_game(character_id);
 }
 
 /// Registers this subsystem's C->S packets.

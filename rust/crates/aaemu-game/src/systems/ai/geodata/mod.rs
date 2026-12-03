@@ -266,7 +266,8 @@ fn direct_ground_route(server: &GameServer, instance_id: u32, start: Vec3, end: 
     if !(0.25..=24.0).contains(&distance) || (end.z - start.z).abs() > 4.0 {
         return false;
     }
-    let segments = (distance / 3.0).ceil() as u32;
+    let segments = (distance / 1.5).ceil() as u32;
+    let step_len = distance / segments as f32;
     let mut from = [start.x, start.y, start.z];
     for step in 1..=segments {
         let t = step as f32 / segments as f32;
@@ -276,6 +277,9 @@ fn direct_ground_route(server: &GameServer, instance_id: u32, start: Vec3, end: 
         else {
             return false;
         };
+        if z - from[2] > MAX_WALK_CLIMB * step_len + WALK_CLIMB_SLACK {
+            return false;
+        }
         let to = [x, y, z];
         if !terrain_supports_step(server, instance_id, from, to)
             || walk_blocked(server, instance_id, from, to) != Some(false)
@@ -330,11 +334,39 @@ fn fallback_path(
     me: Vec3,
     target: Vec3,
 ) -> Option<usize> {
-    let mut res_list = match c.ai.path_node.find_path(geo, start, end) {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::error!("FindPath for npc {}: {}", c.npc.obj_id, e.0);
-            return None;
+    let instance_id = c.obj.transform().instance_id;
+    let zone_key = c.obj.transform().zone_id;
+    let has_collision = super::collision::phys_world(c.server, instance_id).is_some();
+    // With collision available, keep the full A* waypoint chain intact so `walkable_reduction`
+    // only takes shortcuts that clear walls, slopes and ledges; the blind 2 m Douglas-Peucker
+    // pass in `find_path` otherwise cuts curved cave walls (e.g. Sharpwind Mines Nerta's room)
+    // before collision reduction can check them.
+    let mut res_list = if has_collision {
+        match c
+            .ai
+            .path_node
+            .find_route(geo, start, end, DEFAULT_AGENT_RADIUS)
+        {
+            Ok(Some(route)) if route.approaches_goal() => {
+                let mut result = route.positions;
+                result.push(c.ai.path_node.end_point_pos);
+                c.ai.path_node.position = result[0];
+                c.ai.path_node.current_target_pos = Vec3::default();
+                result
+            }
+            Ok(_) => Vec::new(),
+            Err(e) => {
+                tracing::error!("FindPath for npc {}: {}", c.npc.obj_id, e.0);
+                return None;
+            }
+        }
+    } else {
+        match c.ai.path_node.find_path(geo, start, end) {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::error!("FindPath for npc {}: {}", c.npc.obj_id, e.0);
+                return None;
+            }
         }
     };
     // The enclosing nodes select topology, not mandatory detours through the start
@@ -348,8 +380,6 @@ fn fallback_path(
     if res_list.last() != Some(&target) {
         res_list.push(target);
     }
-    let instance_id = c.obj.transform().instance_id;
-    let zone_key = c.obj.transform().zone_id;
     if let Some(r) = walkable_reduction(c.server, geo, zone_key, instance_id, &res_list, 10) {
         c.ai.path_node.found_path = r;
         return Some(res_list.len());

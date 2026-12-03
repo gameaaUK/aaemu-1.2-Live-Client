@@ -43,6 +43,7 @@ pub const TICK_DELAY: Duration = Duration::from_millis(50);
 /// The template id that gets `GimmickMovementFloatToSurface` (Recovered Treasure Chest).
 pub const FLOAT_TO_SURFACE_TEMPLATE_ID: u32 = 37;
 pub(in crate::systems::npcs) const SORVELL_BARREL_TEMPLATE_ID: u32 = encounters::FALLING_BARREL;
+pub(in crate::systems::npcs) const COLOSSUS_ROCK_TEMPLATE_ID: u32 = encounters::FALLING_ROCK;
 const PALACE_BOULDER_TEMPLATE_ID: u32 = encounters::ROLLING_BOULDER;
 // Barrel impacts retain a fraction of their speed, then settle before the fuse.
 const BARREL_RESTITUTION: f32 = 0.24;

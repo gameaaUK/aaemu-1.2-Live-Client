@@ -127,7 +127,8 @@ fn collision_tick(
         let t = g.unit.transform;
         ([t.x, t.y, t.z], g.vel, g.spawner_unit_id)
     };
-    let segment_start = if uses_ballistic_motion(template.id) {
+    let swept = uses_ballistic_motion(template.id) || template.id == COLOSSUS_ROCK_TEMPLATE_ID;
+    let segment_start = if swept {
         active.state().last_pos
     } else {
         origin
@@ -172,9 +173,7 @@ fn collision_tick(
     let mut seen: Vec<([f32; 3], f32, u32)> = Vec::new();
     let mut contacts: Vec<(u32, WorldObject)> = Vec::new();
     for unit in candidates {
-        if !contact_unit(world, &unit)
-            || (uses_ballistic_motion(template.id) && unit.obj_id() == source_id)
-        {
+        if !contact_unit(world, &unit) || (swept && unit.obj_id() == source_id) {
             continue;
         }
         let p = world.world_pos_rot(&unit);
@@ -643,20 +642,31 @@ pub fn gimmick_tick(
                     let support = floor + clearance(rot);
                     if next_z <= support {
                         next_z = support;
-                        let rebound = -g.vel[2] * BARREL_RESTITUTION;
-                        if rebound >= BARREL_REST_SPEED {
-                            g.vel[2] = rebound;
-                            g.ang_vel = g.ang_vel.map(|w| w * 0.5);
-                        } else {
-                            // Settle on an end or on the side, whichever is nearer.
-                            if let Some(proxy) = st.barrel_proxy {
-                                rot = proxy.rest_pose(rot);
-                                next_z = floor + proxy.floor_clearance(rot);
-                            }
+                        if active
+                            .template
+                            .as_ref()
+                            .is_some_and(|t| t.disappear_by_collision && t.collision_skill_id != 0)
+                        {
+                            // A ceiling-dropped rock shatters on floor impact and casts its
+                            // collision skill (18252) once via the scenery_hit handler below.
+                            scenery_hit = true;
                             st.barrel_floor = None;
-                            vel = [0.0; 3];
-                            g.vel = vel;
-                            g.ang_vel = [0.0; 3];
+                        } else {
+                            let rebound = -g.vel[2] * BARREL_RESTITUTION;
+                            if rebound >= BARREL_REST_SPEED {
+                                g.vel[2] = rebound;
+                                g.ang_vel = g.ang_vel.map(|w| w * 0.5);
+                            } else {
+                                // Settle on an end or on the side, whichever is nearer.
+                                if let Some(proxy) = st.barrel_proxy {
+                                    rot = proxy.rest_pose(rot);
+                                    next_z = floor + proxy.floor_clearance(rot);
+                                }
+                                st.barrel_floor = None;
+                                vel = [0.0; 3];
+                                g.vel = vel;
+                                g.ang_vel = [0.0; 3];
+                            }
                         }
                     }
                 }

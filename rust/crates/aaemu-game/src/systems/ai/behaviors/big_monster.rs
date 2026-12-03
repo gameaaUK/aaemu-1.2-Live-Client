@@ -37,8 +37,10 @@ pub(super) fn big_monster_attack_enter(c: &mut AiCtx<'_>, k: BehaviorKind) {
     // Maddened Shaman's Flame Cluster (19981, 20 m) were used from melee range in Kroloal
     // Cradle, like Sharpwind's Sniper, Fortuneteller, Illusionist and Colossus before them.
     // Dungeon bosses keep closing in: Calleil (21084, 15 m) follows his victim through the
-    // north gate and Musperosa round her room.
-    let boss = npc::template(c.server, &c.npc).is_some_and(|t| t.npc_grade_id == BOSS_GRADE);
+    // north gate, Musperosa round her room, and Stonebrother Colossus (11363, grade 2, 18374 5 m
+    // with a 5 m radius) into fist reach instead of parking 10.5 m away.
+    let boss = npc::template(c.server, &c.npc)
+        .is_some_and(|t| t.npc_grade_id == BOSS_GRADE || encounters::closes_to_melee(t.id));
     if let Some(skill) = ai_skills::new_skill(c, template_scalars(c).base_skill_id as u32)
         .filter(|skill| !boss && ranged_base_attack(&skill.template))
     {
@@ -99,10 +101,11 @@ pub(super) fn big_monster_attack_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_
                 .skills
                 .skill(s.skill_type)
                 .is_some_and(|tpl| {
+                    let max_range = encounters::combat_skill_max_range(s.skill_type)
+                        .map_or(tpl.max_range as f32, |cap| (tpl.max_range as f32).min(cap));
                     !tpl.source_dead
                         && (!stunned || tpl.source_stun)
-                        && ((target_dist >= tpl.min_range as f32
-                            && target_dist <= tpl.max_range as f32)
+                        && ((target_dist >= tpl.min_range as f32 && target_dist <= max_range)
                             || (ai_skills::is_self_target(tpl) && tpl.max_range == 0))
                 })
         })
