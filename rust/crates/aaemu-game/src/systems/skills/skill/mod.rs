@@ -7,6 +7,7 @@
 use crate::models::transform::PositionAndRotation;
 use crate::server::GameServer;
 use crate::systems::instances::encounters::hooks as encounter_hooks;
+use crate::systems::instances::encounters::registry as encounters;
 use crate::world::{now_ms, WorldObject};
 
 use self::casting::schedule_cast_completion;
@@ -324,6 +325,14 @@ fn use_skill_impl(
     let active_task = caster
         .with_unit(|u| u.unit().skill_state.skill_task.clone())
         .flatten();
+    // Instant triggered tombstone summon (Lady Velarre 16442, fired by buff 2586 timeout via
+    // SpecialEffect::SkillUse) has no cast or channel slot of its own and must not be blocked by
+    // or interrupt an active channel or cancel ongoing buffs.
+    let concurrent_instant = bypass_gcd
+        && encounters::is_velarre_tombstone_summon(skill.id)
+        && template.casting_time <= 0
+        && template.channeling_time <= 0
+        && template.plot_id.is_none();
     if let Some(task) = &active_task {
         match task.kind {
             // An instant triggered skill leaves the task slot to the cast in progress.
@@ -338,7 +347,7 @@ fn use_skill_impl(
                 return (unit_reqs::skill_result_for_key("skill_on_casting"), 0);
             }
             SkillTaskKind::EndChanneling { .. }
-                if !task.skill.template.stop_channeling_on_start_skill =>
+                if !concurrent_instant && !task.skill.template.stop_channeling_on_start_skill =>
             {
                 tracing::debug!(
                     skill_id = skill.id,
@@ -424,9 +433,11 @@ fn use_skill_impl(
             return (skill_result::INVALID_TARGET, 0);
         }
     }
-    if let Some(task) = active_task {
-        if let SkillTaskKind::EndChanneling { channel_doodad } = task.kind {
-            stop(server, &task.skill, caster, channel_doodad);
+    if !concurrent_instant {
+        if let Some(task) = active_task {
+            if let SkillTaskKind::EndChanneling { channel_doodad } = task.kind {
+                stop(server, &task.skill, caster, channel_doodad);
+            }
         }
     }
     if !bypass_gcd {
@@ -447,7 +458,7 @@ fn use_skill_impl(
         state.hit_types.clear();
     }
     caster.with_unit(|u| u.unit_mut().skill_state.condition_chance = true);
-    if template.cancel_ongoing_buffs {
+    if template.cancel_ongoing_buffs && !encounters::is_velarre_tombstone_summon(skill.id) {
         // `skills.keep_stealth`: a stealth skill keeps the caster's stealth buffs through its
         // own start/use cancel loop (see `buffs::trigger_remove_on_keep_stealth`).
         let trigger = |on| {

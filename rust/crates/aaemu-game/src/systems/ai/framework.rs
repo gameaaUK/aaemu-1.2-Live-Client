@@ -274,7 +274,7 @@ pub struct LedgeBlock {
 
 /// Bookkeeping of the last chase route (`behaviors::move_in_range` / `update_target`); the C#
 /// code only compared the victim position with `PathNode.EndPointPos`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChasePath {
     /// Object id of the victim the route was computed for.
     pub target: u32,
@@ -283,6 +283,10 @@ pub struct ChasePath {
     /// The search produced waypoints (an exhausted route is only re-planned in that case, so a
     /// failing lookup does not retry every throttle period).
     pub had_route: bool,
+    /// Last NPC position where chase progress was observed along `found_path`.
+    pub progress_pos: Vec3,
+    /// Unix ms of `progress_pos`.
+    pub progress_at_ms: i64,
 }
 
 /// `NpcAi` (one per NPC with an `AiFileId` the factory knows).

@@ -426,7 +426,10 @@ pub(super) fn check(
         // The client data permits these utility casts so the client will send
         // them while anchored. Keep the server's ordinary stun check even if
         // somebody uses that same compact database for their local server.
-        let permits_stun = template.source_stun && !ship_utility;
+        // Lady Velarre's tombstone summon (16442) fires from the tombstone's
+        // timed buff while Velarre is alive, even if Velarre is stunned.
+        let permits_stun = (template.source_stun && !ship_utility)
+            || encounters::is_velarre_tombstone_summon(skill.id);
         if !permits_stun && !anchored_utility && (buff.stun || buff.sleep || buff.knockdown) {
             return fail("skill_cannot_cast_in_stun");
         }

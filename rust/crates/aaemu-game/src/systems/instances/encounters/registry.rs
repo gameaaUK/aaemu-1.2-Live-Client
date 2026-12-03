@@ -10,11 +10,13 @@ use super::{armory, cradle, hadir, howling_abyss, palace_cellar, sharpwind};
 // ---- AI and command sets
 
 /// Command sets whose `FollowPath` routes are walked at the actor's own walking pace
-/// (Burnt Castle Armory, Kroloal Cradle, Sharpwind Mines). See [`armory::walks_scene_routes`],
-/// [`cradle::walks_scene_routes`] and [`sharpwind::walks_scene_routes`].
+/// (Burnt Castle Armory, Kroloal Cradle, Hadir Farm, Sharpwind Mines). See
+/// [`armory::walks_scene_routes`], [`cradle::walks_scene_routes`],
+/// [`hadir::walks_scene_routes`] and [`sharpwind::walks_scene_routes`].
 pub fn walks_scene_routes(cmd_set_id: u32) -> bool {
     armory::walks_scene_routes(cmd_set_id)
         || cradle::walks_scene_routes(cmd_set_id)
+        || hadir::walks_scene_routes(cmd_set_id)
         || sharpwind::walks_scene_routes(cmd_set_id)
 }
 
@@ -27,9 +29,11 @@ pub fn is_encounter_intro(cmd_set_id: u32) -> bool {
 }
 
 /// The actor flags of a `FollowPath` route that is run rather than walked (Sharpwind Mines,
-/// Burnt Castle Armory).
+/// Burnt Castle Armory, Hadir Farm).
 pub fn route_runs_with_flags(route: &str) -> Option<u8> {
-    sharpwind::route_runs_with_flags(route).or_else(|| armory::route_runs_with_flags(route))
+    sharpwind::route_runs_with_flags(route)
+        .or_else(|| armory::route_runs_with_flags(route))
+        .or_else(|| hadir::route_runs_with_flags(route))
 }
 
 /// A skill that a `RunCommandSet` appends to its command set for the target template
@@ -249,9 +253,16 @@ pub fn is_nerta_bomb_drop(buff_id: u32, npc_template_id: impl FnOnce() -> Option
 /// Nerta's Bomb Drop buffs (Sharpwind Mines).
 pub use super::sharpwind::{NERTA_BOMB_BUFF, NERTA_BOMB_BUFF_2};
 
-/// Buffs whose skill controller the server runs on a character too (Hadir Farm).
-pub fn server_runs_buff_controller(buff_id: u32) -> bool {
-    hadir::server_runs_buff_controller(buff_id)
+/// Buffs whose dispel lands a close-range player victim clear of the caster's collision
+/// capsule (Hadir Farm: Rotten Flesh Golem Slam 2659).
+pub fn lands_slam_victim_clear_of_caster(buff_id: u32) -> bool {
+    hadir::lands_slam_victim_clear_of_caster(buff_id)
+}
+
+/// Instant triggered tombstone summon that fires concurrently even while its caster is
+/// channeling or stunned (Hadir Farm: Lady Velarre 16442).
+pub fn is_velarre_tombstone_summon(skill_id: u32) -> bool {
+    hadir::is_velarre_tombstone_summon(skill_id)
 }
 
 /// The caster a buff trigger takes as its source instead of the buff's owner.

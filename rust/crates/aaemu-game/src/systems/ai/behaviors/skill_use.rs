@@ -213,6 +213,15 @@ pub(super) fn set_weapon_range(
     k: BehaviorKind,
     skill: &crate::systems::skills::state::SkillRef,
 ) {
+    // Self-targeted utility / summon skills (e.g. Marmas's Illusion 16680 with max_range 20
+    // or Summon Skeleton 16688 with max_range 50) are not weapon attacks and must not widen
+    // the NPC's melee chase stopping distance.
+    if skill.id != 2
+        && skill.template.weapon_slot_for_range_id <= 0
+        && ai_skills::is_self_target(&skill.template)
+    {
+        return;
+    }
     let skill_range = crate::systems::skills::skill::apply_skill_modifiers(
         c.server,
         skill,

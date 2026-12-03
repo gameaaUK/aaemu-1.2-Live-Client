@@ -476,7 +476,13 @@ pub fn move_to(server: &GameServer, sim: &SimRef, npc: &NpcRef, target: Vec3) {
             a.current_behavior() == Some(super::framework::BehaviorKind::ReturnState)
         })
         .unwrap_or(false);
-    let mut distance = npc::base_move_speed(server, npc, returning) * (100.0 / 1000.0);
+    let running = lock_sim(sim).running_mode;
+    let base_speed = if running {
+        npc::running_move_speed(server, npc)
+    } else {
+        npc::base_move_speed(server, npc, returning)
+    };
+    let mut distance = base_speed * (100.0 / 1000.0);
     distance *= npc::move_speed_mul(&obj);
     if distance < 0.01 {
         on_move(server, sim, npc);

@@ -129,6 +129,7 @@ fn tick_current_ai_command(c: &mut AiCtx<'_>, delta_ms: i64) {
                 // well below the actor's own walk (1.8 m/s for the human model 18), which
                 // the client showed as a slow, sliding walk. A `Speed` point still overrides.
                 c.ai.path_handler.ai_path_speed = npc::walking_move_speed(c.server, &c.npc);
+                c.ai.path_handler.ai_path_actor_flags = None;
             }
             if cmd.param1 == 1 {
                 // An empty Param2 walked the current route (see above): keep its name.

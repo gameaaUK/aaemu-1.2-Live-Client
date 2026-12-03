@@ -307,8 +307,27 @@ pub fn npc_control_effect(
         .get(&target.obj_id)
         .map(|s| s.clone());
     match e.category_id {
-        // Signal, FollowUnit, GoAway
-        0 | 1 | 4 => {}
+        0 => {
+            // Signal (e.g. "GO_TO_RETURN")
+            if e.param_string.eq_ignore_ascii_case("GO_TO_RETURN") {
+                post(server, target.obj_id, |c| c.go_to_return());
+            }
+        }
+        1 => {
+            // FollowUnit
+            let follow_cmd = super::params::AiCommands::new(
+                0,
+                0,
+                AiCommandCategory::FollowUnit,
+                e.param_int,
+                &e.param_string,
+            );
+            post(server, target.obj_id, move |c| {
+                c.enqueue_ai_commands(&[follow_cmd], false)
+            });
+        }
+        // GoAway
+        4 => {}
         2 => {
             // FollowPath
             if !begin_patrol(target) {
@@ -317,7 +336,7 @@ pub fn npc_control_effect(
             if let Some(sim) = sim {
                 {
                     let mut s = simulation::lock_sim(&sim);
-                    s.running_mode = false;
+                    s.running_mode = e.param_int >= 2;
                     s.move_to_path_enabled = false;
                     s.move_file_name = e.param_string.clone();
                 }

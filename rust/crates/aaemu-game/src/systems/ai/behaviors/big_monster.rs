@@ -2,6 +2,7 @@ use rand::Rng;
 
 use crate::models::movement::{GameStanceType, MoveTypeAlertness};
 use crate::systems::instances::encounters::registry as encounters;
+use crate::systems::skills::types::skill_result;
 
 use super::super::combat::set_in_battle;
 use super::super::framework::{AiCtx, BehaviorKind};
@@ -142,7 +143,6 @@ pub(super) fn big_monster_attack_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_
     if !can_use_skill(c, k) {
         return;
     }
-    c.st(k).strafe_during_delay = false;
     let target = current_target(c);
     let target_dist = target
         .as_ref()
@@ -209,25 +209,33 @@ pub(super) fn big_monster_attack_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_
         None
     };
     let Some(selected) = selected else {
-        // If skill list is empty, get Base skill
-        if let Some(target) = target {
-            // The fallback pick sets the weapon range from whatever template skill it chose.
-            // A big monster's chase range must not follow it: Viboros kept the 30 m of a
-            // ranged pick and stood 15 m from the party for the rest of the fight.
-            let (min_range, max_range) = {
+        // Only fall back to template InCombat skills when the BigMonster param has no
+        // authored combat_skills list. Otherwise all eligible skills and base_skill_id are
+        // simply on cooldown; falling back to pick_skill_and_use_it would bypass healthRange
+        // (e.g. casting Marmas's Illusion 16680 above 30% HP or Golem's Poisonous Explosion
+        // 16204) and clear strafe_during_delay on skipped ticks.
+        if combat_skills.is_empty() {
+            if let Some(target) = target {
+                // The fallback pick sets the weapon range from whatever template skill it chose.
+                // A big monster's chase range must not follow it: Viboros kept the 30 m of a
+                // ranged pick and stood 15 m from the party for the rest of the fight.
+                let (min_range, max_range) = {
+                    let s = c.st(k);
+                    (s.min_weapon_range, s.max_weapon_range)
+                };
+                c.st(k).strafe_during_delay = false;
+                pick_skill_and_use_it(c, k, SkillUseConditionKind::InCombat, &target, target_dist);
                 let s = c.st(k);
-                (s.min_weapon_range, s.max_weapon_range)
-            };
-            pick_skill_and_use_it(c, k, SkillUseConditionKind::InCombat, &target, target_dist);
-            let s = c.st(k);
-            s.min_weapon_range = min_range;
-            s.max_weapon_range = max_range;
+                s.min_weapon_range = min_range;
+                s.max_weapon_range = max_range;
+            }
         }
         return;
     };
     let Some(skill) = ai_skills::new_skill(c, selected.skill_type) else {
         return;
     };
-    use_skill(c, k, skill, target.as_ref(), selected.skill_delay);
-    c.st(k).strafe_during_delay = selected.strafe_during_delay;
+    if use_skill(c, k, skill, target.as_ref(), selected.skill_delay) == skill_result::SUCCESS {
+        c.st(k).strafe_during_delay = selected.strafe_during_delay;
+    }
 }

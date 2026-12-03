@@ -368,7 +368,10 @@ fn aura_targets(server: &GameServer, owner: &WorldObject, entry: &Entry) -> Hash
         &Target::Obj(owner.clone()),
         units,
     );
-    if admits_self(entry.aura_relation) && !units.iter().any(|u| u.same(owner)) {
+    if !entry.aura_child_only
+        && admits_self(entry.aura_relation)
+        && !units.iter().any(|u| u.same(owner))
+    {
         units.push(owner.clone());
     }
     units.into_iter().map(|u| u.obj_id()).collect()
@@ -394,13 +397,16 @@ fn attached_unit_ids(owner: &WorldObject) -> Vec<u32> {
 }
 
 /// The relations whose `FilterWithRelation` result contains the caster itself (AURA-2).
+///
+/// `Any` (`aura_relation_id = 0`) targets nearby other units without granting the slave buff
+/// to the aura owner itself: for example Marmas's aura buff 3037 (`aura_relation = Any`,
+/// `aura_radius = 50`, `aura_slave_buff = 3038`, immune to tag 518) protects nearby players
+/// from the ghost weakening cloud (doodad 4148, buff 3019, tag 518) while leaving Marmas
+/// himself vulnerable to 3019.
 fn admits_self(relation: SkillTargetRelation) -> bool {
     matches!(
         relation,
-        SkillTargetRelation::Any
-            | SkillTargetRelation::Friendly
-            | SkillTargetRelation::Party
-            | SkillTargetRelation::Raid
+        SkillTargetRelation::Friendly | SkillTargetRelation::Party | SkillTargetRelation::Raid
     )
 }
 
