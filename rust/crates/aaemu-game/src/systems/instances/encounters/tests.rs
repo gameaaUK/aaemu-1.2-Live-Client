@@ -49,8 +49,13 @@ fn keys() {
 fn walks_scene_routes() {
     table(
         r::walks_scene_routes,
-        &[197, 222, 223, 224, 228, 229, 230, 234, 235, 236, 237],
-        &[0, 196, 198, 207, 221, 225, 227, 231, 232, 233, 238, 240],
+        &[
+            94, 99, 106, 107, 197, 222, 223, 224, 228, 229, 230, 234, 235, 236, 237,
+        ],
+        &[
+            0, 93, 95, 98, 100, 102, 105, 108, 196, 198, 207, 221, 225, 227, 231, 232, 233, 238,
+            240,
+        ],
     );
 }
 
@@ -67,6 +72,11 @@ fn is_encounter_intro() {
 fn route_runs_with_flags() {
     assert_eq!(r::route_runs_with_flags("aipath_alistair"), Some(4));
     assert_eq!(r::route_runs_with_flags("aipath_alistair_02"), Some(4));
+    assert_eq!(r::route_runs_with_flags("10473_2__move_00"), Some(4));
+    assert_eq!(r::route_runs_with_flags("10473_move_00"), Some(4));
+    assert_eq!(r::route_runs_with_flags("10473_move_01"), Some(4));
+    assert_eq!(r::route_runs_with_flags("10455_run_00"), Some(4));
+    assert_eq!(r::route_runs_with_flags("10473_1_move_00"), None);
     assert_eq!(r::route_runs_with_flags("aipath_alistai"), None);
     assert_eq!(r::route_runs_with_flags("x_aipath_alistair"), None);
     assert_eq!(r::route_runs_with_flags(""), None);

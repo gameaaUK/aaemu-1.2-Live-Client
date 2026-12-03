@@ -143,9 +143,33 @@ fn tick_current_ai_command(c: &mut AiCtx<'_>, delta_ms: i64) {
             c.ai.ai_skill_id = cmd.param1;
             let skill_id = c.ai.ai_skill_id;
             if let Some(tpl) = c.server.game_data.systems.skills.skill(skill_id).cloned() {
-                let target = current_target(c)
+                let mut target = current_target(c)
                     .filter(WorldObject::is_unit)
                     .unwrap_or_else(|| c.obj.clone());
+                // Scripted hostile skills (such as Hieronimus's Meteor Shower 15629 in command
+                // set 103) cannot target the caster itself; resolve the nearest attackable unit
+                // within range when no target is selected yet.
+                if tpl.target_type == crate::systems::skills::types::SkillTargetType::Hostile as i32
+                    && target.same(&c.obj)
+                {
+                    let range = (tpl.max_range as f32).max(25.0);
+                    let mut best: Option<(f32, WorldObject)> = None;
+                    for (u, _) in npc::units_around(c.server, &c.obj, range, false) {
+                        if u.same(&c.obj)
+                            || npc::is_dead(&u)
+                            || !super::super::combat::can_attack(c.server, &c.obj, &u)
+                        {
+                            continue;
+                        }
+                        let dist = npc::distance_to(c.server, &c.obj, &u, false);
+                        if best.as_ref().is_none_or(|(d, _)| dist < *d) {
+                            best = Some((dist, u));
+                        }
+                    }
+                    if let Some((_, hostile)) = best {
+                        target = hostile;
+                    }
+                }
                 let r = crate::systems::skills::skill::unit_use_skill(
                     c.server, &c.obj, skill_id, &target,
                 );

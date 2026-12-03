@@ -852,7 +852,7 @@ pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
     }
     let mut current_weight = 0;
     let mut packets = CompressedGamePackets::new();
-    let mut deferred_application = None;
+    let mut deferred_applications = Vec::new();
     let replaces_effects = encounters::is_combuster_self_destruct_skill(t.id);
     let mut effect_source = EffectSource::from_skill(skill.clone());
     if save_portal {
@@ -985,11 +985,17 @@ pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
             if effective.as_ref().is_some_and(|n| n.data().unit.is_dead()) {
                 // skip: KillNpcWithoutCorpse happens before death
             } else {
+                // Defer self-despawn until the remaining effects of the same cast (such as death
+                // bubbles and explosion / vanish doodads on 17245, 18044, 17132, 17196) have run
+                // while the caster is still present in a world region.
+                let removes_caster = effective
+                    .as_ref()
+                    .is_some_and(|n| n.obj_id == caster.obj_id());
                 if let Some(n) = npc {
                     args.caster = Some(WorldObject::from(n));
                 }
-                if deferred_effect.is_some() {
-                    deferred_application = Some((kind, template, args));
+                if deferred_effect.is_some() || removes_caster {
+                    deferred_applications.push((kind, template, args));
                 } else {
                     effects::apply(server, kind, template, &args, Some(&mut packets));
                 }
@@ -1044,7 +1050,7 @@ pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
     if !packets.is_empty() {
         broadcast(server, caster, &packets, true);
     }
-    if let Some((kind, template, args)) = deferred_application {
+    for (kind, template, args) in deferred_applications {
         effects::apply(server, kind, template, &args, None);
     }
     // Hack to consume TreasureMap items (as the C#).

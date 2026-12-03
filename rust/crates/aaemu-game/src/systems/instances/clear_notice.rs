@@ -356,23 +356,10 @@ mod tests {
         assert!(load(&dir).is_empty());
     }
 
-    /// The shipped data names the four final bosses (the NPCs whose `OnDeath` np_skill opens the
-    /// exit) in their instance worlds.
+    /// The shipped data does not broadcast developer placeholder clear notices.
     #[test]
-    fn shipped_data_has_the_four_final_bosses() {
+    fn shipped_data_has_no_placeholder_notices() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("app/Data");
-        let mut list = load(&dir);
-        list.sort_by(|a, b| a.world.cmp(&b.world));
-        assert_eq!(
-            list.iter()
-                .map(|n| (n.world.as_str(), n.npc_template_id, n.text.as_str()))
-                .collect::<Vec<_>>(),
-            vec![
-                ("instance_burntcastle_armory", 8962, TEXT),
-                ("instance_cradle_of_destruction", 11171, TEXT),
-                ("instance_cuttingwind_deadmine", 12188, TEXT),
-                ("instance_hadir_farm", 9798, TEXT),
-            ]
-        );
+        assert!(load(&dir).is_empty());
     }
 }

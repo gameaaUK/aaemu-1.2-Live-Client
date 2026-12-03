@@ -237,15 +237,20 @@ pub(super) fn set_weapon_range(
     }
     let mut max_range_check = max_range_check as f32;
     // Deviation from the C#: MoveInRange stops at `attack_start_range_scale * max_weapon_range`,
-    // whereas `validation::check` requires edge-to-edge distance `<= weapon max_range` (3 m for
-    // unarmed Fist, 4 m for melee weapons). Keep a 1 m buffer inside that cast reach when scaling
-    // down by `attack_start_range_scale` so high-scale melee NPCs (e.g. Viboros's Spawn 11273 /
-    // 12959 with scale 3.0) close comfortably into melee range instead of parking at the outer edge
-    // or outside Fist reach.
-    if skill.id == 2 {
-        let scale = template_scalars(c).attack_start_range_scale;
-        if scale > 0.0 {
+    // whereas `validation::check` requires edge-to-edge distance `<= skill / weapon max_range`
+    // (3 m for unarmed Fist, 4 m for melee weapons, `skill.max_range` for ranged spells). Keep a
+    // 1 m buffer inside that cast reach when dividing by `attack_start_range_scale` so high-scale
+    // melee NPCs (e.g. Viboros's Spawn 11273 / 12959 with scale 3.0, Fire Elemental 8951 with
+    // scale 5.0) and high-scale ranged NPCs (e.g. Dominated Shaman 8966 / Warlock 8969 with scale
+    // 4.0 and 20 m spell 15926, which otherwise parked 80 m away on the Armory portal platforms)
+    // close comfortably inside cast range.
+    let scale = template_scalars(c).attack_start_range_scale;
+    if scale > 0.0 {
+        if skill.id == 2 {
             let reach = (max_range_check.min(MELEE_ATTACK_RANGE) - 1.0).max(1.0);
+            max_range_check = max_range_check.min(reach / scale);
+        } else if scale > 1.0 && max_range_check > 0.0 {
+            let reach = (max_range_check - 1.0).max(1.0);
             max_range_check = max_range_check.min(reach / scale);
         }
     }

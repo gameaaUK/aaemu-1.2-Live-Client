@@ -350,7 +350,15 @@ pub fn npc_control_effect(
                 encounters::appended_intro_skill(e.param_int, || target.data().unit.template_id)
             {
                 // Command set 103 uses the low-health staging actor for its opening lines.
-                // Finish with its authored vanish skill once the combat boss has appeared.
+                // If the combat boss (8962) has already appeared in the same instance, retire the
+                // legacy staging actor immediately so both do not deliver duplicate lines.
+                if server
+                    .world
+                    .world_of(&WorldObject::from(target))
+                    .is_some_and(|w| w.npc_by_template_id(8962).is_some())
+                {
+                    queued.clear();
+                }
                 queued.push(super::params::AiCommands::new(
                     0,
                     e.param_int,

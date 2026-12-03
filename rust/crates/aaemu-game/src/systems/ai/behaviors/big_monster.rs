@@ -41,12 +41,72 @@ pub(super) fn big_monster_attack_enter(c: &mut AiCtx<'_>, k: BehaviorKind) {
     // with a 5 m radius) into fist reach instead of parking 10.5 m away.
     let boss = npc::template(c.server, &c.npc)
         .is_some_and(|t| t.npc_grade_id == BOSS_GRADE || encounters::closes_to_melee(t.id));
-    if let Some(skill) = ai_skills::new_skill(c, template_scalars(c).base_skill_id as u32)
-        .filter(|skill| !boss && ranged_base_attack(&skill.template))
+    let scale = template_scalars(c).attack_start_range_scale;
+    // High-scale melee BigMonsters (e.g. Winters's Fire Elemental 8951 with scale 5.0, Bloody Hand
+    // Soldier 10534 with scale 3.0) otherwise keep `max_weapon_range = 0` and park at `scale`
+    // metres outside Fist (skill 2) reach.
+    if let Some(skill) =
+        ai_skills::new_skill(c, template_scalars(c).base_skill_id as u32).filter(|skill| {
+            (!boss && ranged_base_attack(&skill.template)) || (skill.id == 2 && scale > 2.0)
+        })
     {
         set_weapon_range(c, k, &skill);
     }
     c.st(k).enter = true;
+}
+
+/// If another live, visible, attackable unit still holds aggro on this NPC (for example the
+/// remaining Bloody Hand Soldiers 10534 charging Hieronimus 8962 right as the first soldier
+/// self-destructs), adopt the nearest one instead of immediately entering `ReturnState` (which
+/// applies `BUFF_NPC_RETURN` and clears the boss out of every charging attacker's aggro table).
+fn adopt_active_attacker(c: &mut AiCtx<'_>) -> bool {
+    let holders: Vec<u32> = c
+        .server
+        .systems
+        .skills
+        .aggro_watch
+        .lock()
+        .expect("aggro watch poisoned")
+        .get(&c.obj.obj_id())
+        .map(|s| s.iter().copied().collect())
+        .unwrap_or_default();
+    if holders.is_empty() {
+        return false;
+    }
+    let t = template_scalars(c);
+    let max_dist = if t.return_distance > 0.0 {
+        t.return_distance
+    } else {
+        50.0
+    };
+    let mut best: Option<(f32, crate::world::WorldObject)> = None;
+    for id in holders {
+        let Some(unit) = c.server.world.object(id) else {
+            continue;
+        };
+        if !unit.is_unit()
+            || npc::is_dead(&unit)
+            || !npc::unit_is_visible(c.server, &c.obj, &unit)
+            || !super::super::combat::can_attack(c.server, &c.obj, &unit)
+        {
+            continue;
+        }
+        let dist = npc::distance_to(c.server, &c.obj, &unit, true);
+        if dist <= max_dist && best.as_ref().is_none_or(|(d, _)| dist < *d) {
+            best = Some((dist, unit));
+        }
+    }
+    let Some((_, attacker)) = best else {
+        return false;
+    };
+    super::super::combat::add_unit_aggro(
+        c.server,
+        &c.obj,
+        crate::systems::skills::state::AggroKind::Damage,
+        &attacker,
+        1,
+    );
+    update_target(c)
 }
 
 /// `npcs.npc_grade_id` of the dungeon bosses (Hieronimus, Sorvell, Velarre, Calleil,
@@ -71,7 +131,7 @@ pub(super) fn big_monster_attack_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_
     let AiParamsKind::BigMonster { combat_skills } = &params.kind else {
         return;
     };
-    if !update_target(c) || should_return(c) {
+    if (!update_target(c) && !adopt_active_attacker(c)) || should_return(c) {
         c.on_no_aggro_target();
         return;
     }

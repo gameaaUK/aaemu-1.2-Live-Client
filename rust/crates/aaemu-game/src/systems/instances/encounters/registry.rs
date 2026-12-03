@@ -10,10 +10,12 @@ use super::{armory, cradle, hadir, howling_abyss, palace_cellar, sharpwind};
 // ---- AI and command sets
 
 /// Command sets whose `FollowPath` routes are walked at the actor's own walking pace
-/// (Kroloal Cradle, Sharpwind Mines). See [`cradle::walks_scene_routes`] and
-/// [`sharpwind::walks_scene_routes`].
+/// (Burnt Castle Armory, Kroloal Cradle, Sharpwind Mines). See [`armory::walks_scene_routes`],
+/// [`cradle::walks_scene_routes`] and [`sharpwind::walks_scene_routes`].
 pub fn walks_scene_routes(cmd_set_id: u32) -> bool {
-    cradle::walks_scene_routes(cmd_set_id) || sharpwind::walks_scene_routes(cmd_set_id)
+    armory::walks_scene_routes(cmd_set_id)
+        || cradle::walks_scene_routes(cmd_set_id)
+        || sharpwind::walks_scene_routes(cmd_set_id)
 }
 
 /// Command sets that play an encounter intro: while one runs or is queued, an aggro target
@@ -24,9 +26,10 @@ pub fn is_encounter_intro(cmd_set_id: u32) -> bool {
         || sharpwind::is_encounter_intro(cmd_set_id)
 }
 
-/// The actor flags of a `FollowPath` route that is run rather than walked (Sharpwind Mines).
+/// The actor flags of a `FollowPath` route that is run rather than walked (Sharpwind Mines,
+/// Burnt Castle Armory).
 pub fn route_runs_with_flags(route: &str) -> Option<u8> {
-    sharpwind::route_runs_with_flags(route)
+    sharpwind::route_runs_with_flags(route).or_else(|| armory::route_runs_with_flags(route))
 }
 
 /// A skill that a `RunCommandSet` appends to its command set for the target template
