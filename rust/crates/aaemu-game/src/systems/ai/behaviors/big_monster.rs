@@ -87,6 +87,7 @@ pub(super) fn big_monster_attack_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_
         .map_or(0.0, |t| npc::distance_to(c.server, &c.obj, t, false));
     // RequestAvailableSkills
     let hr = health_ratio(c);
+    let stunned = npc::is_stunned(c.server, &c.obj);
     let available: Vec<super::params::BigMonsterCombatSkill> = combat_skills
         .iter()
         .filter(|s| s.health_range_min <= hr && hr <= s.health_range_max)
@@ -99,24 +100,42 @@ pub(super) fn big_monster_attack_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_
                 .skill(s.skill_type)
                 .is_some_and(|tpl| {
                     !tpl.source_dead
+                        && (!stunned || tpl.source_stun)
                         && ((target_dist >= tpl.min_range as f32
                             && target_dist <= tpl.max_range as f32)
-                            || ai_skills::is_self_target(tpl))
+                            || (ai_skills::is_self_target(tpl) && tpl.max_range == 0))
                 })
         })
         .cloned()
         .collect();
     // PickSkill
     let t = template_scalars(c);
-    // At half health the Illusionist splits once the authored cooldown permits it.
-    let illusion = available
+    // Priority skills (Illusionist split, Musperosa's Petrifying Orbs and Lasso) fire ahead of
+    // ordinary skills once off cooldown; deprioritized skills (Musperosa's Witness) wait until no
+    // higher-priority combat skill is ready.
+    let priority: Vec<_> = available
         .iter()
-        .find(|skill| encounters::is_priority_combat_skill(skill.skill_type));
-    let selected = if let Some(illusion) = illusion {
-        Some(illusion.clone())
+        .filter(|skill| encounters::is_priority_combat_skill(skill.skill_type))
+        .collect();
+    let normal: Vec<_> = available
+        .iter()
+        .filter(|skill| !encounters::is_deprioritized_combat_skill(skill.skill_type))
+        .collect();
+    let base_ok = !ai_skills::on_cooldown(c, t.base_skill_id as u32)
+        && (!stunned
+            || c.server
+                .game_data
+                .systems
+                .skills
+                .skill(t.base_skill_id as u32)
+                .is_some_and(|tpl| tpl.source_stun));
+    let selected = if !priority.is_empty() {
+        Some(priority[rand::thread_rng().gen_range(0..priority.len())].clone())
+    } else if !normal.is_empty() {
+        Some(normal[rand::thread_rng().gen_range(0..normal.len())].clone())
     } else if !available.is_empty() {
         Some(available[rand::thread_rng().gen_range(0..available.len())].clone())
-    } else if !ai_skills::on_cooldown(c, t.base_skill_id as u32) {
+    } else if base_ok {
         Some(super::params::BigMonsterCombatSkill {
             skill_type: t.base_skill_id as u32,
             skill_delay: t.base_skill_delay,

@@ -482,3 +482,369 @@ async fn real_howling_orb_reentry_keeps_the_pulse_stacks() {
     run_orb_to_its_end(&server, &world, &orb);
     assert!(stacks() >= pulse_stacks, "the pulse stacks keep their 60 s");
 }
+
+/// #25: Viboros's Spawn (Normal 11273, Greater 12959) has `attack_start_range_scale = 3.0` and
+/// fights unarmed with base skill 2 (3 m Fist reach). `set_weapon_range` must cap its chase
+/// stop distance to 3 m rather than 4 m so it enters melee reach and lands attacks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_howling_viboros_spawn_enters_melee_range() {
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    for (world_name, zone, template_id) in [
+        ("instance_howling_abyss", 265_u32, 11273_u32),
+        (GREATER, ZONE, 12959_u32),
+    ] {
+        let (server, world) = real_encounter_server(&db, world_name, zone);
+        let spawn = super::npc::manager::create(
+            &server,
+            server.ids.object.get_next_id().unwrap(),
+            template_id,
+        )
+        .expect("Viboros's Spawn");
+        {
+            let mut d = spawn.data();
+            d.unit.transform.set_xyz(620.0, 620.0, 180.0);
+            d.unit.transform.zone_id = zone;
+        }
+        world.spawn(&spawn, &server.view_ctx());
+        crate::systems::ai::hooks::spawn_positioned(&server, &spawn);
+        let client = TestClient::new(&server, 1, 1);
+        let mut ch = test_character(1, "Target", 630.0, 620.0);
+        ch.unit.level = 50;
+        ch.unit.hp = 10_000;
+        ch.unit.max_hp = 10_000;
+        ch.unit.transform.set_xyz(630.0, 620.0, 180.0);
+        ch.unit.transform.zone_id = zone;
+        let player = spawn_player(&server, &client, ch, 0x10_0001);
+        crate::systems::ai::hooks::engage(&server, &spawn, &WorldObject::from(&player));
+        let spawn_obj = WorldObject::from(&spawn);
+        let player_obj = WorldObject::from(&player);
+        let mut closest_edge = f32::INFINITY;
+        for _ in 0..80 {
+            tick_ai(&server, &spawn);
+            let edge = crate::systems::skills::geometry::distance_to(
+                &server,
+                &crate::systems::skills::geometry::Target::Obj(spawn_obj.clone()),
+                &crate::systems::skills::geometry::Target::Obj(player_obj.clone()),
+                true,
+            );
+            closest_edge = closest_edge.min(edge);
+            if closest_edge <= 2.1 && player.data().unit.hp < 10_000 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            closest_edge <= 2.1,
+            "{world_name} Viboros's Spawn {template_id} stopped at {closest_edge:.2} m edge-to-edge (> 2 m melee chase target)"
+        );
+        assert!(
+            player.data().unit.hp < 10_000,
+            "{world_name} Viboros's Spawn {template_id} landed melee damage"
+        );
+    }
+}
+
+/// #29: Casting Trieste's Secret Weapon (Normal 19517 -> gimmick 64 -> 19520, Greater 21125 ->
+/// gimmick 66 -> 21126) with a ground target aimed at Musperosa launches one ballistic bolt that
+/// flies into Musperosa at both medium (12 m) and close (3 m) range, dispelling her Frenzy /
+/// Thickened Skin (4248 / 5299) and applying Stun (4037 / 5366).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_howling_trieste_secret_weapon_hits_musperosa() {
+    use crate::systems::skills::types::{SkillCastTarget, SkillCaster};
+
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    for (world_name, zone, boss_id, frenzy_buff, launch_skill, gimmick_id, stun_buff) in [
+        (
+            "instance_howling_abyss",
+            265_u32,
+            11195_u32,
+            4248_u32,
+            19517_u32,
+            64_u32,
+            4037_u32,
+        ),
+        (
+            GREATER, ZONE, 12758_u32, 5299_u32, 21125_u32, 66_u32, 5366_u32,
+        ),
+    ] {
+        for dist in [12.0_f32, 3.0_f32] {
+            let (server, world) = real_encounter_server(&db, world_name, zone);
+            let boss = super::npc::manager::create(
+                &server,
+                server.ids.object.get_next_id().unwrap(),
+                boss_id,
+            )
+            .expect("Musperosa");
+            {
+                let mut d = boss.data();
+                d.unit.transform.set_xyz(463.4, 679.2, 167.0);
+                d.unit.transform.zone_id = zone;
+            }
+            world.spawn(&boss, &server.view_ctx());
+            let boss_obj = WorldObject::from(&boss);
+            crate::systems::skills::buffs::add_buff_by_id(
+                &server,
+                &boss_obj,
+                frenzy_buff,
+                &boss_obj,
+                0,
+            );
+            assert!(boss.data().unit.buffs.check_buff(frenzy_buff));
+
+            let client = TestClient::new(&server, 1, 1);
+            let mut ch = test_character(1, "Shooter", 463.4, 679.2 - dist);
+            ch.unit.level = 50;
+            ch.unit.hp = 10_000;
+            ch.unit.max_hp = 10_000;
+            ch.unit.transform.set_xyz(463.4, 679.2 - dist, 167.0);
+            ch.unit.transform.zone_id = zone;
+            let player = spawn_player(&server, &client, ch, 0x10_0001);
+            let shooter = WorldObject::from(&player);
+
+            let tpl = server
+                .game_data
+                .systems
+                .skills
+                .skill(launch_skill)
+                .expect("Trieste launch skill")
+                .clone();
+            let run = crate::systems::skills::state::SkillRun::new(tpl, 1);
+            let mut target = SkillCastTarget::Position {
+                obj_id: 0,
+                x: 463.4,
+                y: 679.2,
+                z: 167.0,
+                rot: 0.0,
+                obj_id1: 0,
+                obj_id2: 0,
+            };
+            assert_eq!(
+                skill::use_skill(
+                    &server,
+                    &run,
+                    &shooter,
+                    SkillCaster::Unit(player.obj_id),
+                    &mut target,
+                    None,
+                    false,
+                )
+                .0,
+                skill_result::SUCCESS,
+                "{world_name} launch {launch_skill} at {dist} m"
+            );
+            // Wait for the 3000 ms cast + 500 ms effect delay to spawn the gimmick.
+            let mut bolts = Vec::new();
+            for _ in 0..100 {
+                bolts = server
+                    .systems
+                    .npcs
+                    .gimmicks
+                    .existing(world.id)
+                    .map(|g| {
+                        g.active()
+                            .into_iter()
+                            .filter(|a| a.gimmick.data().unit.template_id == gimmick_id)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                if !bolts.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert_eq!(
+                bolts.len(),
+                1,
+                "{world_name} dist {dist} m: exactly one Trieste bolt spawns"
+            );
+            let active = &bolts[0];
+            let mut now = crate::world::now_ms();
+            for _ in 0..40 {
+                now += 50;
+                super::gimmick::manager::gimmick_tick(
+                    &server,
+                    &world,
+                    active,
+                    Duration::from_millis(50),
+                    now,
+                );
+                if boss.data().unit.buffs.check_buff(stun_buff) {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let data = boss.data();
+            assert!(
+                data.unit.buffs.check_buff(stun_buff),
+                "{world_name} dist {dist} m: Musperosa should be stunned ({stun_buff})"
+            );
+            assert!(
+                !data.unit.buffs.check_buff(frenzy_buff),
+                "{world_name} dist {dist} m: Musperosa's Frenzy/Thickened Skin ({frenzy_buff}) should be dispelled"
+            );
+        }
+    }
+}
+
+/// #30: Godfrey casting combat door close (21040) activates doorway no-attack clout 6350
+/// (`use_origin_source = true`), which must stay anchored at the doorway doodad (514.9, 476.9)
+/// instead of re-anchoring onto doodad 6352 next to Godfrey and giving him 5555 damage immunity.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_howling_godfrey_door_clout_does_not_make_godfrey_immune() {
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let (server, world) = load_greater(&db);
+    server
+        .systems
+        .npcs
+        .spawns
+        .get_or_create(&world)
+        .spawn_doodads(&server);
+    let boss = npc_at(&server, &world, 12761, [531.1, 478.3, 188.0]);
+    let (_client, player) = player_at(&server, 1, [533.0, 478.3, 188.0]);
+    let caster = WorldObject::from(&boss);
+    assert_eq!(
+        skill::unit_use_skill(&server, &caster, 21040, &caster),
+        skill_result::SUCCESS
+    );
+    for _ in 0..15 {
+        server.systems.npcs.area_triggers.tick(&server);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        !boss.data().unit.buffs.check_buff(5555),
+        "Godfrey inside his room must not receive doorway immunity buff 5555"
+    );
+    assert!(
+        !player.data().unit.buffs.check_buff(5555),
+        "player fighting Godfrey inside his room must not receive doorway immunity buff 5555"
+    );
+}
+
+/// #32: Greater Hatching Egg (12780) spawns with permanent Stun buff 5548, and its hatch skill
+/// 21354 has `source_stun = true`. Approaching the egg must let it cast 21354 despite stun.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_howling_greater_hatching_egg_hatches_on_contact() {
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let (server, world) = load_greater(&db);
+    let egg = npc_at(&server, &world, 12780, [441.5, 463.2, 184.6]);
+    crate::systems::ai::hooks::spawn_positioned(&server, &egg);
+    let (_client, _player) = player_at(&server, 1, [441.5, 464.5, 184.6]);
+    for _ in 0..60 {
+        tick_ai(&server, &egg);
+        if !cast_skills(&egg, &[21354]).is_empty()
+            || world
+                .all_npcs()
+                .iter()
+                .any(|n| n.data().unit.template_id == 12781)
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!(
+        "Greater Hatching Egg 12780 never hatched (stunned={}, buffs={:?})",
+        crate::systems::ai::npc::is_stunned(&server, &WorldObject::from(&egg)),
+        egg.data()
+            .unit
+            .buffs
+            .effects
+            .iter()
+            .map(|e| e.template.id)
+            .collect::<Vec<_>>()
+    );
+}
+
+/// #33: Musperosa's Witness shares a 60 s cooldown across all three HP-band variants, Petrifying
+/// Orb / Lasso take priority over Witness when available, and `RandomArea` spawns Petrifying
+/// Orbs across the disk interior rather than exclusively on the 8 m outer perimeter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_howling_musperosa_witness_pacing_and_orb_disk() {
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let (server, world) = load_greater(&db);
+    let boss = boss_with_ai(&server, &world, 12758, [463.4, 679.2, 167.0], 80);
+    let (_client, player) = player_at(&server, 1, [463.4, 670.0, 167.0]);
+    let boss_obj = WorldObject::from(&boss);
+
+    // 1) Firing one Witness variant puts all three HP-band variants on a shared ~60 s cooldown.
+    assert_eq!(
+        skill::unit_use_skill(&server, &boss_obj, 21056, &boss_obj),
+        skill_result::SUCCESS
+    );
+    let now = crate::world::now_ms();
+    for id in [21056_u32, 21057, 21058] {
+        let end = boss
+            .data()
+            .unit
+            .cooldowns
+            .cooldowns
+            .get(&id)
+            .copied()
+            .unwrap_or(0);
+        let remaining = end.saturating_sub(now);
+        assert!(
+            remaining >= 55_000,
+            "Witness sibling {id} should have shared ~60 s cooldown (got {remaining} ms)"
+        );
+    }
+
+    // 2) Petrifying Orb 21054 (8 m RandomArea, 21 orbs) lands orbs across the interior of the
+    // disk, not strictly on the 8 m outer ring.
+    assert_eq!(
+        skill::unit_use_skill(&server, &boss_obj, 21054, &boss_obj),
+        skill_result::SUCCESS
+    );
+    let mut orb_dists = Vec::new();
+    for _ in 0..80 {
+        for d in world.all_doodads() {
+            if d.data().template_id == 6261 {
+                let t = d.data().transform;
+                orb_dists.push((t.x - 463.4).hypot(t.y - 670.0));
+            }
+        }
+        if orb_dists.len() >= 10 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        orb_dists.iter().any(|&d| d < 6.0),
+        "Petrifying Orbs should land inside the 8 m disk, not only on the perimeter: {orb_dists:?}"
+    );
+
+    // 3) When Petrifying Orb (21055) and Witness (21056) are both off cooldown at 85% HP,
+    // Musperosa prioritizes Petrifying Orb instead of Witness.
+    let boss2 = boss_with_ai(&server, &world, 12758, [463.4, 679.2, 167.0], 85);
+    {
+        let mut data = boss2.data();
+        for id in [21040_u32, 21042, 21044, 21049] {
+            data.unit.cooldowns.add_cooldown(id, 120_000, now);
+        }
+    }
+    crate::systems::ai::hooks::engage(&server, &boss2, &WorldObject::from(&player));
+    for _ in 0..30 {
+        tick_ai(&server, &boss2);
+        if !cast_skills(&boss2, &[21055, 21056]).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        !cast_skills(&boss2, &[21055]).is_empty(),
+        "Musperosa should pick Petrifying Orb 21055 ahead of Witness 21056"
+    );
+}

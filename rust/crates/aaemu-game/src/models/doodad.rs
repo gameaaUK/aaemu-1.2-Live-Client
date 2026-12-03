@@ -379,6 +379,11 @@ pub struct DoodadPhaseState {
     /// its claim ends with that open's `DoodadDeleteTask`. A reward held by a gathering skill
     /// or a timer finishes that interaction instead (`manager::loot_open_bag_doodad`).
     pub(crate) pending_loot_from_bag: bool,
+    /// Last `has_loot_item()` state known to clients (`None` until first phase change or
+    /// broadcast, initialized from the pre-transition state so `SCDoodadSpawned` matches).
+    /// Used to send `SCLootableStatePacket` whenever a phase transition changes doodad
+    /// lootability (`SCDoodadPhaseChangedPacket` carries no `hasLootItem` flag).
+    pub(crate) client_has_loot: Option<bool>,
     /// `OverridePhase`.
     pub override_phase: i32,
     /// `PhaseRatio` (0..10000, rolled once per phase entry when the phase has ratio funcs).

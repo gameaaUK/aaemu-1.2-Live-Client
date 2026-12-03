@@ -488,6 +488,18 @@ pub fn apply_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
             ApplicationMethod::from_raw(i64::from(effect.application_method))
         };
         let effected: Vec<Target> = match method {
+            Some(ApplicationMethod::SourceToPos)
+                if matches!(ctx.target_caster, SkillCastTarget::Position { .. })
+                    && matches!(
+                        effect.template,
+                        Some((
+                            crate::systems::skills::data::EffectKind::SpawnGimmickEffect,
+                            _
+                        ))
+                    ) =>
+            {
+                vec![target_self.clone()]
+            }
             Some(ApplicationMethod::Target | ApplicationMethod::SourceToPos) => possible.clone(),
             Some(ApplicationMethod::Source) => vec![caster_t.clone()],
             Some(ApplicationMethod::SourceOnce) => {

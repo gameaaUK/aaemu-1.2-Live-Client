@@ -733,39 +733,12 @@ fn use_clout(ctx: &DoodadCtx<'_>, caster: Option<&WorldObject>, f: &DoodadFuncCl
         || frozen_zone
         || palace_flame)
         && npc_origin_clout(ctx, caster, f);
-    let owner = if f.use_origin_source
-        && !npc_origin
-        && !is_fish_school
-        && !howl_ward
-        && !howling_hazard
-        && !hadir_hazard
-        && !palace_flame
-        && ctx.doodad.core().is_visible()
-    {
-        // `WorldManager.GetAround<Doodad>(caster, 4f)`: a doodad within 4 m of the caster
-        // anchors the trigger. A doodad initialised before its `Spawn` (the summon path, also
-        // a delayed `SpawnDoodad`) is not visible yet and keeps its own transform: the C#
-        // anchor moved the area away from the summon, which left the caster outside it when a
-        // planted doodad stood next to them (Comet's Boon 5017: caster 2.002 m off the clout's
-        // 2.0 m half-length).
-        caster
-            .and_then(|c| {
-                let cpos = ctx.world.world_pos_rot(c);
-                ctx.world
-                    .around(c, |o| o.as_doodad().cloned())
-                    .into_iter()
-                    .find(|d| {
-                        let p = ctx.world.world_pos_rot(&WorldObject::from(d));
-                        let (dx, dy) = (p.x - cpos.x, p.y - cpos.y);
-                        dx * dx + dy * dy <= 16.0
-                    })
-            })
-            .unwrap_or_else(|| ctx.doodad.clone())
-    } else {
-        // Chumming from a ship must not attach the school's aura to a nearby fitting.
-        // The school owns the area and releases it when its chummed phase expires.
-        ctx.doodad.clone()
-    };
+    // Retail r575 World always anchors clouts at the doodad running the phase; `use_origin_source`
+    // only controls the effect caster, never re-anchoring onto a nearby doodad. Re-anchoring onto
+    // any doodad within 4 m of the caster (the old C# `GetAround<Doodad>(caster, 4f)` heuristic)
+    // moved Howling Abyss's doorway Restricted Attack Area clouts (6185/6350, buff 5993 -> skill
+    // 22192 -> buff 5555) onto doodad 5742/6352 beside Godfrey in the middle of his boss room.
+    let owner = ctx.doodad.clone();
     let caster = if hadir_hazard || frozen_zone {
         let owner_obj_id = ctx.doodad.data().owner_obj_id;
         ctx.world

@@ -1417,6 +1417,7 @@
   {
     "Id": 206,
     "UnitId": 6367,
+    "FamilyId": 30119,
     "Title": "Howling_Water Backflow 1",
     "Position": {
       "X": 479.236,
@@ -1432,6 +1433,7 @@
   {
     "Id": 205,
     "UnitId": 6366,
+    "FamilyId": 30118,
     "RelatedIds": [6367],
     "Title": "Strange Device 5",
     "Position": {
@@ -1442,12 +1444,13 @@
       "Pitch": 0.0,
       "Yaw": 125.002396
     },
-    "funcGroupId": 36576,
+    "funcGroupId": 16844,
     "Scale": 1.0
   },
   {
     "Id": 204,
     "UnitId": 6365,
+    "FamilyId": 30117,
     "RelatedIds": [6367],
     "Title": "Strange Device 4",
     "Position": {

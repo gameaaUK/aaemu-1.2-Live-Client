@@ -348,7 +348,9 @@ pub fn schedule_effects(server: &GameServer, skill: &SkillRef, ctx: &CastCtx) {
             true,
         );
     }
-    if encounters::is_wind_sealstone_launch_skill(skill.id) {
+    if encounters::is_wind_sealstone_launch_skill(skill.id)
+        || encounters::is_musperosa_witness_skill(skill.id)
+    {
         for encounter in encounter_hooks::all() {
             encounter.on_skill_fired(server, skill, caster);
         }

@@ -65,10 +65,16 @@ pub(super) fn is_thrown_trap(template_id: u32) -> bool {
 pub(super) fn applies_to_source(skill_id: u32, effect_id: u32) -> bool {
     matches!(
         (skill_id, effect_id),
-        (19372, 23742)
+        (19342, 23729)
+            | (19343, 23746)
+            | (19372, 23742)
+            | (19373, 23751)
+            | (19377, 23825)
             | (21422, 29282)
             | (21423, 29284)
             | (21426, 29291)
+            | (21428, 29294)
+            | (21430, 29299)
             | (19442, 23953)
             | (21477, 29402)
     )
@@ -152,19 +158,39 @@ use crate::systems::npcs::doodad::runtime::DoodadCtx;
 use crate::systems::npcs::doodad::templates::DoodadFuncWaterVolume;
 use crate::systems::skills::controllers::Vec3;
 
-/// Calleil's water doodads (5336, 6288) raise or lower his chamber's water level.
+/// Calleil's water doodads (5336, 6288) and the pre-Musperosa backflow water doodads
+/// (5132, 6367) raise or lower their chambers' water levels.
 pub(super) fn water_volume(
     server: &GameServer,
     ctx: &DoodadCtx<'_>,
     f: &DoodadFuncWaterVolume,
 ) -> bool {
-    if matches!(ctx.doodad.data().template_id, 5336 | 6288) && matches!(f.id, 20 | 21 | 24 | 25) {
+    let template_id = ctx.doodad.data().template_id;
+    if matches!(template_id, 5336 | 6288) && matches!(f.id, 20 | 21 | 24 | 25) {
         let pos = ctx.world.world_pos_rot(&ctx.obj());
         let water = crate::systems::ai::physics::world_water(server, &ctx.world);
         water.set_calleil_level(
             crate::systems::skills::controllers::Vec3::new(pos.x, pos.y, pos.z),
             pos.rot_z,
             f.level_change.max(0.0),
+            f.duration,
+        );
+        return true;
+    }
+    if matches!(template_id, 5132 | 6367) && matches!(f.id, 22 | 23 | 26 | 27) {
+        let pos = ctx.world.world_pos_rot(&ctx.obj());
+        let water = crate::systems::ai::physics::world_water(server, &ctx.world);
+        // Stage 1 (watervolume_00, ids 22/26) rises +13.8 m from Z - 2.0269 to Z + 11.773;
+        // stage 2 (watervolume_01, ids 23/27) rises another +3.9 m from Z + 11.824 to Z + 15.724.
+        let target_offset = if matches!(f.id, 22 | 26) {
+            f.level_change.max(0.0)
+        } else {
+            13.851 + f.level_change.max(0.0)
+        };
+        water.set_backflow_level(
+            crate::systems::skills::controllers::Vec3::new(pos.x, pos.y, pos.z),
+            pos.rot_z,
+            target_offset,
             f.duration,
         );
         return true;
@@ -197,6 +223,64 @@ pub(crate) fn calleil_chamber(anchor: Vec3, yaw: f32) -> WaterBodyArea {
     area
 }
 
+/// Pre-Musperosa backflow water chamber (`common_dungeon.watervolume_00`, `interaction_e.xml`)
+/// around doodad 5132/6367 at `anchor`, turned by its `yaw`.
+pub(crate) fn backflow_chamber(anchor: Vec3, yaw: f32) -> WaterBodyArea {
+    // `WaterVolume_240_sopp_13` has prefab offset (-29.70401, 8.2716064, -2.0268707) in the
+    // doodad's local frame and Rotate=(0, 0, 0, 1) (180 degrees around Z) on its contour points.
+    let (sin_d, cos_d) = yaw.sin_cos();
+    let (ox, oy, oz) = (-29.70401_f32, 8.271_606_f32, -2.0268707_f32);
+    let origin_x = anchor.x + ox * cos_d - oy * sin_d;
+    let origin_y = anchor.y + ox * sin_d + oy * cos_d;
+    let origin_z = anchor.z + oz;
+    let (sin_p, cos_p) = (yaw + std::f32::consts::PI).sin_cos();
+    let mut area = WaterBodyArea::new("Howling Abyss backflow chamber", WaterBodyAreaType::Polygon);
+    area.depth = 13.0;
+    area.points = [
+        (0.0, 0.0, 0.0),
+        (7.274811, 24.90918, -0.009583),
+        (-6.542969, 44.403_99, 0.006287),
+        (-25.612915, 59.059_45, -0.004227),
+        (-53.281_16, 39.809143, 0.035172),
+        (-38.61026, -1.655701, 0.021027),
+        (0.0, 0.0, 0.0),
+    ]
+    .map(|(x, y, z)| {
+        Vec3::new(
+            origin_x + x * cos_p - y * sin_p,
+            origin_y + x * sin_p + y * cos_p,
+            origin_z + z,
+        )
+    })
+    .to_vec();
+    area.update_bounds();
+    area
+}
+
+/// Musperosa's Witness variants per difficulty. The shipped rows share no `cooldown_tag_id`
+/// across HP bands and Greater uses a 30 s cooldown (while Vigilance lasts 7 s), so without a
+/// shared cooldown Musperosa can cast Witness back-to-back across phase thresholds or every 30 s.
+const MUSPEROSA_WITNESS_NORMAL: [u32; 3] = [19005, 20102, 20103];
+const MUSPEROSA_WITNESS_GREATER: [u32; 3] = [21056, 21057, 21058];
+/// Shared cooldown applied across all three HP-band Witness variants when any one fires.
+const MUSPEROSA_WITNESS_SHARED_COOLDOWN_MS: u32 = 60_000;
+
+/// Musperosa's Petrifying Orbs (Unknown Power) and Lasso are prioritized so she consistently
+/// applies Unknown Power stacks and pulls targets instead of getting crowded out by filler skills.
+pub(super) fn is_priority_combat_skill(skill_type: u32) -> bool {
+    matches!(
+        skill_type,
+        19030 | 19105 | 19118 | 19119 | 21054 | 21055 | 21066
+    )
+}
+
+/// Musperosa's Witness variants: deprioritized behind other combat skills so she prefers
+/// Petrifying Orbs, Lasso and regular attacks before entering the Vigilance gaze phase.
+pub(super) fn is_musperosa_witness_skill(skill_type: u32) -> bool {
+    MUSPEROSA_WITNESS_NORMAL.contains(&skill_type)
+        || MUSPEROSA_WITNESS_GREATER.contains(&skill_type)
+}
+
 /// Howling Abyss's encounter hooks.
 pub struct HowlingAbyss;
 
@@ -208,5 +292,34 @@ impl super::hooks::Encounter for HowlingAbyss {
         f: &DoodadFuncWaterVolume,
     ) -> bool {
         water_volume(server, ctx, f)
+    }
+
+    fn on_skill_fired(
+        &self,
+        _server: &GameServer,
+        skill: &crate::systems::skills::state::SkillRef,
+        caster: &crate::world::WorldObject,
+    ) {
+        let group: &[u32] = if MUSPEROSA_WITNESS_NORMAL.contains(&skill.id) {
+            &MUSPEROSA_WITNESS_NORMAL
+        } else if MUSPEROSA_WITNESS_GREATER.contains(&skill.id) {
+            &MUSPEROSA_WITNESS_GREATER
+        } else {
+            return;
+        };
+        let end =
+            crate::world::now_ms().saturating_add(i64::from(MUSPEROSA_WITNESS_SHARED_COOLDOWN_MS));
+        caster.with_unit(|u| {
+            let cd = &mut u.unit_mut().cooldowns.cooldowns;
+            for &id in group {
+                cd.entry(id)
+                    .and_modify(|old| {
+                        if *old < end {
+                            *old = end;
+                        }
+                    })
+                    .or_insert(end);
+            }
+        });
     }
 }

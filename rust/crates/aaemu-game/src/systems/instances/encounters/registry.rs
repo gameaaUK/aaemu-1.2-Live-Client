@@ -49,9 +49,21 @@ pub fn is_directional_self_skill(skill_id: u32) -> bool {
 }
 
 /// A big monster's combat skill that is picked before a random one whenever it is available
-/// (Sharpwind Mines).
+/// (Sharpwind Mines, Howling Abyss).
 pub fn is_priority_combat_skill(skill_type: u32) -> bool {
     sharpwind::is_priority_combat_skill(skill_type)
+        || howling_abyss::is_priority_combat_skill(skill_type)
+}
+
+/// A big monster's combat skill that waits until no non-deprioritized combat skill is available
+/// (Howling Abyss: Musperosa's Witness).
+pub fn is_deprioritized_combat_skill(skill_type: u32) -> bool {
+    howling_abyss::is_musperosa_witness_skill(skill_type)
+}
+
+/// Musperosa's Witness variants whose shared cooldown is applied on fire (Howling Abyss).
+pub fn is_musperosa_witness_skill(skill_type: u32) -> bool {
+    howling_abyss::is_musperosa_witness_skill(skill_type)
 }
 
 /// NPCs that only notice, or answer a help call against, a unit on their own floor (Howling

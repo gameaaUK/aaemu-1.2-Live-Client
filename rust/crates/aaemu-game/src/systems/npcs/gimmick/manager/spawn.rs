@@ -237,9 +237,14 @@ fn spawn_effect_gimmick(
         caster_world
     };
     let cannon_projectile = is_portable_cannon_projectile(template.id);
-    let cannon_aim = params
-        .target_position
-        .filter(|aim| cannon_projectile && (aim.x - origin.x).hypot(aim.y - origin.y) >= 4.0);
+    let min_aim_dist = if matches!(template.id, 64 | 66) {
+        0.5
+    } else {
+        4.0
+    };
+    let cannon_aim = params.target_position.filter(|aim| {
+        cannon_projectile && (aim.x - origin.x).hypot(aim.y - origin.y) >= min_aim_dist
+    });
     let yaw = cannon_aim.map_or(caster_world.rot_z, |aim| {
         (origin.x - aim.x).atan2(aim.y - origin.y)
     });
@@ -293,9 +298,19 @@ fn spawn_effect_gimmick(
         && params.offset_coordinate_id == 2
     {
         let (sin_yaw, cos_yaw) = yaw.sin_cos();
+        // Keep close-range Trieste bolts (authored offset_y = 3.0 m) in front of the thrower
+        // rather than spawning past the aimed target.
+        let offset_y = if matches!(template.id, 64 | 66) {
+            cannon_aim.map_or(params.offset_y, |aim| {
+                let dist = (aim.x - origin.x).hypot(aim.y - origin.y);
+                params.offset_y.min(dist * 0.5)
+            })
+        } else {
+            params.offset_y
+        };
         g.unit.transform.set_xyz(
-            origin.x + params.offset_x * cos_yaw - params.offset_y * sin_yaw,
-            origin.y + params.offset_x * sin_yaw + params.offset_y * cos_yaw,
+            origin.x + params.offset_x * cos_yaw - offset_y * sin_yaw,
+            origin.y + params.offset_x * sin_yaw + offset_y * cos_yaw,
             origin.z + params.offset_z,
         );
     }

@@ -377,9 +377,10 @@ async fn real_howling_godfrey_event_runs_once_and_the_boss_stays_dead() {
     assert_eq!(alive(&world, 12761), 0, "the killed boss stays dead");
 }
 
-/// Greater keeps Normal's event trigger 12133 (tag 815 lists it with 12787 and the finale
-/// removes it), but not Normal's ghost Godfrey 12134: the friendly quest giver for Normal's
-/// "Ancient Titan Musperosa" (level 44) stood beside Greater's boss spawn the whole run.
+/// Neither Normal nor Greater statically places friendly ghost Godfrey 12134: Normal spawns him
+/// dynamically on boss Godfrey 11200's death (skill 19406 -> SpawnEffect 1496), and Greater has
+/// no friendly quest-giver Godfrey. Greater still keeps event trigger 12133 (tag 815 lists it
+/// with 12787 and the finale removes it).
 #[test]
 fn greater_places_no_normal_ghost_godfrey() {
     let units = |world: &str| {
@@ -394,13 +395,9 @@ fn greater_places_no_normal_ghost_godfrey() {
     let greater = units(GREATER);
     assert!(!greater.contains(&12134), "no friendly Godfrey in Greater");
     assert_eq!(greater.iter().filter(|&&u| u == 12133).count(), 1);
-    assert_eq!(
-        units("instance_howling_abyss")
-            .iter()
-            .filter(|&&u| u == 12134)
-            .count(),
-        1,
-        "Normal keeps its quest giver"
+    assert!(
+        !units("instance_howling_abyss").contains(&12134),
+        "Normal spawns ghost Godfrey 12134 on boss death (19406), not at dungeon start"
     );
 }
 
@@ -520,6 +517,258 @@ async fn real_howling_calleil_intro_lines_keep_their_pauses() {
         assert!(
             (seconds * 10..=seconds * 10 + 5).contains(gap),
             "the authored pauses are seconds (100 ms ticks between lines): {gaps:?}"
+        );
+    }
+}
+
+fn load_normal(db: &str) -> (Arc<GameServer>, Arc<WorldInstance>) {
+    let (server, world) = real_encounter_server(db, "instance_howling_abyss", 265);
+    let data = &server.game_data.systems.npcs;
+    let no = |_: u32| false;
+    let exists = TemplateExists {
+        npc: &|id| data.npc.exist(id),
+        doodad: &|id| data.doodad.exist(id),
+        transfer: &no,
+        gimmick: &no,
+        slave: &no,
+    };
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("app/Data/Worlds")
+        .join("instance_howling_abyss");
+    server
+        .systems
+        .npcs
+        .spawns
+        .get_or_create(&world)
+        .load_spawn_files(&server, &folder, &exists)
+        .unwrap();
+    (server, world)
+}
+
+/// #8a: Normal Godfrey's scripted dialogue chain (19342 -> 19343 -> 19372 -> 19373 -> 19377)
+/// applies its timed continuation cues to the staging actor alone instead of multiplying across
+/// nearby players and NPCs (which previously spawned an exponential task storm and stalled AI).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_howling_normal_godfrey_dialogue_runs_once_without_storm() {
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let (server, world) = load_normal(&db);
+    let actor =
+        super::npc::manager::create(&server, server.ids.object.get_next_id().unwrap(), 12104)
+            .expect("Normal Godfrey staging actor 12104");
+    {
+        let mut data = actor.data();
+        data.unit.transform.set_xyz(551.0, 487.0, 188.0);
+        data.unit.transform.zone_id = 265;
+    }
+    world.spawn(&actor, &server.view_ctx());
+    let mut clients = Vec::new();
+    for i in 1..=3_u32 {
+        let client = TestClient::new(&server, i, i);
+        let mut ch = test_character(i, "Tester", 551.0 + i as f32, 487.0);
+        ch.unit.level = 50;
+        ch.unit.hp = 10_000;
+        ch.unit.max_hp = 10_000;
+        ch.unit.transform.set_xyz(551.0 + i as f32, 487.0, 188.0);
+        ch.unit.transform.zone_id = 265;
+        spawn_player(&server, &client, ch, 0x10_0000 + i);
+        clients.push(client);
+    }
+    for c in &mut clients {
+        c.drain();
+    }
+    let actor_obj = WorldObject::from(&actor);
+    assert_eq!(
+        skill::unit_use_skill(&server, &actor_obj, 19342, &actor_obj),
+        skill_result::SUCCESS
+    );
+    // 19342 -> 19343 -> 19370 -> 19371 -> 19372 -> 19373 -> 19376 -> 19377 -> 19389 (3 s each,
+    // ~24 s total): confirm every step fires exactly once with 3 players nearby, not 3^k times.
+    let mut fired: BTreeMap<u32, usize> = BTreeMap::new();
+    for _ in 0..300 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for (opcode, body) in clients[0].drain() {
+            if opcode == crate::opcodes::sc::SCSkillFiredPacket && body.len() >= 4 {
+                let id = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+                *fired.entry(id).or_default() += 1;
+            }
+        }
+        for c in clients.iter_mut().skip(1) {
+            c.drain();
+        }
+        if fired.contains_key(&19389) {
+            break;
+        }
+    }
+    for step in [
+        19342_u32, 19343, 19370, 19371, 19372, 19373, 19376, 19377, 19389,
+    ] {
+        assert_eq!(
+            fired.get(&step),
+            Some(&1),
+            "step {step} fired once: {fired:?}"
+        );
+    }
+}
+
+/// #8b: Normal ghost Godfrey 12134 is absent until boss Godfrey 11200 dies (on-death skill 19406
+/// -> SpawnEffect 1496).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_howling_normal_godfrey_spawns_ghost_on_death() {
+    use crate::systems::skills::{combat, types::KillReason};
+
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let (server, world) = load_normal(&db);
+    assert_eq!(alive(&world, 12134), 0, "no ghost Godfrey before boss kill");
+    let boss =
+        super::npc::manager::create(&server, server.ids.object.get_next_id().unwrap(), 11200)
+            .expect("Normal boss Godfrey 11200");
+    {
+        let mut data = boss.data();
+        data.unit.transform.set_xyz(530.56, 478.74, 187.7);
+        data.unit.transform.zone_id = 265;
+    }
+    world.spawn(&boss, &server.view_ctx());
+    crate::systems::ai::hooks::spawn_positioned(&server, &boss);
+    let (_client, player) = player_at(&server, 1, [531.0, 479.0, 187.7]);
+    let boss_hp = boss.data().unit.hp;
+    combat::reduce_current_hp(
+        &server,
+        &WorldObject::from(&boss),
+        Some(&WorldObject::from(&player)),
+        boss_hp,
+        KillReason::Damage,
+    );
+    for _ in 0..20 {
+        crate::systems::ai::manager::run_now(&server, boss.obj_id, |ai| ai.tick(100, true));
+        if alive(&world, 12134) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        alive(&world, 12134),
+        1,
+        "killing boss Godfrey 11200 spawns friendly ghost Godfrey 12134"
+    );
+}
+
+/// #18 & #27: Opening Howling Abyss key chests (Normal 5409 -> 25117, Normal Calleil 6143 ->
+/// 25807, Greater 6327 -> 27140) with a full bag sends `SCLootableStatePacket(DOODAD, id, true)`
+/// so the client shows the loot prompt, keeps the reward pending, and grants it when the player
+/// frees a slot and sends `CSLootOpenBagPacket`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_howling_chests_broadcast_lootable_state_on_full_bag() {
+    use crate::models::item_task::task_type;
+    use crate::net::registry::ClientPacket;
+    use crate::systems::economy::{
+        inventory::Inv,
+        loot_packets::{loot_owner_type, SCLootableStatePacket},
+        looting::CSLootOpenBagPacket,
+    };
+    use aaemu_commons::{Marshal, PacketStream};
+
+    const WATER: u32 = 15694;
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    for (world_name, zone, chest_id, open_skill, key_id) in [
+        (
+            "instance_howling_abyss",
+            265_u32,
+            5409_u32,
+            18587_u32,
+            25117_u32,
+        ),
+        (
+            "instance_howling_abyss",
+            265_u32,
+            6143_u32,
+            20644_u32,
+            25807_u32,
+        ),
+        (GREATER, ZONE, 6327_u32, 21352_u32, 27140_u32),
+    ] {
+        let (server, world) = real_encounter_server(&db, world_name, zone);
+        let chest = super::doodad::manager::create(&server, &world, 0, chest_id, None, false)
+            .expect("Howling chest template");
+        {
+            let mut d = chest.data();
+            d.transform.set_xyz(500.0, 500.0, 180.0);
+            d.transform.zone_id = zone;
+        }
+        super::doodad::manager::init_doodad(&server, &world, &chest);
+        super::doodad::manager::spawn(&server, &world, &chest);
+
+        let mut client = TestClient::new(&server, 1, 1);
+        let mut ch = test_character(1, "Looter", 500.0, 500.0);
+        ch.unit.level = 50;
+        ch.unit.transform.set_xyz(500.0, 500.0, 180.0);
+        ch.unit.transform.zone_id = zone;
+        let player = spawn_player(&server, &client, ch, 0x10_0001);
+        client.conn.active_char = Some(player.clone());
+
+        let inventory = server.systems.npcs.hooks.economy.get().unwrap();
+        Inv::of(&player).bag().lock().unwrap().set_container_size(1);
+        assert!(inventory.acquire_item(&server, &player, task_type::LOOT, WATER, 1, -1));
+        client.drain();
+
+        super::doodad::manager::use_doodad(
+            &server,
+            &world,
+            &chest,
+            Some(&WorldObject::from(&player)),
+            open_skill,
+            0,
+        );
+        // Chest timer is 1300 ms; wait for the phase transition and auto-loot retry.
+        tokio::time::sleep(Duration::from_millis(1_800)).await;
+        let frames = client.drain();
+        let mut expected_body = PacketStream::new();
+        SCLootableStatePacket {
+            loot_owner_type: loot_owner_type::DOODAD,
+            loot_owner_obj_id: chest.obj_id,
+            has_loot: true,
+        }
+        .write(&mut expected_body);
+        assert!(
+            frames.iter().any(|(op, body)| {
+                *op == crate::opcodes::sc::SCLootableStatePacket
+                    && body == expected_body.as_bytes()
+            }),
+            "chest {chest_id} must broadcast SCLootableStatePacket(DOODAD, true) on entering loot phase"
+        );
+        assert_eq!(inventory.item_count(&server, &player, key_id), 0);
+        assert!(chest.data().has_loot_item());
+        assert!(chest.data().phase.pending_loot.is_some());
+
+        // Free bag space and re-interact via `CSLootOpenBagPacket`.
+        assert_eq!(
+            inventory.bag_consume_item(&server, &player, task_type::LOOT, WATER, 1),
+            1
+        );
+        CSLootOpenBagPacket {
+            obj_id: chest.obj_id,
+            obj2_id: 0,
+            loot_all: true,
+        }
+        .handle(&server, &mut client.conn)
+        .await
+        .unwrap();
+        assert_eq!(
+            inventory.item_count(&server, &player, key_id),
+            1,
+            "chest {chest_id} yields key {key_id} once bag space is freed"
+        );
+        assert!(
+            chest.data().phase.deleted,
+            "chest {chest_id} despawns once its key is claimed"
         );
     }
 }

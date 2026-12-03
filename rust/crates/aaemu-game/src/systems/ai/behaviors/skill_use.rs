@@ -34,6 +34,7 @@ pub fn pick_skill_and_use_it(
     };
     let mut res = skill_result::INVALID_SKILL;
     let t = template_scalars(c);
+    let stunned = npc::is_stunned(c.server, &c.obj);
     let mut skills = ai_skills::template_skills(c, kind);
     if !skills.is_empty() {
         skills.retain(|s| {
@@ -44,8 +45,10 @@ pub fn pick_skill_and_use_it(
                     .skills
                     .skill(*s)
                     .is_some_and(|tpl| {
-                        (target_dist >= tpl.min_range as f32 && target_dist <= tpl.max_range as f32)
-                            || ai_skills::is_self_target(tpl)
+                        (!stunned || tpl.source_stun)
+                            && ((target_dist >= tpl.min_range as f32
+                                && target_dist <= tpl.max_range as f32)
+                                || ai_skills::is_self_target(tpl))
                     })
         });
     }
@@ -75,6 +78,16 @@ pub fn pick_skill_and_use_it(
     let mut picked = t.base_skill_id as u32;
     if !skills.is_empty() {
         picked = skills[rand::thread_rng().gen_range(0..skills.len())];
+    } else if stunned
+        && !c
+            .server
+            .game_data
+            .systems
+            .skills
+            .skill(picked)
+            .is_some_and(|tpl| tpl.source_stun)
+    {
+        return skill_result::CANNOT_CAST_IN_STUN;
     }
     let Some(skill) = ai_skills::new_skill(c, picked) else {
         // new Skill(null) throws NullReferenceException in the C#.
@@ -224,12 +237,16 @@ pub(super) fn set_weapon_range(
     }
     let mut max_range_check = max_range_check as f32;
     // Deviation from the C#: MoveInRange stops at `attack_start_range_scale * max_weapon_range`,
-    // but the melee base skill (id 2) is only used within MELEE_ATTACK_RANGE. Cap the chase range
-    // so a scale above 1 (or a long-range holdable) cannot park the NPC out of melee reach.
+    // whereas `validation::check` requires edge-to-edge distance `<= weapon max_range` (3 m for
+    // unarmed Fist, 4 m for melee weapons). Keep a 1 m buffer inside that cast reach when scaling
+    // down by `attack_start_range_scale` so high-scale melee NPCs (e.g. Viboros's Spawn 11273 /
+    // 12959 with scale 3.0) close comfortably into melee range instead of parking at the outer edge
+    // or outside Fist reach.
     if skill.id == 2 {
         let scale = template_scalars(c).attack_start_range_scale;
         if scale > 0.0 {
-            max_range_check = max_range_check.min(MELEE_ATTACK_RANGE / scale);
+            let reach = (max_range_check.min(MELEE_ATTACK_RANGE) - 1.0).max(1.0);
+            max_range_check = max_range_check.min(reach / scale);
         }
     }
     let s = c.st(k);
@@ -249,6 +266,32 @@ pub(crate) fn is_using_skill(c: &AiCtx<'_>) -> bool {
     n.unit.skill_state.skill_task.is_some() || n.unit.skill_state.active_plot.is_some()
 }
 
+/// Whether this NPC owns any combat skill authored with `source_stun = true` (such as Greater
+/// Howling Abyss Hatching Egg 12780's hatch skill 21354, which casts while permanently stunned by
+/// buff 5548).
+fn has_source_stun_combat_skill(c: &AiCtx<'_>) -> bool {
+    let skills_data = &c.server.game_data.systems.skills;
+    let is_usable = |id: u32| {
+        skills_data
+            .skill(id)
+            .is_some_and(|tpl| tpl.source_stun && !tpl.source_dead)
+    };
+    if ai_skills::template_skills(c, SkillUseConditionKind::InCombat)
+        .into_iter()
+        .any(is_usable)
+    {
+        return true;
+    }
+    if let Some(params) = &c.ai.param {
+        if let super::super::params::AiParamsKind::BigMonster { combat_skills } = &params.kind {
+            if combat_skills.iter().any(|s| is_usable(s.skill_type)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// `BaseCombatBehavior.CanUseSkill`.
 pub(super) fn can_use_skill(c: &mut AiCtx<'_>, k: BehaviorKind) -> bool {
     if is_using_skill(c) {
@@ -257,7 +300,10 @@ pub(super) fn can_use_skill(c: &mut AiCtx<'_>, k: BehaviorKind) -> bool {
     if npc::skill_controller_running(&c.obj) {
         return false;
     }
-    if npc::is_silenced(c.server, &c.obj) {
+    if npc::is_asleep_or_silenced(c.server, &c.obj) {
+        return false;
+    }
+    if npc::is_stunned(c.server, &c.obj) && !has_source_stun_combat_skill(c) {
         return false;
     }
     let now = now_ms();

@@ -2529,9 +2529,11 @@ async fn clout_of_a_doodad_initialised_before_its_spawn_waits_for_the_spawn() {
 }
 
 #[tokio::test]
-async fn spawned_doodad_clout_with_origin_source_borrows_a_doodad_near_the_caster() {
-    // An already spawned (visible) doodad keeps the C# anchor `WorldManager.GetAround<Doodad>(
-    // caster, 4f)`, unlike a summon initialised before its Spawn (Comet's Boon, tests above).
+async fn spawned_doodad_clout_with_origin_source_stays_at_its_own_doodad() {
+    // Retail World always anchors clouts at the doodad running the phase; `use_origin_source`
+    // must not borrow another doodad near the caster (e.g. Howling Abyss's doorway Restricted
+    // Attack Areas 6185/6350 must stay at the doorway, not jump onto doodad 5742/6352 beside
+    // Godfrey).
     const BYSTANDER: u32 = 200;
     const BUFF: u32 = 631;
     let server = Builder::default()
@@ -2553,7 +2555,7 @@ async fn spawned_doodad_clout_with_origin_source_borrows_a_doodad_near_the_caste
     bystander.data().transform.set_xyz(101.0, 101.0, 100.0);
     manager::spawn(&server, &world, &bystander);
 
-    // Created, spawned and only then initialised, 14 m from the caster (a planted doodad).
+    // Created, spawned and only then initialised, 14 m from the caster (a placed doorway clout).
     let owner = manager::create(
         &server,
         &world,
@@ -2567,48 +2569,36 @@ async fn spawned_doodad_clout_with_origin_source_borrows_a_doodad_near_the_caste
     manager::spawn(&server, &world, &owner);
     manager::init_doodad(&server, &world, &owner);
 
-    assert_eq!(
+    assert!(
         server
             .systems
             .npcs
             .area_triggers
             .attached_to(bystander.obj_id)
+            .is_empty(),
+        "a visible doodad's clout must not borrow an unrelated doodad near the caster"
+    );
+    assert_eq!(
+        server
+            .systems
+            .npcs
+            .area_triggers
+            .attached_to(owner.obj_id)
             .len(),
         1,
-        "a visible doodad's clout must borrow the doodad within 4 m of the caster"
+        "the clout stays anchored at the doodad running the phase"
     );
-    assert!(server
-        .systems
-        .npcs
-        .area_triggers
-        .attached_to(owner.obj_id)
-        .is_empty());
-    // The caster stands inside the borrowed doodad's area.
+    // The caster is 14 m away from `owner` (outside its 2 m half-length) and gets no buff.
     server.systems.npcs.area_triggers.tick(&server);
-    assert!(player.data().unit.buffs.check_buff(BUFF));
-    assert_eq!(player.data().unit.trigger_count(BUFF), 1);
+    assert!(!player.data().unit.buffs.check_buff(BUFF));
+    assert_eq!(player.data().unit.trigger_count(BUFF), 0);
 
-    // The clout task still acts on the doodad that owns it (deviation of 2026-10-30).
+    // The clout task ends and cleans up the owner and its trigger cleanly.
     server.systems.npcs.doodads.tasks.advance(&server, 1000);
+    server.systems.npcs.area_triggers.tick(&server);
     assert!(owner.data().phase.deleted);
     assert!(!bystander.data().phase.deleted);
     assert!(world.doodad(0x600).is_some());
-
-    // The summon is gone but the trigger's owner (the borrowed doodad) stays visible: the buff
-    // left with the clout and later ticks must not bring it back.
-    assert!(!player.data().unit.buffs.check_buff(BUFF));
-    assert_eq!(player.data().unit.trigger_count(BUFF), 0);
-    assert!(server
-        .systems
-        .npcs
-        .area_triggers
-        .attached_to(bystander.obj_id)
-        .is_empty());
-    for _ in 0..3 {
-        server.systems.npcs.area_triggers.tick(&server);
-        assert!(!player.data().unit.buffs.check_buff(BUFF));
-        assert_eq!(player.data().unit.trigger_count(BUFF), 0);
-    }
     assert!(server.systems.npcs.area_triggers.triggers().is_empty());
 }
 

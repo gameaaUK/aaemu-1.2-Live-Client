@@ -80,8 +80,10 @@ fn uses_ballistic_motion(template_id: u32) -> bool {
         || is_portable_cannon_projectile(template_id)
 }
 
+/// Portable cannon shells (45, 46) and Howling Abyss Trieste's Secret Weapon bolts (64, 66):
+/// identical `fire_etc.siege_bow_gimmick_realsize` ballistic projectiles aimed at `target_position`.
 fn is_portable_cannon_projectile(template_id: u32) -> bool {
-    matches!(template_id, 45 | 46)
+    matches!(template_id, 45 | 46 | 64 | 66)
 }
 /// Contact radius of a gimmick for `GimmickTemplate.CollisionSkillId` hits. The `gimmicks`
 /// table has no size / radius column and a gimmick has no actor `model_id` (`ModelManager`'s

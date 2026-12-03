@@ -107,6 +107,9 @@ fn set_func_group_id_at(server: &GameServer, doodad: &DoodadRef, value: u32, pha
         if value == d.func_group_id {
             return;
         }
+        if d.phase.client_has_loot.is_none() {
+            d.phase.client_has_loot = Some(d.has_loot_item());
+        }
         let previous = d.func_group_id;
         d.func_group_id = value;
         d.phase.interaction_counts.clear();
@@ -1113,12 +1116,40 @@ pub(super) fn do_change_phase_at(
 }
 
 pub(super) fn broadcast_phase(ctx: &DoodadCtx<'_>) {
-    let packet = {
-        let d = ctx.doodad.data();
-        (!d.phase.deleted).then(|| SCDoodadPhaseChangedPacket::new(ctx.doodad.obj_id, &d, now_ms()))
+    let (packet, lootable) = {
+        let mut d = ctx.doodad.data();
+        if d.phase.deleted {
+            return;
+        }
+        let has_loot = d.has_loot_item();
+        let lootable = match d.phase.client_has_loot {
+            Some(prev) if prev != has_loot => {
+                d.phase.client_has_loot = Some(has_loot);
+                Some(has_loot)
+            }
+            None => {
+                d.phase.client_has_loot = Some(has_loot);
+                None
+            }
+            _ => None,
+        };
+        (
+            SCDoodadPhaseChangedPacket::new(ctx.doodad.obj_id, &d, now_ms()),
+            lootable,
+        )
     };
-    if let Some(p) = packet {
-        ctx.broadcast(&p);
+    ctx.broadcast(&packet);
+    if let Some(has_loot) = lootable {
+        // r208022 `SCDoodadPhaseChanged` does not update `*(doodad + 0x208)` (`hasLootItem`);
+        // `FUN_393b7eb0` case 6 hides skill-less `DoodadFuncLootItem` prompts until
+        // `SCLootableStatePacket` sets it (e.g. chests 5409/6143/6327 left open on BAG_FULL).
+        ctx.broadcast(
+            &crate::systems::economy::loot_packets::SCLootableStatePacket {
+                loot_owner_type: crate::systems::economy::loot_packets::loot_owner_type::DOODAD,
+                loot_owner_obj_id: ctx.doodad.obj_id,
+                has_loot,
+            },
+        );
     }
 }
 

@@ -1096,9 +1096,14 @@ fn update_area_target(
         args.distance
     };
     if random {
-        let deg: i32 = rand::thread_rng().gen_range(-180..180);
+        let mut rng = rand::thread_rng();
+        let deg: i32 = rng.gen_range(-180..180);
         pos.pos.rot_z = (deg as f32).to_radians();
-        pos.add_distance_to_front(args.distance as f32 / 1000.0);
+        // Sample uniformly across the disk (0..=distance) instead of placing every point on the
+        // outer perimeter (e.g. Musperosa's Petrifying Orbs have a 2 m clout radius on a 4–8 m
+        // RandomArea, so perimeter-only placement missed standing players).
+        let radius = args.distance as f32 / 1000.0;
+        pos.add_distance_to_front(rng.gen::<f32>().sqrt() * radius);
     } else {
         pos.rotate_z(-(args.angle as f32).to_radians());
         if distance != 0 {

@@ -508,6 +508,10 @@ pub(super) fn create_spawn_committed(
                     spawn_pos.set_height(water + summon_offset_z(ship));
                 }
             }
+        } else if spawner.is_some() {
+            // Level-placed static non-boat slaves (such as Howling Abyss Blackscale Corps
+            // Cannons 87/111 on elevated ledges at Z 178.4 / 203.3) keep their authored Z
+            // instead of snapping down to the terrain heightfield beneath the dungeon floor.
         } else {
             // The 1.2 land rule's ground is the terrain heightfield only.
             let h = summon_terrain(server, world, spawn_pos.x, spawn_pos.y);
