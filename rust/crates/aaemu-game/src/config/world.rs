@@ -204,11 +204,15 @@ pub struct WorldConfig {
     #[serde(rename = "preloadterrain", deserialize_with = "lenient")]
     pub pre_load_terrain: bool,
 
+    #[serde(rename = "geodataplayersnap", deserialize_with = "lenient")]
     pub geo_data_player_snap: bool,
+    #[serde(rename = "stackednpcautofix", deserialize_with = "lenient")]
     pub stacked_npc_auto_fix: bool,
+    #[serde(rename = "spawnsharedrespawnradiusmin", deserialize_with = "lenient")]
     pub spawn_shared_respawn_radius_min: f32,
     #[serde(rename = "spawnsharedrespawnradiusmax", deserialize_with = "lenient")]
     pub spawn_shared_respawn_radius_max: f32,
+    #[serde(rename = "spawnclusterskip", deserialize_with = "lenient")]
     pub spawn_cluster_skip: bool,
     /// `SpawnClusterSkipRadius`: spawner placements within this distance (m, 3D) count as one
     /// shared point.
@@ -219,7 +223,9 @@ pub struct WorldConfig {
     /// no limit.
     #[serde(rename = "spawnclusterskipmaxgroups", deserialize_with = "lenient")]
     pub spawn_cluster_skip_max_groups: usize,
-    pub ai_path_collision_check: bool,    #[serde(rename = "maxinstances", deserialize_with = "lenient")]
+    #[serde(rename = "aipathcollisioncheck", deserialize_with = "lenient")]
+    pub ai_path_collision_check: bool,
+    #[serde(rename = "maxinstances", deserialize_with = "lenient")]
     pub max_instances: u32,
     #[serde(rename = "targetphysicstps", deserialize_with = "lenient")]
     pub target_physics_tps: f32,
