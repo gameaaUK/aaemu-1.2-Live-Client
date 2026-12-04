@@ -4241,3 +4241,89 @@ async fn sharpwind_spawn_cues_wait_until_the_caster_is_visible() {
     assert!(used(TORNADO), "the visible tornado starts its hazard");
     assert!(used(ARENA_CUE), "the visible cue finds its audience");
 }
+
+/// When a command-set `FollowPath` leg finishes (`ReturnToCommandSet`), the server broadcasts a
+/// `MoveTypeFlags::STOPPING` movement packet with zero velocity and zero forward delta so the
+/// client stops running/walking in place during subsequent dialogue, emotes, or waits.
+#[tokio::test]
+async fn follow_path_return_to_command_set_stops_movement() {
+    use crate::models::movement::{MoveKind, MoveType, MoveTypeFlags};
+    use crate::systems::ai::path_handler::{AiPathPoint, AiPathPointAction};
+    use aaemu_commons::PacketStream;
+
+    let server = server();
+    let npc = spawn_npc(
+        &server,
+        NPC_OBJ,
+        PASSIVE_TEMPLATE,
+        100.0,
+        100.0,
+        AiKind::HoldPosition,
+    );
+    let mut client = TestClient::new(&server, 1, 1);
+    let mut ch = test_character(1, "Viewer", 100.0, 100.0);
+    ch.unit.transform.z = 100.0;
+    let _player = spawn_player(&server, &client, ch, PLAYER_OBJ);
+    super::hooks::spawned(&server, &npc, "");
+    // Settle Spawning -> RunCommandSet -> Idle -> HoldPosition.
+    for _ in 0..4 {
+        tick_all(&server, 100);
+    }
+    post(&server, NPC_OBJ, |c| {
+        c.ai.commands_queue
+            .push_back(set_command(234, AiCommandCategory::Timeout, 5_000));
+        c.enqueue_path_point(AiPathPoint {
+            position: Vec3::new(103.0, 100.0, 100.0),
+            action: AiPathPointAction::None,
+            param: String::new(),
+        });
+        c.enqueue_path_point(AiPathPoint {
+            position: Vec3::default(),
+            action: AiPathPointAction::ReturnToCommandSet,
+            param: String::new(),
+        });
+        c.ai.path_handler.ai_path_speed = 5.4;
+        c.ai.path_handler.ai_path_actor_flags = Some(4);
+        c.go_to_follow_path();
+    });
+    client.drain();
+    for _ in 0..15 {
+        tick_all(&server, 100);
+        if behavior(&server, NPC_OBJ) == Some(B::RunCommandSet) {
+            break;
+        }
+    }
+    assert_eq!(behavior(&server, NPC_OBJ), Some(B::RunCommandSet));
+    let moves: Vec<(MoveTypeFlags, [i8; 3], i16, i16)> = client
+        .drain()
+        .into_iter()
+        .filter(|(op, _)| *op == crate::opcodes::sc::SCOneUnitMovementPacket)
+        .filter_map(|(_, bytes)| {
+            let mut stream = PacketStream::from_bytes(bytes);
+            let obj_id = stream.read_bc().ok()?;
+            if obj_id != npc.obj_id {
+                return None;
+            }
+            let kind = stream.read_u8().ok()?;
+            let mt = MoveType::read(kind, &mut stream).ok()?;
+            match mt.kind {
+                MoveKind::Unit(u) => Some((mt.flags, u.delta_movement, u.vel_x, u.vel_y)),
+                _ => None,
+            }
+        })
+        .collect();
+    assert!(
+        moves
+            .iter()
+            .any(|(f, d, _, _)| (f.0 & MoveTypeFlags::MOVING.0) != 0 && d[1] == 127),
+        "NPC moved along the path first: {moves:?}"
+    );
+    let last = moves.last().expect("at least one movement packet");
+    assert_ne!(
+        last.0 .0 & MoveTypeFlags::STOPPING.0,
+        0,
+        "last packet on ReturnToCommandSet must carry MoveTypeFlags::STOPPING: {last:?}"
+    );
+    assert_eq!(last.1, [0, 0, 0], "zero delta_movement on stop");
+    assert_eq!((last.2, last.3), (0, 0), "zero velocity on stop");
+}

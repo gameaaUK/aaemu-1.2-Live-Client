@@ -104,6 +104,9 @@ fn run_current_path(c: &mut AiCtx<'_>, delta_ms: i64) -> bool {
         .run_current_path_at(pos, scale, include_z, now_ms())
     {
         PathStep::ReturnToCommandSet => {
+            // End the client's dead-reckoning run/walk motion before standing still for
+            // command-set dialogue, emotes, or waits.
+            npc::stop_movement(c.server, &c.npc);
             c.go_to_run_command_set();
             true
         }

@@ -377,6 +377,57 @@ fn cradle_added_npc_rows_are_placed_once_each() {
     }
 }
 
+/// Every `FollowPath` route referenced by Kroloal Cradle's command sets (222-224, 228-237)
+/// exists in `app/Data/Path/`, parses into at least 3 waypoints, and runs with actor flags 4
+/// (matching `Rec._Speed` 1 / 1.4 in 10.x `level_design/zone/264/editor/npc.xml`).
+#[test]
+fn cradle_all_scene_path_files_exist_and_run() {
+    use crate::systems::instances::encounters::registry as encounters;
+    let paths_dir = app_root().join("Data").join("Path");
+    for route in [
+        "commander_move_sprigun_1",
+        "commander_move_sprigun_2",
+        "commander_move_sprigun_3",
+        "commander_move_sprigun_4",
+        "soldier_move_sprigun_1",
+        "soldier_move_sprigun_2",
+        "soldier_move_sprigun_3",
+        "soldier_move_sprigun_4",
+        "syranus_commander_move1",
+        "syranus_commander_move2",
+        "syranus_soldier1_move1",
+        "syranus_soldier1_move2",
+        "syranus_soldier2_move1",
+        "syranus_soldier2_move2",
+        "syranus_shard1_move1",
+        "syranus_shard1_move2",
+        "syranus_shard2_move1",
+        "syranus_shard2_move2",
+        "syranus_shard3_move1",
+        "syranus_shard3_move2",
+        "metamoze_commander_move1",
+        "metamoze_commander_move2",
+        "metamoze_commander_move3",
+        "metamoze_soldier1_move1",
+        "metamoze_soldier1_move2",
+        "metamoze_soldier2_move1",
+        "metamoze_soldier2_move2",
+        "metamoze_princess_move1",
+        "metamoze_princess_move2",
+    ] {
+        let file = paths_dir.join(format!("{route}.path"));
+        let text = std::fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("missing Cradle path {}: {e}", file.display()));
+        let points = text.lines().filter(|l| l.starts_with('|')).count();
+        assert!(points >= 3, "{route} has at least 3 waypoints: {points}");
+        assert_eq!(
+            encounters::route_runs_with_flags(route),
+            Some(4),
+            "{route} runs with actor flags 4"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Real data
 // ---------------------------------------------------------------------------------------------

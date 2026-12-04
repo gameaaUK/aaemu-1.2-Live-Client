@@ -49,13 +49,10 @@ fn keys() {
 fn walks_scene_routes() {
     table(
         r::walks_scene_routes,
-        &[
-            58, 65, 80, 81, 94, 99, 106, 107, 197, 222, 223, 224, 228, 229, 230, 234, 235, 236,
-            237, 321,
-        ],
+        &[58, 65, 80, 81, 94, 99, 106, 107, 197, 321],
         &[
             0, 56, 57, 59, 62, 64, 66, 79, 82, 93, 95, 98, 100, 102, 105, 108, 196, 198, 207, 221,
-            225, 227, 231, 232, 233, 238, 240, 320, 322,
+            222, 224, 225, 227, 228, 231, 234, 237, 238, 240, 320, 322,
         ],
     );
 }
@@ -64,8 +61,13 @@ fn walks_scene_routes() {
 fn is_encounter_intro() {
     table(
         r::is_encounter_intro,
-        &[65, 79, 80, 81, 103, 106, 107, 126, 197],
-        &[0, 64, 66, 78, 82, 102, 104, 105, 108, 125, 127, 196, 198],
+        &[
+            65, 79, 80, 81, 103, 106, 107, 126, 197, 222, 223, 224, 228, 229, 230, 231, 232, 233,
+            234, 235, 236, 237,
+        ],
+        &[
+            0, 64, 66, 78, 82, 102, 104, 105, 108, 125, 127, 196, 198, 207, 221, 225, 227, 238, 240,
+        ],
     );
 }
 
@@ -83,6 +85,19 @@ fn route_runs_with_flags() {
     assert_eq!(r::route_runs_with_flags("hadir_farmer1"), Some(4));
     assert_eq!(r::route_runs_with_flags("AIPath_armbros_run1"), Some(4));
     assert_eq!(r::route_runs_with_flags("AIPath_armbros_run2"), Some(4));
+    assert_eq!(
+        r::route_runs_with_flags("commander_move_sprigun_1"),
+        Some(4)
+    );
+    assert_eq!(r::route_runs_with_flags("soldier_move_sprigun_3"), Some(4));
+    assert_eq!(r::route_runs_with_flags("syranus_commander_move1"), Some(4));
+    assert_eq!(r::route_runs_with_flags("syranus_shard2_move1"), Some(4));
+    assert_eq!(
+        r::route_runs_with_flags("metamoze_commander_move1"),
+        Some(4)
+    );
+    assert_eq!(r::route_runs_with_flags("metamoze_soldier1_move1"), Some(4));
+    assert_eq!(r::route_runs_with_flags("metamoze_princess_move2"), Some(4));
     assert_eq!(r::route_runs_with_flags("AIPath_armbros_walk1"), None);
     assert_eq!(r::route_runs_with_flags("hadir_hadir1"), None);
     assert_eq!(r::route_runs_with_flags("hadir_hadir1_1"), None);
