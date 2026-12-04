@@ -276,6 +276,16 @@ pub(super) fn big_monster_attack_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_
         }
         return;
     };
+    // Local deviation (live-verified 2026-11-29, npc 1098080/1091286 template 14820):
+    // when the pick filter empties and the base skill is selected, refresh
+    // set_weapon_range BEFORE use_skill. A prior ranged pick (15958, max_range 12) left
+    // the chase stop at scale * 12 = 8.5 m; `use_skill` alone never updates it, the 2 m
+    // melee skills stay 'too-far' at 8.5 m, and validation rejects base skill 2 too —
+    // the monster parks forever. The C# PickSkillAndUseIt refreshed this range on every
+    // fallback; upstream #7's non-empty-skip dropped the refresh without replacing it.
+    if available.is_empty() {
+        set_weapon_range(c, k, &skill);
+    }
     let res = use_skill(c, k, skill, target.as_ref(), selected.skill_delay);
     if res == skill_result::SUCCESS {
         c.st(k).strafe_during_delay = selected.strafe_during_delay;

@@ -1332,7 +1332,11 @@ async fn bigmonster_fallback_resets_weapon_range_to_the_base_skill() {
 
     // Template 14820's shape from the live fight (npc 1098080, 2026-11-29 01:46 UTC):
     // combat skills 15958 (max_range 12) and 19883 (max_range 2), a melee base skill,
-    // and a scale that puts the stale chase stop at 8.5 m.
+    // and a scale that puts the stale chase stop at 8.5 m. 3001 stands for 15958,
+    // 3002 for 19883. Both fail the pick filter at 8.5 m (band / reach), and the
+    // base-skill fallback must reroute through pick_skill_and_use_it so its
+    // set_weapon_range refreshes the chase stop — else the 2 m skill can never close
+    // the 8.5 m gap that rejects it (filter and stop-distance deadlock, live-verified).
     let mut data = GameData::empty();
     data.systems.npcs.npc.templates.insert(
         14820,
@@ -1345,12 +1349,13 @@ async fn bigmonster_fallback_resets_weapon_range_to_the_base_skill() {
             ..NpcTemplate::default()
         },
     );
-    for (id, max_range) in [(2u32, 4i32), (3001u32, 12i32), (3002u32, 2i32)] {
+    for (id, max_range, weapon_slot) in [(2u32, 4i32, 0i32), (3001u32, 12i32, 0i32), (3002u32, 2i32, 5i32)] {
         data.systems.skills.skills.insert(
             id,
             std::sync::Arc::new(SkillTemplate {
                 id,
                 max_range,
+                weapon_slot_for_range_id: weapon_slot,
                 // Enemy-targeted, so the distance filter can reject them.
                 target_type: crate::systems::skills::types::SkillTargetType::Hostile as i32,
                 ..Default::default()
@@ -1424,13 +1429,15 @@ async fn bigmonster_fallback_resets_weapon_range_to_the_base_skill() {
     let before = context.obj.transform().x;
     big_monster_attack_tick(&mut context, BehaviorKind::BigMonsterAttack, 100);
 
-    // The fallback fired (both combat skills filtered out), and its SetWeaponRange must
-    // STICK: the state resets to the base-skill (melee) range instead of keeping the
-    // stale 12.0 that parked the boss at scale * 12 = 8.5 m.
+    // The fallback rerouted through pick_skill_and_use_it, whose set_weapon_range ran
+    // BEFORE the melee TOO_FAR hackfix (stale-range deviation, kept): the chase stop is
+    // refreshed to the base melee skill's reach (4 m at scale 0.7 after the 1 m buffer —
+    // stop 2.8 m, victim inside the 4 m cast) instead of the stale 12.0 that parked the
+    // boss at scale * 12 = 8.5 m.
     let s = context.ai.slot(BehaviorKind::BigMonsterAttack);
     assert!(
         (s.max_weapon_range - 4.0).abs() < 0.01,
-        "the fallback must reset the weapon range to the base skill's 4 m, got {}",
+        "the base-skill fallback must refresh the weapon range to the 4 m melee reach, got {}",
         s.max_weapon_range
     );
     // And the boss is closing (the movement step ran toward the victim).
