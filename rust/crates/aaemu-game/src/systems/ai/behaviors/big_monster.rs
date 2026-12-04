@@ -209,6 +209,39 @@ pub(super) fn big_monster_attack_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_
         None
     };
     let Some(selected) = selected else {
+        if skill_trace_due(c, k) {
+            let reasons = combat_skills
+                .iter()
+                .map(|s| {
+                    let band = s.health_range_min <= hr && hr <= s.health_range_max;
+                    let why = match c.server.game_data.systems.skills.skill(s.skill_type) {
+                        None => "no-template".to_string(),
+                        Some(tpl) if tpl.source_dead => "source-dead".to_string(),
+                        Some(tpl) if target_dist < tpl.min_range as f32 => {
+                            format!("too-close (< {})", tpl.min_range)
+                        }
+                        Some(tpl) if target_dist > tpl.max_range as f32 => {
+                            format!("too-far (> {})", tpl.max_range)
+                        }
+                        Some(_) if !band => {
+                            format!("band {}-{}", s.health_range_min, s.health_range_max)
+                        }
+                        Some(_) if ai_skills::on_cooldown(c, s.skill_type) => "cooldown".to_string(),
+                        Some(_) => "in-band/off-cooldown".to_string(),
+                    };
+                    format!("{}:{why}", s.skill_type)
+                })
+                .collect::<Vec<String>>()
+                .join(", ");
+            tracing::info!(
+                "BigMonster filter empty: npc {} template {} dist {:.1} hr {:.2} [{}]",
+                c.npc.obj_id,
+                c.npc.data().unit.template_id,
+                target_dist,
+                hr,
+                reasons
+            );
+        }
         // Only fall back to template InCombat skills when the BigMonster param has no
         // authored combat_skills list. Otherwise all eligible skills and base_skill_id are
         // simply on cooldown; falling back to pick_skill_and_use_it would bypass healthRange
@@ -233,9 +266,44 @@ pub(super) fn big_monster_attack_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_
         return;
     };
     let Some(skill) = ai_skills::new_skill(c, selected.skill_type) else {
+        if skill_trace_due(c, k) {
+            tracing::info!(
+                "BigMonster new_skill {} returned None: npc {} template {}",
+                selected.skill_type,
+                c.npc.obj_id,
+                c.npc.data().unit.template_id
+            );
+        }
         return;
     };
-    if use_skill(c, k, skill, target.as_ref(), selected.skill_delay) == skill_result::SUCCESS {
+    let res = use_skill(c, k, skill, target.as_ref(), selected.skill_delay);
+    if res == skill_result::SUCCESS {
         c.st(k).strafe_during_delay = selected.strafe_during_delay;
+    } else if skill_trace_due(c, k) {
+        tracing::info!(
+            "BigMonster skill {} rejected with {res:#04x}: npc {} template {} dist {:.1}",
+            selected.skill_type,
+            c.npc.obj_id,
+            c.npc.data().unit.template_id,
+            target_dist
+        );
     }
+}
+
+/// One diagnostic line per 15 s per behavior slot, so a dungeon report can name
+/// the pick pipeline's rejection (Sharpwind Mine round 2: bomber 18104 / Vera
+/// 18422 never cast while Nerta's bomb drop does — the rejection is invisible
+/// without a trace).
+fn skill_trace_due(c: &mut AiCtx<'_>, k: BehaviorKind) -> bool {
+    let now = crate::world::now_ms();
+    let due = {
+        let s = c.st(k);
+        if now >= s.skill_trace_ms {
+            s.skill_trace_ms = now + 15_000;
+            true
+        } else {
+            false
+        }
+    };
+    due
 }
