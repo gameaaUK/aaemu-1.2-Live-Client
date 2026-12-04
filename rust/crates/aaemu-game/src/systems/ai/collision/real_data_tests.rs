@@ -1030,10 +1030,23 @@ async fn real_burnt_winters_steps_off_his_plinth_without_sinking_through_it() {
     for _ in 0..16 {
         move_towards(&server, &winters, move_ai, target, 0.25, 0, 0.05);
     }
-    let on_floor = winters.data().unit.transform;
-    assert!((on_floor.x - 282.0).abs() < 0.1);
+    let on_stairs = winters.data().unit.transform;
+    assert!((on_stairs.x - 282.0).abs() < 0.1);
     let floor_z = super::ground_height(&server, 100, target.x, target.y, z).unwrap();
-    assert!((on_floor.z - floor_z).abs() < 0.1);
+    assert!(
+        on_stairs.z > floor_z + 1.0 && on_stairs.z < z - 0.5,
+        "at x={} mid-stairs, winters should follow the stair ramp between {floor_z} and {z}, got {}",
+        on_stairs.x,
+        on_stairs.z
+    );
+    let target = crate::systems::skills::controllers::Vec3::new(278.0, y, 20.54);
+    for _ in 0..20 {
+        move_towards(&server, &winters, move_ai, target, 0.25, 0, 0.05);
+    }
+    let on_floor = winters.data().unit.transform;
+    assert!((on_floor.x - 278.0).abs() < 0.1);
+    let room_floor = super::ground_height(&server, 100, target.x, target.y, z).unwrap();
+    assert!((on_floor.z - room_floor).abs() < 0.1);
 }
 
 #[tokio::test]

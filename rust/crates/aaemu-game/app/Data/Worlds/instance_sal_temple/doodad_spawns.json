@@ -152,6 +152,7 @@
   {
     "Id": 45,
     "UnitId": 4106,
+    "FamilyId": 30010,
     "Title": "Chapel Door",
     "Position": {
       "X": 510.814,
@@ -167,6 +168,7 @@
   {
     "Id": 44,
     "UnitId": 4105,
+    "FamilyId": 30007,
     "RelatedIds": [4109],
     "Title": "Palace Dungeon Machine",
     "Position": {
@@ -499,6 +501,7 @@
   {
     "Id": 100,
     "UnitId": 4752,
+    "FamilyId": 30013,
     "RelatedIds": [4751],
     "Title": "Palace Cellar Ice Machine",
     "Position": {
@@ -515,6 +518,7 @@
   {
     "Id": 99,
     "UnitId": 4751,
+    "FamilyId": 30014,
     "Title": "Palace Cellar Ice Trap",
     "Position": {
       "X": 589.672,
@@ -1011,6 +1015,7 @@
   {
     "Id": 46,
     "UnitId": 4109,
+    "FamilyId": 30008,
     "Title": "Sacred Flame",
     "Position": {
       "X": 512.07,

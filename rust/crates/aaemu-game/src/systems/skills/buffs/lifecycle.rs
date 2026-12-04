@@ -49,7 +49,7 @@ pub fn schedule_effect(server: &GameServer, owner: &WorldObject, index: u32, rep
                 if e.tick > 0.0 {
                     let time = e.time_left(now);
                     e.count = if time > 0.0 {
-                        (time / e.tick + 0.5 + 1.0) as i32
+                        ((time / e.tick + 0.5) as i32).max(1)
                     } else {
                         -1
                     };
@@ -81,8 +81,12 @@ pub fn schedule_effect(server: &GameServer, owner: &WorldObject, index: u32, rep
                     }
                 } else if e.count > 0 {
                     e.count -= 1;
-                    if on_action_time && e.count > 0 {
-                        return TimerStep::Tick;
+                    if on_action_time {
+                        if e.count > 0 {
+                            return TimerStep::Tick;
+                        }
+                        e.state = effect_state::FINISHING;
+                        return TimerStep::TickAndFinish;
                     }
                 }
                 e.state = effect_state::FINISHING;
@@ -91,13 +95,21 @@ pub fn schedule_effect(server: &GameServer, owner: &WorldObject, index: u32, rep
             match step {
                 Some(TimerStep::Tick) => {
                     if template.tick_mana_cost > 0
-                        && !pay_fixed_tick_mana(server, owner, &b, template.tick_mana_cost)
+                        && !pay_fixed_tick_mana(server, owner, &b, template.tick_mana_cost, false)
                     {
                         return;
                     }
                     let caster = find_obj(server, b.caster_obj_id);
                     time_to_time_apply(server, &template, caster.as_ref(), owner, &b);
                     return;
+                }
+                Some(TimerStep::TickAndFinish) => {
+                    if template.tick_mana_cost <= 0
+                        || pay_fixed_tick_mana(server, owner, &b, template.tick_mana_cost, true)
+                    {
+                        let caster = find_obj(server, b.caster_obj_id);
+                        time_to_time_apply(server, &template, caster.as_ref(), owner, &b);
+                    }
                 }
                 Some(TimerStep::Finish) => {}
                 // The buff is gone, or the other party owns its end.
@@ -123,12 +135,24 @@ pub fn schedule_effect(server: &GameServer, owner: &WorldObject, index: u32, rep
     }
 }
 
-fn pay_fixed_tick_mana(server: &GameServer, owner: &WorldObject, buff: &Buff, cost: i32) -> bool {
+fn pay_fixed_tick_mana(
+    server: &GameServer,
+    owner: &WorldObject,
+    buff: &Buff,
+    cost: i32,
+    allow_finishing: bool,
+) -> bool {
     let points = owner
         .with_unit(|u| {
             let u = u.unit_mut();
             let current = u.buffs.effect_by_index(buff.index).is_some_and(|live| {
-                live.same_instance(buff) && live.task_gen == buff.task_gen && !live.is_ended()
+                live.same_instance(buff)
+                    && live.task_gen == buff.task_gen
+                    && if allow_finishing {
+                        live.state != effect_state::FINISHED
+                    } else {
+                        !live.is_ended()
+                    }
             });
             // Retail insufficient-mana behavior is unverified. Skip the unpaid tick and let
             // the existing timer retry at the next interval, preserving normal expiry.
@@ -154,6 +178,8 @@ fn pay_fixed_tick_mana(server: &GameServer, owner: &WorldObject, buff: &Buff, co
 enum TimerStep {
     /// A periodic tick (`TimeToTimeApply`).
     Tick,
+    /// The final periodic tick at expiry, followed immediately by finishing the buff.
+    TickAndFinish,
     /// The buff is over: ACTING -> FINISHING was made by this caller.
     Finish,
     /// Someone else took the buff meanwhile (the end of a completed channel).
@@ -382,12 +408,11 @@ pub fn start(server: &GameServer, owner: &WorldObject, index: u32) {
     if is_nerta_bomb_drop(owner, template.id) {
         combat::set_invisible(server, owner, true);
     }
-    // The Rotten Flesh Golem's Slam needs the server to finish its lift and
-    // fall. Other character controllers run from the client buff payload.
-    let caster = (owner.is_unit()
-        && (owner.as_player().is_none() || encounters::server_runs_buff_controller(template.id)))
-    .then(|| find_obj(server, b.caster_obj_id))
-    .flatten();
+    // Character buff controllers (including Golem Slam 2659 / SC 5595) run on the owning client
+    // directly from `SCBuffCreatedPacket`; server-side controllers only drive non-character units.
+    let caster = (owner.is_unit() && owner.as_player().is_none())
+        .then(|| find_obj(server, b.caster_obj_id))
+        .flatten();
     if let Some(caster) = caster {
         start_skill_controller(server, &template, owner, &caster);
     }
@@ -574,7 +599,7 @@ pub fn buff_created_packet(
 pub(super) fn dispel(
     server: &GameServer,
     template: &BuffTemplate,
-    _caster: Option<&WorldObject>,
+    caster: Option<&WorldObject>,
     owner: &WorldObject,
     b: &Buff,
     replaced: bool,
@@ -615,6 +640,11 @@ pub(super) fn dispel(
             true,
         );
     }
+    if encounters::lands_slam_victim_clear_of_caster(template.id) && !replaced {
+        if let Some(p) = owner.as_player() {
+            land_golem_slam_victim(server, p, caster);
+        }
+    }
     // RadarManager unregistrations (`systems::services::radar`).
     if let Some(p) = owner.as_player() {
         let radar = &server.systems.services.radar;
@@ -628,6 +658,134 @@ pub(super) fn dispel(
             radar.register_for_ships(p, 0.0);
         }
     }
+}
+
+/// Lands a player victim of Rotten Flesh Golem's Slam (buff 2659, SC 5595) clear of the boss's
+/// 4 m collision capsule.
+///
+/// The 1.2 client runs `FloatingSkillController` (5 m lift) from `SCBuffCreatedPacket(2659)` and
+/// drops the player straight down when `SCBuffRemovedPacket` arrives. When tanking inside or
+/// against the 4 m radius boss capsule, dropping straight down (or sweeping horizontally via
+/// `SCBlinkUnitPacket`, which collides with living actors on CryPhysics mask `0x107`) lands the
+/// player on top of the boss's head, stuck in mid-air. Moving close-range victims radially outside
+/// the boss's capsule and syncing with `SCTeleportUnitPacket` places them cleanly on the floor.
+fn land_golem_slam_victim(
+    server: &GameServer,
+    player: &crate::world::PlayerRef,
+    caster: Option<&WorldObject>,
+) {
+    let owner = WorldObject::from(player);
+    let owner_target = Target::Obj(owner.clone());
+    let p_pos = super::super::geometry::world_pos(server, &owner_target);
+    let (instance_id, zone_id, npc_parent) = {
+        let tr = player.data().unit.transform;
+        let npc_parent = tr.parent_obj_id != 0
+            && server
+                .world
+                .object(tr.parent_obj_id)
+                .is_some_and(|obj| obj.as_npc().is_some());
+        (tr.instance_id, tr.zone_id, npc_parent)
+    };
+    let Some(caster) = caster else {
+        if npc_parent {
+            let probed_z = crate::systems::ai::npc::reference_height_in(
+                server,
+                instance_id,
+                None,
+                p_pos.x,
+                p_pos.y,
+                p_pos.z,
+                zone_id,
+            );
+            let lz = if probed_z > 0.0
+                && (probed_z - p_pos.z).abs() <= crate::systems::ai::npc::WALKER_MAX_DROP
+            {
+                probed_z
+            } else {
+                p_pos.z
+            };
+            {
+                let mut ch = player.data();
+                ch.unit.transform.parent_obj_id = 0;
+                ch.unit.transform.set_xyz(p_pos.x, p_pos.y, lz);
+            }
+            if let Some(world) = super::super::geometry::world_of(server, &owner) {
+                let changes = world.add_visible_object(&owner, &server.view_ctx());
+                crate::world::session::handle_zone_changes(server, changes);
+            }
+            crate::world::session::send_teleport_unit(
+                player,
+                super::super::packets_special::SCTeleportUnitPacket {
+                    reason: 0,
+                    error_message: 0,
+                    x: p_pos.x,
+                    y: p_pos.y,
+                    z: lz,
+                    z2: p_pos.rot_z,
+                },
+            );
+        }
+        return;
+    };
+    let caster_target = Target::Obj(caster.clone());
+    let c_pos = super::super::geometry::world_pos(server, &caster_target);
+    let boss_r = super::super::geometry::model_size(server, &caster_target);
+    let player_r = super::super::geometry::model_size(server, &owner_target);
+    let safe_r = boss_r + player_r + 1.0;
+    let dx = p_pos.x - c_pos.x;
+    let dy = p_pos.y - c_pos.y;
+    let dist_xy = dx.hypot(dy);
+    if !npc_parent && dist_xy >= safe_r {
+        return;
+    }
+    let (ux, uy) = if dist_xy >= 0.05 {
+        (dx / dist_xy, dy / dist_xy)
+    } else {
+        (-c_pos.rot_z.sin(), c_pos.rot_z.cos())
+    };
+    let (lx, ly) = if dist_xy < safe_r {
+        (c_pos.x + ux * safe_r, c_pos.y + uy * safe_r)
+    } else {
+        (p_pos.x, p_pos.y)
+    };
+    let probed_z = crate::systems::ai::npc::reference_height_in(
+        server,
+        instance_id,
+        None,
+        lx,
+        ly,
+        c_pos.z,
+        zone_id,
+    );
+    let lz = if probed_z > 0.0
+        && (probed_z - c_pos.z).abs() <= crate::systems::ai::npc::WALKER_MAX_DROP
+    {
+        probed_z
+    } else {
+        c_pos.z
+    };
+    {
+        let mut ch = player.data();
+        if npc_parent {
+            ch.unit.transform.parent_obj_id = 0;
+        }
+        ch.unit.transform.set_xyz(lx, ly, lz);
+    }
+    if let Some(world) = super::super::geometry::world_of(server, &owner) {
+        let changes = world.add_visible_object(&owner, &server.view_ctx());
+        crate::world::session::handle_zone_changes(server, changes);
+    }
+    crate::world::session::send_teleport_unit(
+        player,
+        super::super::packets_special::SCTeleportUnitPacket {
+            reason: 0,
+            error_message: 0,
+            x: lx,
+            y: ly,
+            z: lz,
+            z2: p_pos.rot_z,
+        },
+    );
 }
 
 /// `BuffTemplate.TimeToTimeApply(caster, owner, buff)`.

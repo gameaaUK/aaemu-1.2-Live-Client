@@ -1,0 +1,8 @@
+[
+  { "UnitId": 6752, "FamilyId": 60001, "Title": "인스턴스-영원의섬-watervolume1", "Position": { "X": 1693.407, "Y": 1312.801, "Z": 33.3099, "Yaw": 0 } },
+  { "UnitId": 6832, "FamilyId": 60001, "Title": "Instance-Eternal Isle-Rainstorm", "Position": { "X": 1694.852, "Y": 1313.242, "Z": 7.4988, "Yaw": 0 } },
+  { "UnitId": 6848, "Title": "hard_coding_영원의 섬 출구", "Position": { "X": 1666.219, "Y": 1340.046, "Z": 7.3739, "Yaw": -134 } },
+  { "UnitId": 6959, "FamilyId": 60002, "Title": "hard_coding_다후타 소환 두다드", "Position": { "X": 1696.298, "Y": 1311.762, "Z": 8.0554, "Yaw": 0 } },
+  { "UnitId": 6964, "Title": "hard_coding_다후타의 방으로 가는 문", "Position": { "X": 1698.897, "Y": 1326.384, "Z": 167.457, "Yaw": 0 } },
+  { "UnitId": 7052, "Title": "Distorted Dimension Repair Bench", "Position": { "X": 1699.17, "Y": 1305.593, "Z": 170.08, "Yaw": 0 } }
+]

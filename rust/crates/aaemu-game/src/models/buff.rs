@@ -474,6 +474,24 @@ impl Buffs {
                 });
             }
             None => {
+                // If an expiring REFRESH/CHARGE_REFRESH slot for the same buff_id is still in
+                // `self.effects` with `!in_use` (between `FINISHED` and `stop_effect_task`), flush
+                // its removal event before queueing `Started(new_index)`. Otherwise the 1.2 client
+                // (`ClientBuffMan::Create`) sees `SCBuffCreatedPacket(new_index, buff_id)` before
+                // `SCBuffRemovedPacket(old_index)`, reuses the `(kind, buff_id)` slot without
+                // stopping the old FX handle, and permanently leaks the old visual effect.
+                if matches!(
+                    buff.template.stack_rule,
+                    stack_rule::REFRESH | stack_rule::CHARGE_REFRESH
+                ) {
+                    while let Some(stale) = self
+                        .effects
+                        .iter()
+                        .position(|e| !e.in_use && e.template.id == buff.template.id)
+                    {
+                        self.remove_at(stale);
+                    }
+                }
                 buff.instance_id = NEXT_BUFF_INSTANCE.fetch_add(1, Ordering::Relaxed);
                 buff.tick = buff.template.tick;
                 buff.in_use = true;

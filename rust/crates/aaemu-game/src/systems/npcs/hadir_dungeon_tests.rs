@@ -230,8 +230,8 @@ fn hadir_level_event_spawners_and_trigger_npcs_are_placed_once() {
     let defs = npc_defs();
     assert_eq!(
         defs.len(),
-        177,
-        "86 event + 12 trigger + 11 start-active + 68 kept legacy rows"
+        160,
+        "86 event + 12 trigger + 11 start-active + 51 kept legacy rows"
     );
 
     let events = event_row_rows(&defs);
@@ -921,18 +921,59 @@ async fn real_data_hadir_slam_lands_and_the_poison_pool_ticks() {
     load_shipped(&server);
     let world = server.world.world(0).unwrap();
     let golem = WorldObject::from(spawner_force_spawn(&server, 58186).unwrap());
-    let player = place_player(&server, &world, 1, 623.4, 619.5, 135.0);
+    let mut client = TestClient::new(&server, 1, 1);
+    let mut ch = test_character(1, "SlamVictim", 623.4, 619.5);
+    ch.is_online = true;
+    ch.unit.transform.instance_id = world.id;
+    ch.unit.transform.zone_id = ZONE;
+    ch.unit.transform.set_xyz(623.4, 619.5, 135.0);
+    ch.unit.level = 50;
+    ch.unit.hp = 50_000;
+    ch.unit.max_hp = 50_000;
+    ch.obj_id = server.ids.object.get_next_id().unwrap();
+    let player = crate::world::Player::new(ch, client.conn.handle());
+    server.world.try_add_character(&player);
+    world.spawn(&player, &server.view_ctx());
     let victim = WorldObject::from(&player);
+    let _ = client.drain();
     assert_eq!(
         unit_use_skill(&server, &golem, 16038, &victim),
         skill_result::SUCCESS
     );
-    // Let the real skill and controller tasks run on Tokio's paused clock.
-    wait_for(2, || victim.transform().z > 135.5).await;
-    assert!(victim.transform().z > 135.5, "Slam lifts the target");
-    wait_for(3, || controllers::active(&victim).is_none()).await;
-    assert!(controllers::active(&victim).is_none());
-    assert!((victim.transform().z - 135.0).abs() < 0.1, "victim lands");
+    // Slam applies buff 2659 and lets the owning client drive FloatingSkillController (5595);
+    // the server must not start a competing character controller.
+    wait_for(2, || player.data().unit.buffs.check_buff(2659)).await;
+    assert!(
+        player.data().unit.buffs.check_buff(2659),
+        "Slam applies 2659"
+    );
+    assert!(
+        controllers::active(&victim).is_none(),
+        "server must not run a competing FloatingMove controller on players"
+    );
+    wait_for(3, || !player.data().unit.buffs.check_buff(2659)).await;
+    assert!(!player.data().unit.buffs.check_buff(2659));
+    let gp = golem.transform();
+    let vp = victim.transform();
+    let dist_xy = (vp.x - gp.x).hypot(vp.y - gp.y);
+    assert!(
+        dist_xy >= 5.0,
+        "close-range Slam victim must land radially clear of Golem's 4 m capsule, got {dist_xy:.2} m"
+    );
+    assert!(
+        (vp.z - 135.0).abs() < 0.2,
+        "victim lands on floor Z, got {}",
+        vp.z
+    );
+    let ops = client.drain_ops();
+    assert!(
+        ops.contains(&crate::opcodes::sc::SCTeleportUnitPacket),
+        "Slam landing syncs with SCTeleportUnitPacket, got {ops:?}"
+    );
+    assert!(
+        !ops.contains(&crate::opcodes::sc::SCBlinkUnitPacket),
+        "Slam landing must not use SCBlinkUnitPacket (collides with boss capsule)"
+    );
 
     // Plot 234 uses wall time for projectile arrivals. Keep the spawned puddle on the
     // manual doodad clock so it cannot expire before we move the player into it.
@@ -1389,4 +1430,332 @@ async fn real_data_hadir_aggro_help_stays_near_the_pull() {
     .unwrap();
     assert!(has_aggro(&ally), "the nearby skeleton joins");
     assert!(!has_aggro(&upstairs), "the skeleton 5 m above stays idle");
+}
+
+/// Regression for Hadir #1: no legacy plain rows remain overlapping the entrance camps
+/// (60909..60911, 61146..61148, 68235..68240), the cauldron (61613), or the roadside ambush
+/// (61979..61988).
+#[test]
+fn hadir_first_section_has_no_overlapping_legacy_mobs() {
+    let defs = npc_defs();
+    let plain: Vec<_> = defs
+        .iter()
+        .filter(|d| d.npc_spawner_ids.is_empty())
+        .collect();
+    let removed = [
+        (9480u32, 690.7f32, 579.2f32),
+        (9480, 579.4, 517.6),
+        (9477, 582.0, 514.7),
+        (9480, 584.8, 525.6),
+        (9480, 591.3, 519.9),
+        (9477, 589.4, 525.9),
+        (9478, 594.1, 540.4),
+        (9480, 588.5, 542.3),
+        (9477, 592.9, 544.5),
+        (9481, 575.2, 554.5),
+        (9481, 568.7, 557.3),
+        (9477, 572.2, 559.4),
+        (9481, 576.5, 574.4),
+        (9480, 581.8, 570.9),
+        (9478, 582.2, 575.5),
+        (9468, 589.4, 589.4),
+        (9472, 598.1, 596.4),
+    ];
+    for (unit, x, y) in removed {
+        assert!(
+            !plain.iter().any(|d| d.base.unit_id == unit
+                && (d.base.position.x - x).abs() < 0.05
+                && (d.base.position.y - y).abs() < 0.05),
+            "overlapping legacy plain row {unit} at ({x}, {y}) must be removed"
+        );
+    }
+}
+
+/// Regression for Hadir #4: Lady Velarre's tombstone soul summon (16442) must still spawn
+/// Chained Souls (9808) when buff 2586 times out while Velarre is stunned/CC'd.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs AAEMU_COMPACT_DB (read-only 1.2 compact.sqlite3)"]
+async fn real_data_hadir_velarre_tombstone_summons_while_stunned() {
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let server = real_server(&db);
+    load_shipped(&server);
+    let doodad_tasks = &server.systems.npcs.doodads.tasks;
+    doodad_tasks.set_manual(true);
+    let world = server.world.world(0).unwrap();
+    let boss = spawner_force_spawn(&server, 62021).unwrap();
+    let boss_obj = WorldObject::from(&boss);
+    let player = place_player(&server, &world, 1, 789.0, 610.6, 136.6);
+    let target = WorldObject::from(&player);
+    crate::systems::ai::npc::set_current_aggro_target(&boss, Some(&target));
+
+    // Apply deterministic 1.2 5 s stun buff 1070 (stun=t, silence=f, blank_minded=f) to Velarre.
+    const STUN_BUFF: u32 = 1070;
+    crate::systems::skills::buffs::add_buff_by_id(&server, &boss_obj, STUN_BUFF, &target, 0);
+    assert!(
+        crate::systems::ai::npc::is_stunned(&server, &boss_obj),
+        "Velarre must be stunned"
+    );
+
+    super::doodad::interactions::execute_interaction(
+        &server,
+        SUMMON_DOODAD,
+        &boss_obj,
+        Some(&target),
+        16084,
+        3874,
+        None,
+    );
+    for delay in [1_000, 1_000, 100, 5_000] {
+        doodad_tasks.advance(&server, delay);
+    }
+    assert!(player.data().unit.buffs.check_buff(2586));
+    doodad_tasks.advance(&server, 110);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while npcs_of(&world, 9808).is_empty() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !npcs_of(&world, 9808).is_empty(),
+        "tombstone summon 16442 must fire even while Velarre is stunned"
+    );
+}
+
+/// Regression for Hadir #9: Marmas's aura (OnSpawn 16951 -> buff 3037, aura_relation = Any ->
+/// slave buff 3038 immune to tag 518) protects nearby players without granting 3038 to Marmas
+/// himself, so the ghost weakening cloud (doodad 4148, clout 978 -> buff 3019) weakens Marmas
+/// and strips his +100,000 physical defense.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs AAEMU_COMPACT_DB (read-only 1.2 compact.sqlite3)"]
+async fn real_data_hadir_marmas_ghost_cloud_weakens_marmas() {
+    use crate::systems::skills::stats::{stat, StatKind};
+
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let server = real_server(&db);
+    load_shipped(&server);
+    let world = server.world.world(0).unwrap();
+    let marmas = spawner_force_spawn(&server, 61203).expect("Marmas");
+    let mobj = WorldObject::from(&marmas);
+    let mpos = marmas.data().unit.transform;
+    let player = place_player(&server, &world, 1, mpos.x + 4.0, mpos.y, mpos.z);
+
+    // Run SpawningBehavior so OnSpawn 16951 applies aura buff 3037, then tick auras.
+    crate::systems::ai::manager::run_now(&server, marmas.obj_id, |c| c.tick(100, true)).unwrap();
+    crate::systems::skills::aura::tick(&server);
+
+    assert!(
+        marmas.data().unit.buffs.check_buff(3037),
+        "Marmas holds aura buff 3037"
+    );
+    assert!(
+        !marmas.data().unit.buffs.check_buff(3038),
+        "Any-relation aura 3037 must not grant immunity buff 3038 to Marmas himself"
+    );
+    assert!(
+        player.data().unit.buffs.check_buff(3038),
+        "nearby player receives immunity buff 3038 from Marmas's aura"
+    );
+    let pdef_before = stat(&server, &mobj, StatKind::Armor);
+    assert!(
+        pdef_before >= 100_000.0,
+        "unweakened Marmas has +100,000 armor, got {pdef_before}"
+    );
+
+    // Spawn the ghost (10887) via Marmas's real skill 16606, then summon its weakening cloud
+    // doodad 4148 into its active clout phase (10380 -> clout 978 -> buff 3019) at Marmas's feet.
+    assert_eq!(
+        crate::systems::skills::skill::unit_use_skill(&server, &mobj, 16606, &mobj),
+        crate::systems::skills::types::skill_result::SUCCESS
+    );
+    let ghost = npcs_of(&world, 10887)
+        .into_iter()
+        .next()
+        .expect("skill 16606 spawns ghost 10887");
+    let gobj = WorldObject::from(&ghost);
+    let cloud = super::doodad::manager::create(&server, &world, 0, 4148, Some(&gobj), true)
+        .expect("doodad 4148");
+    cloud.data().transform = mpos;
+    super::doodad::manager::spawn(&server, &world, &cloud);
+    super::doodad::manager::do_change_phase(&server, &world, &cloud, Some(&gobj), 10380);
+    player.data().unit.transform.set_xyz(mpos.x, mpos.y, mpos.z);
+    server.systems.npcs.area_triggers.tick(&server);
+
+    assert!(
+        marmas.data().unit.buffs.check_buff(3019),
+        "ghost cloud 4148 must apply Weakened Marmas (3019) to Marmas"
+    );
+    assert!(
+        !player.data().unit.buffs.check_buff(3019),
+        "aura immunity 3038 must still spare the player inside cloud 4148"
+    );
+    let pdef_after = stat(&server, &mobj, StatKind::Armor);
+    assert!(
+        pdef_before - pdef_after >= 90_000.0,
+        "buff 3019 must drop Marmas's armor by ~100,000 (before={pdef_before}, after={pdef_after})"
+    );
+}
+
+/// Regression for Hadir #6 & #7: BigMonster combat ticks must not fall back to template InCombat
+/// skills (bypassing healthRange or widening chase range with self-target 16680/16688/16204),
+/// and Marmas/Golem keep chasing with melee `max_weapon_range == 0.0`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs AAEMU_COMPACT_DB (read-only 1.2 compact.sqlite3)"]
+async fn real_data_hadir_bosses_keep_melee_chase_range_and_health_gates() {
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let server = real_server(&db);
+    load_shipped(&server);
+    let world = server.world.world(0).unwrap();
+    let marmas = spawner_force_spawn(&server, 61203).expect("Marmas");
+    let mpos = marmas.data().unit.transform;
+    let player = place_player(&server, &world, 1, mpos.x + 12.0, mpos.y, mpos.z);
+    let pobj = WorldObject::from(&player);
+    crate::systems::ai::hooks::engage(&server, &marmas, &pobj);
+
+    // At 100% HP, Marmas's Illusion (16680, healthRange 0..30) must never fire via fallback,
+    // and Marmas must keep closing in toward the player with `max_weapon_range == 0.0`.
+    for _ in 0..25 {
+        crate::systems::ai::manager::run_now(&server, marmas.obj_id, |c| c.tick(100, true))
+            .unwrap();
+    }
+    assert!(
+        npcs_of(&world, 10098).is_empty(),
+        "Marmas at 100% HP must not bypass healthRange to summon illusions (16680)"
+    );
+    let (max_wpn, moved) = crate::systems::ai::manager::run_now(&server, marmas.obj_id, |c| {
+        let k = c.ai.current_behavior().expect("behavior");
+        let cur = c.npc.data().unit.transform;
+        (
+            c.st(k).max_weapon_range,
+            (cur.x - mpos.x).hypot(cur.y - mpos.y),
+        )
+    })
+    .unwrap();
+    assert_eq!(
+        max_wpn, 0.0,
+        "self-target/boss skills must not widen Marmas's melee chase range"
+    );
+    assert!(
+        moved > 1.0,
+        "Marmas must chase a player 12 m away, moved only {moved:.2} m"
+    );
+}
+
+/// Regression for Hadir #10: `NpcControlEffect` Signal/FollowUnit/FollowPath running mode, and
+/// Hadir Farm's authored walk/run paces (`1.80 m/s` for Hadir `cmd_set 80`, `5.40 m/s` with flags
+/// `4` for `hadir_farmer1` `cmd_set 64`, `4.50 m/s` for `AIPath_armbros_run1` `cmd_set 321`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs AAEMU_COMPACT_DB (read-only 1.2 compact.sqlite3)"]
+async fn real_data_hadir_npc_control_and_scripted_path_speeds() {
+    use crate::systems::ai::framework::BehaviorKind;
+    use crate::systems::skills::data::effects::NpcControlEffect;
+
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let server = real_server(&db);
+    load_shipped(&server);
+    let world = server.world.world(0).unwrap();
+    let _player = place_player(&server, &world, 1, 795.0, 620.0, 137.0);
+
+    // 1. Hadir 10166 running command set 80 walks `hadir_hadir1` at 1.80 m/s (not 1.0 m/s).
+    let hadir = spawner_force_spawn(&server, 62023).expect("Hadir 10166");
+    crate::systems::ai::hooks::npc_control_effect(
+        &server,
+        &NpcControlEffect {
+            id: 196,
+            category_id: 5,
+            param_int: 80,
+            param_string: String::new(),
+        },
+        &hadir,
+    );
+    for _ in 0..8 {
+        crate::systems::ai::manager::run_now(&server, hadir.obj_id, |c| c.tick(100, true)).unwrap();
+    }
+    let (hadir_speed, hadir_flags) =
+        crate::systems::ai::manager::run_now(&server, hadir.obj_id, |c| {
+            (
+                c.ai.path_handler.ai_path_speed,
+                c.ai.path_handler.ai_path_actor_flags,
+            )
+        })
+        .unwrap();
+    assert!(
+        (hadir_speed - 1.8).abs() < 0.05,
+        "Hadir's scene route must use authored walk speed (~1.8 m/s), got {hadir_speed}"
+    );
+    assert_eq!(hadir_flags, None, "walk route keeps default walk flags");
+
+    // 2. Farmer 10070 running command set 64 runs `hadir_farmer1` at 5.40 m/s with flags 4.
+    let farmer = spawner_force_spawn(&server, 61823).expect("Farmer 10070");
+    crate::systems::ai::hooks::npc_control_effect(
+        &server,
+        &NpcControlEffect {
+            id: 161,
+            category_id: 5,
+            param_int: 64,
+            param_string: String::new(),
+        },
+        &farmer,
+    );
+    for _ in 0..20 {
+        crate::systems::ai::manager::run_now(&server, farmer.obj_id, |c| c.tick(100, true))
+            .unwrap();
+    }
+    let (farmer_speed, farmer_flags) =
+        crate::systems::ai::manager::run_now(&server, farmer.obj_id, |c| {
+            (
+                c.ai.path_handler.ai_path_speed,
+                c.ai.path_handler.ai_path_actor_flags,
+            )
+        })
+        .unwrap();
+    assert!(
+        (farmer_speed - 5.4).abs() < 0.1,
+        "hadir_farmer1 must run at ~5.4 m/s, got {farmer_speed}"
+    );
+    assert_eq!(farmer_flags, Some(4));
+
+    // 3. NpcControlEffect Signal ("GO_TO_RETURN") transitions the NPC to ReturnState.
+    crate::systems::ai::hooks::npc_control_effect(
+        &server,
+        &NpcControlEffect {
+            id: 621,
+            category_id: 0,
+            param_int: 0,
+            param_string: "GO_TO_RETURN".into(),
+        },
+        &hadir,
+    );
+    let beh =
+        crate::systems::ai::manager::run_now(&server, hadir.obj_id, |c| c.ai.current_behavior())
+            .unwrap();
+    assert_eq!(beh, Some(BehaviorKind::ReturnState));
+
+    // 4. NpcControlEffect FollowPath with param_int >= 2 enables simulation running_mode.
+    crate::systems::ai::hooks::npc_control_effect(
+        &server,
+        &NpcControlEffect {
+            id: 999,
+            category_id: 2,
+            param_int: 2,
+            param_string: "hadir_farmer1".into(),
+        },
+        &hadir,
+    );
+    let sim = server
+        .systems
+        .ai
+        .simulations
+        .get(&hadir.obj_id)
+        .expect("simulation");
+    assert!(
+        crate::systems::ai::simulation::lock_sim(&sim).running_mode,
+        "FollowPath with param_int >= 2 must set running_mode = true"
+    );
 }

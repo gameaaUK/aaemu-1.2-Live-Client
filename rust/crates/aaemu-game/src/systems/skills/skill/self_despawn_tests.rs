@@ -96,3 +96,83 @@ async fn self_destruct_removes_only_its_caster_when_summons_overlap() {
                 .is_some_and(|payload| payload.starts_with(&hit))
     }));
 }
+
+#[tokio::test]
+async fn self_kill_npc_without_corpse_defers_until_after_bubbles() {
+    let mut data = crate::data::GameData::empty();
+    data.factions.add(SystemFaction {
+        id: 147,
+        ..Default::default()
+    });
+    let skills = &mut data.systems.skills;
+    skills.add_effect(
+        EffectKind::KillNpcWithoutCorpseEffect,
+        EffectTemplate::KillNpcWithoutCorpse(KillNpcWithoutCorpseEffect {
+            id: 779,
+            npc_id: 10534,
+            radius: 0.0,
+            give_exp: false,
+            vanish: true,
+        }),
+        18026,
+    );
+    skills.add_effect(
+        EffectKind::BubbleEffect,
+        EffectTemplate::Bubble {
+            id: 1439,
+            kind_id: 1,
+        },
+        18028,
+    );
+    let mut template = skill_template(17_245);
+    template.target_type = 0;
+    template.target_selection = SkillTargetSelection::Source as i32;
+    let mut kill_self = skill_effect(18026, EffectKind::KillNpcWithoutCorpseEffect, 779);
+    kill_self.application_method = ApplicationMethod::SourceOnce as u32;
+    kill_self.friendly = true;
+    let mut scream = skill_effect(18028, EffectKind::BubbleEffect, 1439);
+    scream.application_method = ApplicationMethod::SourceOnce as u32;
+    scream.friendly = true;
+    template.effects.push(kill_self);
+    template.effects.push(scream);
+    let skill = SkillRun::new(Arc::new(template), 1);
+    let server = crate::test_support::test_server_with(data);
+    crate::systems::npcs::install_hooks(&server);
+    let world = server.world.world(0).expect("test world");
+    let mut client = TestClient::new(&server, 1, 1001);
+    let character = test_character(1, "Observer", 101.0, 100.0);
+    let _observer = spawn_player(&server, &client, character, 700);
+    let soldier = WorldObject::from(Entity::new(701, Npc::new(10534)));
+    {
+        let mut npc = soldier.as_npc().unwrap().data();
+        npc.unit.hp = 100;
+        npc.unit.faction_id = 147;
+        npc.unit.transform.set_xyz(100.0, 100.0, 100.0);
+    }
+    world.spawn(&soldier, &server.view_ctx());
+    client.drain();
+
+    apply_effects(
+        &server,
+        &skill,
+        &CastCtx {
+            caster: soldier.clone(),
+            caster_caster: SkillCaster::Unit(soldier.obj_id()),
+            target: Target::Obj(soldier.clone()),
+            target_caster: SkillCastTarget::Unit(soldier.obj_id()),
+            skill_object: SkillObject::None,
+        },
+    );
+
+    assert!(
+        world.object(soldier.obj_id()).is_none(),
+        "soldier despawns after effects finish"
+    );
+    let bubbles: Vec<u32> = client
+        .drain()
+        .into_iter()
+        .filter(|(op, body)| *op == sc::SCChatBubblePacket && body.len() >= 9)
+        .map(|(_, body)| u32::from_le_bytes(body[5..9].try_into().unwrap()))
+        .collect();
+    assert_eq!(bubbles, vec![1439], "bubble broadcasts before self-despawn");
+}

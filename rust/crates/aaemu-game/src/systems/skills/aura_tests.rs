@@ -228,8 +228,12 @@ async fn relation_matrix_filters_aura_recipients() {
     }
     aura::tick(&server);
 
-    // Any: everyone in range, plus the owner (AURA-2).
-    for pc in [&w.a, &w.ally, &w.enemy, &w.neutral] {
+    // Any: everyone else in range, never the aura owner itself (e.g. Marmas 3037 -> 3038).
+    assert!(
+        !w.a.has(SLAVE_ANY),
+        "Any must not grant slave buff to owner"
+    );
+    for pc in [&w.ally, &w.enemy, &w.neutral] {
         assert!(pc.has(SLAVE_ANY), "Any must reach {}", pc.p.obj_id);
         assert_eq!(pc.casters(SLAVE_ANY), vec![w.a.p.obj_id]);
     }
@@ -522,8 +526,8 @@ async fn child_only_reaches_only_attached_units() {
     );
     assert!(!bystander.has(SLAVE_CHILD), "a nearby bystander must not");
     assert!(
-        WorldObject::from(&slave).with_base_unit(|b| b.buffs().check_buff(SLAVE_CHILD)),
-        "the owner itself is a recipient (AURA-2)"
+        !WorldObject::from(&slave).with_base_unit(|b| b.buffs().check_buff(SLAVE_CHILD)),
+        "an aura_child_only buff only targets attached children, not the owner itself"
     );
 
     slave.data().attached_characters.clear();

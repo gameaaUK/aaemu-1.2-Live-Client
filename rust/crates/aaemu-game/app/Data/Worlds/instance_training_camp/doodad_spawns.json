@@ -1,1 +1,16 @@
-[]
+[
+  { "UnitId": 281, "Title": "10m Ladder", "Position": { "X": 1116.474, "Y": 466.2, "Z": 204.629, "Yaw": 129.7316 } },
+  { "UnitId": 281, "Title": "10m Ladder", "Position": { "X": 1206.034, "Y": 463.727, "Z": 204.577, "Yaw": -47 } },
+  { "UnitId": 2037, "Title": "Iron Arena Gate", "Position": { "X": 1102.2781, "Y": 422.489, "Z": 199.277, "Yaw": 46 } },
+  { "UnitId": 2037, "Title": "Iron Arena Gate", "Position": { "X": 1124.289, "Y": 401.752, "Z": 199.277, "Yaw": 46 } },
+  { "UnitId": 2037, "Title": "Iron Arena Gate", "Position": { "X": 1131.752, "Y": 374.341, "Z": 204.71, "Yaw": -45.0001 } },
+  { "UnitId": 2037, "Title": "Iron Arena Gate", "Position": { "X": 1194.404, "Y": 554.799, "Z": 204.949, "Yaw": 134.9999 } },
+  { "UnitId": 2037, "Title": "Iron Arena Gate", "Position": { "X": 1204.539, "Y": 524.998, "Z": 199.277, "Yaw": 46 } },
+  { "UnitId": 2037, "Title": "Iron Arena Gate", "Position": { "X": 1228.28, "Y": 506.277, "Z": 199.267, "Yaw": 46 } },
+  { "UnitId": 5922, "Title": "Red Team Respawn Manager", "Position": { "X": 1098, "Y": 401, "Z": 199, "Yaw": -44.0001 } },
+  { "UnitId": 5923, "Title": "Blue Team Respawn Manager", "Position": { "X": 1228.019, "Y": 532.782, "Z": 199, "Yaw": -40.9999 } },
+  { "UnitId": 6319, "Title": "Arena Deserter Punishment", "Position": { "X": 1116.0752, "Y": 523.238, "Z": 195.43, "Yaw": 45 } },
+  { "UnitId": 6319, "Title": "Arena Deserter Punishment", "Position": { "X": 1221.415, "Y": 419.659, "Z": 191.626, "Yaw": 46 } },
+  { "UnitId": 6785, "Title": "Arena Deserter Punishment", "Position": { "X": 1060.6075, "Y": 363.534, "Z": 208.622, "Yaw": -46 } },
+  { "UnitId": 6785, "Title": "Arena Deserter Punishment", "Position": { "X": 1271.075, "Y": 571.726, "Z": 200.406, "Yaw": -43 } }
+]

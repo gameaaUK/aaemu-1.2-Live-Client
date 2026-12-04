@@ -23,10 +23,6 @@ pub(super) fn follow_path_enter(c: &mut AiCtx<'_>, k: BehaviorKind) {
     c.st(k).skill_queue.clear();
     npc::set_game_stance(&c.npc, GameStanceType::RELAXED);
     npc::set_alertness(&c.npc, MoveTypeAlertness::IDLE);
-    c.st(k).combat_start_time = now_ms();
-    if !c.npc.data().unit.is_in_battle {
-        super::npc_events::on_combat_started(c);
-    }
     c.ai.param = template_ai_params(c);
     c.npc.data().unit.is_in_patrol = true;
     if !c.ai.has_simulation {
@@ -108,6 +104,9 @@ fn run_current_path(c: &mut AiCtx<'_>, delta_ms: i64) -> bool {
         .run_current_path_at(pos, scale, include_z, now_ms())
     {
         PathStep::ReturnToCommandSet => {
+            // End the client's dead-reckoning run/walk motion before standing still for
+            // command-set dialogue, emotes, or waits.
+            npc::stop_movement(c.server, &c.npc);
             c.go_to_run_command_set();
             true
         }

@@ -231,15 +231,22 @@ fn spawn_effect_gimmick(
     let caster_t = caster.transform();
     let caster_world = world.world_pos_rot(caster);
     let falling_barrel = params.gimmick_id == SORVELL_BARREL_TEMPLATE_ID && !doodad_motion;
-    let origin = if falling_barrel && !params.offset_from_source {
+    let falling_rock = params.gimmick_id == COLOSSUS_ROCK_TEMPLATE_ID && !doodad_motion;
+    let ceiling_drop = falling_barrel || falling_rock;
+    let origin = if ceiling_drop && !params.offset_from_source {
         params.target_position.unwrap_or(caster_world)
     } else {
         caster_world
     };
     let cannon_projectile = is_portable_cannon_projectile(template.id);
-    let cannon_aim = params
-        .target_position
-        .filter(|aim| cannon_projectile && (aim.x - origin.x).hypot(aim.y - origin.y) >= 4.0);
+    let min_aim_dist = if matches!(template.id, 64 | 66) {
+        0.5
+    } else {
+        4.0
+    };
+    let cannon_aim = params.target_position.filter(|aim| {
+        cannon_projectile && (aim.x - origin.x).hypot(aim.y - origin.y) >= min_aim_dist
+    });
     let yaw = cannon_aim.map_or(caster_world.rot_z, |aim| {
         (origin.x - aim.x).atan2(aim.y - origin.y)
     });
@@ -266,7 +273,7 @@ fn spawn_effect_gimmick(
     // overrides it with the authored `faction_id`).
     g.unit.faction_id = caster.with_base_unit(|b| b.faction_id());
     match params.offset_coordinate_id {
-        1 if falling_barrel => {
+        1 if ceiling_drop => {
             g.unit.transform.set_xyz(
                 origin.x + params.offset_x,
                 origin.y + params.offset_y,
@@ -293,13 +300,23 @@ fn spawn_effect_gimmick(
         && params.offset_coordinate_id == 2
     {
         let (sin_yaw, cos_yaw) = yaw.sin_cos();
+        // Keep close-range Trieste bolts (authored offset_y = 3.0 m) in front of the thrower
+        // rather than spawning past the aimed target.
+        let offset_y = if matches!(template.id, 64 | 66) {
+            cannon_aim.map_or(params.offset_y, |aim| {
+                let dist = (aim.x - origin.x).hypot(aim.y - origin.y);
+                params.offset_y.min(dist * 0.5)
+            })
+        } else {
+            params.offset_y
+        };
         g.unit.transform.set_xyz(
-            origin.x + params.offset_x * cos_yaw - params.offset_y * sin_yaw,
-            origin.y + params.offset_x * sin_yaw + params.offset_y * cos_yaw,
+            origin.x + params.offset_x * cos_yaw - offset_y * sin_yaw,
+            origin.y + params.offset_x * sin_yaw + offset_y * cos_yaw,
             origin.z + params.offset_z,
         );
     }
-    let barrel_floor = falling_barrel.then(|| {
+    let barrel_floor = ceiling_drop.then(|| {
         use crate::systems::ai::collision;
         let t = &mut g.unit.transform;
         let floor = collision::ground_height_probe(server, world.id, t.x, t.y, origin.z, 0.5, 6.0)
@@ -369,7 +386,7 @@ fn spawn_effect_gimmick(
     if params.ang_vel_coordinate_id == 2 {
         g.ang_vel = rotate_local([params.ang_vel_x, params.ang_vel_y, params.ang_vel_z]);
         authored_motion = true;
-    } else if falling_barrel && params.ang_vel_coordinate_id == 1 {
+    } else if (falling_barrel && params.ang_vel_coordinate_id == 1) || falling_rock {
         g.ang_vel = [params.ang_vel_x, params.ang_vel_y, params.ang_vel_z];
         authored_motion = true;
     }
@@ -414,7 +431,7 @@ fn spawn_effect_gimmick(
                 // Sweep the muzzle offset on the first tick as well, so a
                 // cannon held against a wall cannot start on its far side.
                 [origin.x, origin.y, origin.z + params.offset_z]
-            } else if uses_ballistic_motion(params.gimmick_id) {
+            } else if uses_ballistic_motion(params.gimmick_id) || falling_rock {
                 initial_pos
             } else {
                 [0.0; 3]

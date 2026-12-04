@@ -489,7 +489,7 @@ fn on_refreshed(server: &GameServer, owner: &WorldObject, b: &Buff, previous_cas
         if e.tick > 0.0 {
             let time = e.time_left(now);
             e.count = if time > 0.0 {
-                (time / e.tick + 0.5 + 1.0) as i32
+                ((time / e.tick + 0.5) as i32).max(1)
             } else {
                 -1
             };

@@ -703,6 +703,7 @@
     "Id": 28240,
     "UnitId": 11260,
     "Title": "Blackscale Corps Glutton",
+    "FollowPath": "AIPath_265_goliard87_10",
     "Position": {
       "X": 598.082,
       "Y": 538.484,
@@ -1249,6 +1250,7 @@
     "Id": 38889,
     "UnitId": 11260,
     "Title": "Blackscale Corps Glutton",
+    "FollowPath": "AIPath_265_goliard87_22",
     "Position": {
       "X": 490.912,
       "Y": 482.546,
@@ -1684,6 +1686,7 @@
     "Id": 65104,
     "UnitId": 11260,
     "Title": "Blackscale Corps Glutton",
+    "FollowPath": "AIPath_265_goliard87_30",
     "Position": {
       "X": 412.54,
       "Y": 501.434,
@@ -1768,6 +1771,7 @@
     "Id": 42626,
     "UnitId": 11260,
     "Title": "Blackscale Corps Glutton",
+    "FollowPath": "AIPath_265_goliard87_31",
     "Position": {
       "X": 408.182,
       "Y": 513.75,
@@ -2104,6 +2108,7 @@
     "Id": 38483,
     "UnitId": 11260,
     "Title": "Blackscale Corps Glutton",
+    "FollowPath": "AIPath_265_goliard87_63",
     "Position": {
       "X": 334.91,
       "Y": 560.87,
@@ -2446,6 +2451,7 @@
     "Id": 38483,
     "UnitId": 11260,
     "Title": "Blackscale Corps Glutton",
+    "FollowPath": "AIPath_265_goliard87_63",
     "NpcSpawnerIds": [
       89788
     ],
@@ -2693,20 +2699,6 @@
       "Yaw": 0.0
     },
     "Scale": 1.0
-  },
-  {
-    "Id": 80597,
-    "UnitId": 12134,
-    "Title": "Ironblade Knight Captain Travis Godfrey",
-    "Position": {
-      "X": 530.56,
-      "Y": 478.738,
-      "Z": 187.7009,
-      "Roll": 0.0,
-      "Pitch": 0.0,
-      "Yaw": 109.6875
-    },
-    "Scale": 1.5
   },
   {
     "Id": 83545,

@@ -438,6 +438,7 @@ struct Inner {
     index: HashMap<(i32, i32), Vec<u32>>,
     ingested_cells: HashSet<(i32, i32)>,
     calleil_level: Option<(u32, LevelChange)>,
+    backflow_level: Option<(u32, LevelChange)>,
     phase_levels: HashMap<u32, LevelChange>,
 }
 
@@ -446,10 +447,17 @@ impl Inner {
         if let Some(change) = self.phase_levels.get(&area) {
             return change.offset();
         }
-        self.calleil_level
-            .as_ref()
-            .filter(|(id, _)| *id == area)
-            .map_or(0.0, |(_, change)| change.offset())
+        if let Some((id, change)) = &self.calleil_level {
+            if *id == area {
+                return change.offset();
+            }
+        }
+        if let Some((id, change)) = &self.backflow_level {
+            if *id == area {
+                return change.offset();
+            }
+        }
+        0.0
     }
 }
 
@@ -523,6 +531,7 @@ impl WaterBodies {
         inner.index.clear();
         inner.ingested_cells.clear();
         inner.calleil_level = None;
+        inner.backflow_level = None;
         inner.phase_levels.clear();
     }
 
@@ -583,6 +592,29 @@ impl WaterBodies {
             (id, 0.0)
         };
         inner.calleil_level = Some((
+            id,
+            LevelChange {
+                from,
+                to: offset,
+                duration,
+                start: Instant::now(),
+            },
+        ));
+    }
+
+    /// Raise the Howling Abyss backflow chamber's server-side surface over the authored phase
+    /// duration (doodads 5132 / 6367, `common_dungeon.watervolume_00/01`).
+    pub(crate) fn set_backflow_level(&self, anchor: Vec3, yaw: f32, offset: f32, duration: f32) {
+        let mut inner = self.lock();
+        let (id, from) = if let Some((id, change)) = &inner.backflow_level {
+            (*id, change.offset())
+        } else {
+            let area = howling_abyss::backflow_chamber(anchor, yaw);
+            let id = inner.areas.len() as u32;
+            Self::add_area(&mut inner, area);
+            (id, 0.0)
+        };
+        inner.backflow_level = Some((
             id,
             LevelChange {
                 from,

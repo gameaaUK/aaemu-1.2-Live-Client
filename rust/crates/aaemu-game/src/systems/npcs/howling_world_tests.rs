@@ -530,3 +530,275 @@ fn real_howling_greater_hostile_spawns_are_greater_templates() {
         assert_eq!(row["UnitId"].as_u64(), Some(greater_unit as u64));
     }
 }
+
+/// #28: Greater backflow water levers 6365/6366 and water controller 6367 carry their authored
+/// logic families (30117/30118/30119), lever 6366 starts in group 16844 (not invalid 36576),
+/// and the server tracks the rising backflow water volume through both stages.
+#[test]
+fn howling_backflow_chamber_and_greater_wiring() {
+    use crate::systems::ai::physics::water::WaterBodies;
+    use crate::systems::skills::controllers::Vec3;
+
+    let rows = spawn_rows(GREATER, "doodad_spawns.json");
+    let find = |id: u64| {
+        rows.iter()
+            .find(|r| r["Id"].as_u64() == Some(id))
+            .unwrap_or_else(|| panic!("Greater doodad Id {id}"))
+    };
+    let lever1 = find(204);
+    let lever2 = find(205);
+    let backflow = find(206);
+    assert_eq!(lever1["UnitId"].as_u64(), Some(6365));
+    assert_eq!(lever1["FamilyId"].as_u64(), Some(30117));
+    assert_eq!(lever1["funcGroupId"].as_u64(), Some(16841));
+    assert_eq!(lever2["UnitId"].as_u64(), Some(6366));
+    assert_eq!(lever2["FamilyId"].as_u64(), Some(30118));
+    assert_eq!(lever2["funcGroupId"].as_u64(), Some(16844));
+    assert_eq!(backflow["UnitId"].as_u64(), Some(6367));
+    assert_eq!(backflow["FamilyId"].as_u64(), Some(30119));
+    assert_eq!(backflow["funcGroupId"].as_u64(), Some(16847));
+
+    let anchor = Vec3::new(479.236, 615.02, 152.8904);
+    let yaw = (-2.000_479_2_f32).to_radians();
+    let water = WaterBodies::new(100.0);
+    // Stage 1: +13.8 m rise puts the lower chamber around Lever 1 (Z 154.6) underwater.
+    water.set_backflow_level(anchor, yaw, 13.8, 0.0);
+    let lower = Vec3::new(469.2, 585.8, 156.0);
+    assert!(
+        water.is_water(lower).is_some(),
+        "stage 1 covers the lower backflow chamber"
+    );
+    let stage1_surface = water.get_water_surface(lower).0;
+    assert!(
+        (stage1_surface - 164.66).abs() < 0.2,
+        "stage 1 surface {stage1_surface}"
+    );
+    // Stage 2: additional +3.9 m brings the surface up near Lever 2 (Z 169.3).
+    water.set_backflow_level(anchor, yaw, 13.851 + 3.9, 0.0);
+    let upper = Vec3::new(484.9, 576.1, 168.0);
+    assert!(
+        water.is_water(upper).is_some(),
+        "stage 2 reaches the upper backflow chamber"
+    );
+    let stage2_surface = water.get_water_surface(upper).0;
+    assert!(
+        (stage2_surface - 168.61).abs() < 0.2,
+        "stage 2 surface {stage2_surface}"
+    );
+}
+
+/// #26 and #31: both Howling Abyss worlds place six elevated Blackscale Corps Cannons and assign
+/// the authored `AIPath_265_goliard87_*` patrol loops to their roaming Gluttons.
+#[test]
+fn howling_cannons_and_glutton_patrol_routes() {
+    for (world, cannon_id) in [(NORMAL, 87_u64), (GREATER, 111_u64)] {
+        let cannons = spawn_rows(world, "slave_spawns.json");
+        assert_eq!(cannons.len(), 6, "{world} places six cannons");
+        for row in &cannons {
+            assert_eq!(row["UnitId"].as_u64(), Some(cannon_id));
+            let z = pos(row)[2];
+            assert!(
+                z > 178.0,
+                "{world} cannon {} stays on elevated ledge (Z {z})",
+                row["Id"]
+            );
+        }
+    }
+
+    let check_paths = |world: &str, expected: &[(u64, &str)]| {
+        let rows = spawn_rows(world, "npc_spawns.json");
+        for &(id, path) in expected {
+            let matching: Vec<_> = rows
+                .iter()
+                .filter(|r| r["Id"].as_u64() == Some(id))
+                .collect();
+            assert!(!matching.is_empty(), "{world}: missing Glutton Id {id}");
+            for row in matching {
+                assert_eq!(
+                    row["FollowPath"].as_str(),
+                    Some(path),
+                    "{world}: Glutton Id {id} FollowPath"
+                );
+            }
+        }
+    };
+    check_paths(
+        NORMAL,
+        &[
+            (28240, "AIPath_265_goliard87_10"),
+            (38889, "AIPath_265_goliard87_22"),
+            (65104, "AIPath_265_goliard87_30"),
+            (42626, "AIPath_265_goliard87_31"),
+            (38483, "AIPath_265_goliard87_63"),
+        ],
+    );
+    check_paths(
+        GREATER,
+        &[
+            (118436, "AIPath_265_goliard87_10"),
+            (90275, "AIPath_265_goliard87_22"),
+            (63555, "AIPath_265_goliard87_30"),
+            (125190, "AIPath_265_goliard87_31"),
+            (20117, "AIPath_265_goliard87_46"),
+            (76802, "AIPath_265_goliard87_48"),
+            (85036, "AIPath_265_goliard87_63"),
+        ],
+    );
+}
+
+/// #31: every Glutton `FollowPath` in Normal and Greater exists as a closed designer loop in
+/// r208022's `areasmission0.bai` and passes near the Glutton's spawn point on the same floor.
+#[test]
+#[ignore = "needs AAEMU_GAME_PAK"]
+fn real_client_howling_glutton_patrols_match_bai_routes() {
+    use crate::data::client_files::ClientFileManager;
+    use crate::systems::ai::framework::DESIGNER_PATH_OPEN_GAP;
+    use crate::systems::ai::geodata::bai::AreasMission;
+    use crate::systems::skills::controllers::Vec3;
+
+    let Ok(pak) = std::env::var("AAEMU_GAME_PAK") else {
+        return;
+    };
+    let files = ClientFileManager::from_sources(&[pak], &app_path());
+    for (world, zone) in [(NORMAL, 265_u32), (GREATER, 280_u32)] {
+        let data = files
+            .read_file(&format!(
+                "game/worlds/{world}/zone/{zone}/areasmission0.bai"
+            ))
+            .expect("areasmission0.bai");
+        let areas = AreasMission::read(&data, zone, Vec3::new(0.0, 0.0, 0.0), &Default::default())
+            .expect("areas parse");
+        let mut checked = 0;
+        for row in spawn_rows(world, "npc_spawns.json") {
+            let Some(name) = row["FollowPath"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let path = areas
+                .designer_paths
+                .iter()
+                .find(|p| p.name == name)
+                .unwrap_or_else(|| panic!("{world}: missing {name} in zone {zone} areasmission0"));
+            assert!(path.points.len() >= 4, "{world}: {name} points");
+            let first = path.points[0];
+            let last = *path.points.last().unwrap();
+            assert!(
+                (first.x - last.x).hypot(first.y - last.y) <= DESIGNER_PATH_OPEN_GAP,
+                "{world}: {name} is a closed patrol loop"
+            );
+            let p = pos(&row);
+            let min_xy = path
+                .points
+                .iter()
+                .map(|pt| (pt.x - p[0] as f32).hypot(pt.y - p[1] as f32))
+                .fold(f32::INFINITY, f32::min);
+            let min_z = path
+                .points
+                .iter()
+                .map(|pt| (pt.z - p[2] as f32).abs())
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                min_xy < 8.0 && min_z < 2.0,
+                "{world}: Id {} ({name}) too far from route: xy={min_xy:.2}m z={min_z:.2}m",
+                row["Id"]
+            );
+            checked += 1;
+        }
+        assert!(checked >= 5, "{world}: checked {checked} patrol routes");
+    }
+}
+
+/// #26: spawning Howling Abyss level cannons (Normal 87, Greater 111) keeps their authored ledge
+/// heights instead of snapping them down to the dungeon's terrain heightfield (~116.7 m).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs AAEMU_COMPACT_DB and AAEMU_GAME_PAK"]
+async fn real_howling_cannons_keep_authored_z_on_spawn() {
+    use crate::data::client_files::ClientFileManager;
+    use crate::data::world_templates::WorldTemplate;
+    use crate::data::GameData;
+    use crate::systems::npcs::heightmap::{HeightmapConfig, HeightmapWorlds};
+    use crate::systems::DataLoadCtx;
+    use crate::test_support::test_server_with_world;
+
+    let (Ok(db), Ok(pak)) = (
+        std::env::var("AAEMU_COMPACT_DB"),
+        std::env::var("AAEMU_GAME_PAK"),
+    ) else {
+        return;
+    };
+    let conn =
+        rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("compact db");
+    let app = app_path();
+    let files = Arc::new(ClientFileManager::from_sources(&[pak], &app));
+    let ctx = DataLoadCtx {
+        conn: &conn,
+        app_path: &app,
+        files: &files,
+        language: "en_us",
+    };
+    for (world_name, zone, cannon_id) in [(NORMAL, 265_u32, 87_u32), (GREATER, 280_u32, 111_u32)] {
+        let mut data = GameData::empty();
+        data.systems.vehicles = crate::systems::vehicles::Data::load(&ctx).expect("vehicles data");
+        let template = WorldTemplate::synthetic(0, world_name, 32, 32, zone);
+        let server = Arc::new(test_server_with_world(data, template));
+        server.set_self();
+        let world_tpl = server
+            .game_data
+            .worlds
+            .get_world_template_by_name(world_name)
+            .expect("world template")
+            .clone();
+        let world = server.world.create_world_instance(Arc::new(world_tpl), 2);
+        let hm = Arc::new(HeightmapWorlds::new(
+            files.clone(),
+            &server.game_data.worlds,
+            HeightmapConfig {
+                heightmaps_enable: true,
+                geo_data_mode: false,
+                pre_load_terrain: false,
+                placement_strict_surface: false,
+            },
+        ));
+        server.systems.npcs.heightmaps.install(hm);
+        let no = |_: u32| false;
+        let exists = TemplateExists {
+            npc: &no,
+            doodad: &no,
+            transfer: &no,
+            gimmick: &no,
+            slave: &|id| {
+                server
+                    .game_data
+                    .systems
+                    .vehicles
+                    .slave_templates
+                    .contains_key(&id)
+            },
+        };
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("app/Data/Worlds")
+            .join(world_name);
+        let spawners = server.systems.npcs.spawns.get_or_create(&world);
+        spawners
+            .load_spawn_files(&server, &folder, &exists)
+            .unwrap();
+        spawners.spawn_other_spawners(&server);
+        let cannons: Vec<_> = world
+            .all_slaves()
+            .into_iter()
+            .filter(|s| s.data().unit.template_id == cannon_id)
+            .collect();
+        assert_eq!(cannons.len(), 6, "{world_name} spawned all six cannons");
+        for cannon in cannons {
+            let t = cannon.data().unit.transform;
+            assert!(
+                t.z > 178.0,
+                "{world_name} cannon {} snapped below its ledge: ({}, {}, {})",
+                cannon.obj_id,
+                t.x,
+                t.y,
+                t.z
+            );
+        }
+    }
+}

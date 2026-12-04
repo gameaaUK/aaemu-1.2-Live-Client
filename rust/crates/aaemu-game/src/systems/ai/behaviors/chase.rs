@@ -47,10 +47,13 @@ pub(super) fn find_path(c: &mut AiCtx<'_>, abuser: &WorldObject, reason: &str) {
     }
     super::geodata::npc_find_path(c, abuser);
     let had_route = !c.ai.path_node.found_path.is_empty();
+    let now = now_ms();
     c.ai.chase_path = Some(ChasePath {
         target: abuser.obj_id(),
-        at_ms: now_ms(),
+        at_ms: now,
         had_route,
+        progress_pos: owner_pos(c),
+        progress_at_ms: now,
     });
     tracing::debug!(
         npc = c.npc.obj_id,
@@ -259,6 +262,25 @@ pub(super) fn move_in_range(
         // not path corners.
         let pos = owner_pos(c);
         const WAYPOINT_TOLERANCE: f32 = 0.25;
+        const CHASE_STALL_MS: i64 = 500;
+        const CHASE_PROGRESS_MIN: f32 = 0.15;
+        if !c.ai.path_node.found_path.is_empty() {
+            let now = now_ms();
+            if let Some(cp) = &mut c.ai.chase_path {
+                if calculate_distance(pos, cp.progress_pos, false) >= CHASE_PROGRESS_MIN {
+                    cp.progress_pos = pos;
+                    cp.progress_at_ms = now;
+                } else if now - cp.progress_at_ms >= CHASE_STALL_MS {
+                    // Large-radius bosses (e.g. Rotten Flesh Golem, 4 m radius) can stall on a
+                    // narrow navmesh corner without reaching `WAYPOINT_TOLERANCE`. Drop the
+                    // blocked route and fall back to direct chase until the target moves again.
+                    c.ai.path_node.found_path.clear();
+                    cp.had_route = false;
+                    cp.progress_pos = pos;
+                    cp.progress_at_ms = now;
+                }
+            }
+        }
         while let Some(next) = c.ai.path_node.found_path.front().copied() {
             if calculate_distance(pos, next, false) > WAYPOINT_TOLERANCE {
                 // Every corner before the last is a step along the planned route; the last one

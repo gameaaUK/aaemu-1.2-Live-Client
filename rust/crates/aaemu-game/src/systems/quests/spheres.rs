@@ -752,13 +752,24 @@ impl SphereQuestManager {
         let mut skill: Vec<(PlayerRef, u32)> = Vec::new();
         let mut inside_spheres: HashMap<u32, HashSet<u32>> = HashMap::new();
         for player in server.world.all_characters() {
-            if player.region().is_none() {
+            if player.data().disabled_set_position
+                || server
+                    .systems
+                    .quests
+                    .is_awaiting_in_game(player.character_id)
+            {
                 continue;
             }
+            let Some((filed_world, _, _)) = player.region() else {
+                continue;
+            };
             let obj = WorldObject::from(player.clone());
             let Some(world) = server.world.world_of(&obj) else {
                 continue;
             };
+            if filed_world != world.id {
+                continue;
+            }
             let pos = super::events::world_position(server, &obj);
             let inside: Vec<usize> = areas
                 .iter()

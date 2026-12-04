@@ -5800,14 +5800,24 @@ is no longer mirrored (see "Known deviations", dead NPC returned and healed).
   scripted Victim's Soul use their event placements. The legacy Velarre actor (10065)
   could finish its cleanup during the golem's entrance and remove actor 10070 before
   it reached the spawn command. The encounter paths finish before reacting to nearby
-  combat. Removed legacy placements overlapping
-  the working skeleton, roadside and farm waves. These pack boundaries are inferred from
-  the sphere and spawner coordinates. The entrance area still has legacy plain placements.
-  The golem's Slam (2659) runs its lift and fall on the server and sends the victim the
-  landing position. Poison puddles (3956) apply their authored damage-over-time buff.
-  Velarre's tombstones (3874) run their timed clout effects and attribute the chained
-  soul summon to Velarre. These clouts stay on their own doodads and retain the boss
-  as the source through phase changes.
+  combat. Removed legacy placements overlapping the working entrance, cauldron, skeleton,
+  roadside and farm waves. The golem's Slam (2659) lets the owning client drive
+  `FloatingSkillController` (5595) directly from `SCBuffCreatedPacket(2659)` and, on dispel,
+  moves close-range victims radially outside the boss's 4 m collision capsule via
+  `SCTeleportUnitPacket` so they do not land on top of the boss. Poison puddles (3956) apply
+  their authored damage-over-time buff (2850); stale `!in_use` `REFRESH`/`CHARGE_REFRESH`
+  slots flush `SCBuffRemovedPacket` before queueing `Started` so rapid reapplication cannot
+  leak client `fx_group` handles, and timed ticking buffs expire on their final tick without
+  a +1 tick overhang. Velarre's tombstones (3874) run their timed clout effects and attribute
+  the chained soul summon (16442) to Velarre even while she is stunned or channeling, without
+  cancelling her ongoing buffs or channel; these clouts stay on their own doodads and retain
+  the boss as the source through phase changes. Marmas's aura (3037, `aura_relation = Any` ->
+  3038) no longer targets the owner itself so the ghost cloud (4148 -> clout 978 -> 3019)
+  weakens Marmas. `NpcControlEffect` supports `Signal` (`GO_TO_RETURN`), `FollowUnit`, and
+  `FollowPath` `running_mode` (`param_int >= 2`), and Hadir Farm's scripted command sets use
+  their 10.x `editor/npc.xml` walk/run paces (`walks_scene_routes` 58/65/80/81/321;
+  `route_runs_with_flags` for `hadir_boss1_path1/2`, `hadir_bloodmage1`, `hadir_farmer1`,
+  `AIPath_armbros_run1/2`).
   `doodad_spawns.json` gained the 15 `5958` "Hadir_Rotten Flesh Golem_Unable to Attack" guards
   and the two `4143` Necromancer's Cauldrons (skill 16577 -> the farm manager's command set ->
   spawner 61613); the two farm exits 4289/4927 keep their 1.2-era rows. The quest chest 7661

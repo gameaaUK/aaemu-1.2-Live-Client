@@ -246,6 +246,16 @@ pub fn is_silenced(server: &GameServer, obj: &WorldObject) -> bool {
     has_effect(server, obj, |t| t.stun || t.sleep || t.silence)
 }
 
+/// `Buffs.HasEffectsMatchingCondition(Stun)`.
+pub fn is_stunned(server: &GameServer, obj: &WorldObject) -> bool {
+    has_effect(server, obj, |t| t.stun)
+}
+
+/// `Buffs.HasEffectsMatchingCondition(Sleep || Silence)`.
+pub fn is_asleep_or_silenced(server: &GameServer, obj: &WorldObject) -> bool {
+    has_effect(server, obj, |t| t.sleep || t.silence)
+}
+
 /// `Buffs.CheckBuffsExcludingTags(GetBuffsByTagId(Shackle), [DecreaseMoveSpeed]) ||
 /// Buffs.CheckBuffs(GetBuffsByTagId(Snare))`.
 pub fn is_shackled_or_snared(server: &GameServer, obj: &WorldObject) -> bool {

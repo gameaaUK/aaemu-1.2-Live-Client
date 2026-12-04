@@ -1250,10 +1250,29 @@ fn spawn_gimmick_effect(
         ang_vel_y: e.ang_vel[1],
         ang_vel_z: e.ang_vel[2],
     };
+    // Overwhelm (18406, plot 388 event 3246) authors `source_id = 4` (the picked player) on its
+    // SpawnGimmickEffects 140-142 so the rocks drop above that victim, while the skill caster is
+    // Stonebrother Colossus (`args.caster_caster`). Keep the victim as the drop position, but
+    // spawn the boulder under the boss so its faction and collision skill (18252) are hostile to
+    // players and friendly to Colossus.
+    let resolved_caster;
+    let spawn_caster = if e.gimmick_id == encounters::FALLING_ROCK {
+        params.target_position = Some(world.world_pos_rot(caster));
+        params.offset_from_source = false;
+        let skill_caster_id = args.caster_caster.obj_id();
+        if skill_caster_id != 0 && skill_caster_id != caster.obj_id() {
+            resolved_caster = world.unit(skill_caster_id);
+            resolved_caster.as_ref().unwrap_or(caster)
+        } else {
+            caster
+        }
+    } else {
+        caster
+    };
     for encounter in encounter_hooks::all() {
-        encounter.gimmick_spawn_target(server, e, args, caster, &world, &mut params);
+        encounter.gimmick_spawn_target(server, e, args, spawn_caster, &world, &mut params);
     }
-    super::gimmick::manager::spawn_from_effect(server, &world, &params, caster);
+    super::gimmick::manager::spawn_from_effect(server, &world, &params, spawn_caster);
 }
 
 /// `OpenPortalEffect.Apply`.

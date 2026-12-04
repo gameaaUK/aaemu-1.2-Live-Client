@@ -1399,3 +1399,375 @@ async fn real_data_burnt_boss_death_opens_gates_and_exit() {
         "4923 start phase answers 18024"
     );
 }
+
+fn ground_fixture() -> Option<(Arc<GameServer>, Arc<WorldInstance>)> {
+    use crate::data::world_templates::WorldTemplates;
+    use crate::systems::npcs::heightmap::{HeightmapConfig, HeightmapWorlds};
+
+    let db = std::env::var("AAEMU_COMPACT_DB").ok()?;
+    let pak = std::env::var("AAEMU_GAME_PAK").ok()?;
+    let conn =
+        rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("compact db");
+    let app = app_path();
+    let files = Arc::new(ClientFileManager::from_sources(&[pak], &app));
+    let ctx = DataLoadCtx {
+        conn: &conn,
+        app_path: &app,
+        files: &files,
+        language: "en_us",
+    };
+    let mut data = GameData::empty();
+    data.skills = crate::data::SkillData::load(&conn).expect("buff and skill metadata");
+    data.formulas = crate::data::formulas::FormulaManager::load(&conn).expect("formulas");
+    let localization = crate::data::world_data::Localization::load(&conn, "en_us").unwrap();
+    data.factions = crate::data::world_data::FactionData::load(&conn, &localization).unwrap();
+    data.items = crate::data::items::ItemData::load(&conn).expect("items");
+    data.systems.economy.loot =
+        crate::systems::economy::loot_data::LootData::load(&conn).expect("loot packs");
+    data.systems.skills = crate::systems::skills::Data::load(&ctx).expect("skills data");
+    data.systems.npcs = crate::systems::npcs::Data::load(&ctx).expect("npcs data");
+    data.systems.ai = crate::systems::ai::Data::load(&ctx).expect("ai data");
+    data.systems.quests = crate::systems::quests::Data::load(&ctx).expect("quests data");
+    data.systems.instances = crate::systems::instances::Data::load(&ctx).expect("instance data");
+    let worlds = WorldTemplates::load(&files, &app).expect("world templates");
+    let template = worlds
+        .get_world_template_by_name(WORLD)
+        .expect("Burnt Castle template")
+        .clone();
+    let mut config = crate::config::AppConfig {
+        id: 1,
+        ..Default::default()
+    };
+    config.world.geo_data_mode = true;
+    config.physics.enable = true;
+    let server = Arc::new(crate::test_support::test_server_with_world_config(
+        data,
+        template.clone(),
+        config,
+    ));
+    server.set_self();
+    let heights = Arc::new(HeightmapWorlds::new(
+        files.clone(),
+        &server.game_data.worlds,
+        HeightmapConfig {
+            heightmaps_enable: true,
+            geo_data_mode: true,
+            pre_load_terrain: false,
+            placement_strict_surface: false,
+        },
+    ));
+    server.systems.npcs.heightmaps.install(heights);
+    crate::systems::ai::geodata::start(&server);
+    let world = server
+        .world
+        .create_world_instance(Arc::new(template), INSTANCE_ID);
+    crate::systems::skills::bind(&server);
+    crate::systems::npcs::install_hooks(&server);
+    crate::systems::ai::hooks::install(&server);
+    crate::systems::quests::bridges::install(&server);
+    crate::systems::economy::bridges::install(&server);
+    server.systems.ai.set_paths_folder(app.join("Data/Path"));
+    Some((server, world))
+}
+
+/// Entering Sorvell's room triggers sphere 1399 -> command set 106 (`8960_move_00` -> `17210` ->
+/// `8960_move_01`). Walking that relaxed intro path must not raise `OnCombatStarted` or drop
+/// barrel gimmicks (15649 / 15668) before combat begins.
+#[tokio::test(start_paused = true)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_data_burnt_sorvell_intro_walk_spawns_no_barrels() {
+    use std::time::Duration;
+
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let (server, _) = real_server(&db);
+    load_burnt(&server);
+    let sorvell = force_spawn_unit(&server, 8960);
+    let _trigger = force_spawn_unit(&server, 10571);
+    let spheres = sphere_areas(&[1399]);
+    let (ex, ey, ez) = spheres[0].xyz;
+    server.systems.quests.spheres.set_areas(spheres);
+    let (_client, _player) = place_player(&server, 1, ex, ey, ez);
+    server.systems.quests.spheres.tick_at(&server, 0);
+
+    for _ in 0..120 {
+        crate::systems::ai::manager::tick_all(&server, 100);
+        tokio::time::advance(Duration::from_millis(100)).await;
+        tokio::task::yield_now().await;
+    }
+
+    let barrels = server.systems.npcs.gimmicks.for_world(INSTANCE_ID).active();
+    assert!(
+        barrels.is_empty(),
+        "Sorvell's intro FollowPath must not drop barrels, found {}",
+        barrels.len()
+    );
+    assert!(
+        !sorvell.data().unit.is_in_battle,
+        "Sorvell must stay out of combat during his relaxed intro walk"
+    );
+}
+
+/// Winters's Fire Elemental (8951, BigMonsterHoldPosition, `base_skill_id = 2`,
+/// `attack_start_range_scale = 5.0`) must close into melee reach and land Fist attacks instead of
+/// parking ~4-5 m away.
+#[tokio::test(start_paused = true)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_data_burnt_winters_fire_elemental_closes_to_melee_and_attacks() {
+    use std::time::Duration;
+
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let (server, world) = real_server(&db);
+    load_burnt(&server);
+    let (_client, player) = place_player(&server, 1, 260.0, 236.5, 20.54);
+    {
+        let mut p = player.data();
+        p.unit.max_hp = 100_000;
+        p.unit.hp = 100_000;
+    }
+    let elemental = super::npc::manager::create(&server, 0, 8951).expect("8951 template");
+    {
+        let mut d = elemental.data();
+        d.unit.transform.set_xyz(272.0, 236.5, 20.54);
+        d.unit.transform.zone_id = ZONE;
+    }
+    crate::systems::ai::hooks::spawn_positioned(&server, &elemental);
+    world.spawn(&elemental, &server.view_ctx());
+    crate::systems::ai::hooks::spawned(&server, &elemental, "");
+    crate::systems::ai::hooks::engage(&server, &elemental, &WorldObject::from(&player));
+
+    for _ in 0..80 {
+        crate::systems::ai::manager::tick_all(&server, 100);
+        tokio::time::advance(Duration::from_millis(100)).await;
+        tokio::task::yield_now().await;
+    }
+
+    let dist = crate::systems::ai::npc::distance_to(
+        &server,
+        &WorldObject::from(&elemental),
+        &WorldObject::from(&player),
+        false,
+    );
+    assert!(
+        dist < 3.0,
+        "Fire Elemental 8951 parked {dist:.2} m edge-to-edge away instead of closing to melee"
+    );
+    let (hp, max_hp) = {
+        let p = player.data();
+        (p.unit.hp, p.unit.max_hp)
+    };
+    assert!(
+        hp < max_hp,
+        "Fire Elemental 8951 must damage the player in melee (hp={hp}, max_hp={max_hp})"
+    );
+}
+
+/// Ranged Hieronimus portal adds (8966 Dominated Shaman, 8969 Dominated Warlock; `base_skill_id =
+/// 15926` 20 m, `attack_start_range_scale = 4.0`) previously computed a chase stop distance of
+/// `4.0 * 20 = 80 m` and froze permanently on the raised threshold platforms separating the portal
+/// recesses from the main room. They must clear the platforms and close into 20 m cast range.
+#[tokio::test(start_paused = true)]
+#[ignore = "needs AAEMU_COMPACT_DB and AAEMU_GAME_PAK"]
+async fn real_data_burnt_wave_ranged_adds_clear_platforms_and_reach_cast_range() {
+    use std::time::Duration;
+
+    let Some((server, world)) = ground_fixture() else {
+        return;
+    };
+    load_burnt(&server);
+    let spawns = server.systems.npcs.spawns.get(INSTANCE_ID).unwrap();
+    let (_client, player) = place_player(&server, 1, 240.0, 312.0, 20.54);
+    {
+        let mut p = player.data();
+        p.unit.max_hp = 10_000_000;
+        p.unit.hp = 10_000_000;
+    }
+
+    for (spawner_id, tx, ty, tz) in [
+        (46631u32, 240.0f32, 312.0f32, 20.54f32), // west 8969 -> east vestibule
+        (46639u32, 200.0f32, 353.0f32, 20.54f32), // south 8966 -> north alcove
+    ] {
+        player.data().unit.transform.set_xyz(tx, ty, tz);
+        crate::systems::ai::npc::check_moved_position(&server, &WorldObject::from(&player));
+        let sp = &spawns.get_npc_spawner(spawner_id)[0];
+        let start = sp.position();
+        let add = super::npc::manager::create(&server, 0, sp.unit_id).expect("wave add");
+        {
+            let mut d = add.data();
+            d.unit.transform.set_xyz(start.x, start.y, start.z);
+            d.unit.transform.zone_id = ZONE;
+        }
+        crate::systems::ai::hooks::spawn_positioned(&server, &add);
+        world.spawn(&add, &server.view_ctx());
+        crate::systems::ai::hooks::spawned(&server, &add, "");
+        crate::systems::ai::hooks::engage(&server, &add, &WorldObject::from(&player));
+
+        for _ in 0..200 {
+            crate::systems::ai::manager::run_now(&server, add.obj_id, |ctx| {
+                ctx.tick(100, true);
+            });
+            tokio::time::advance(Duration::from_millis(100)).await;
+            tokio::task::yield_now().await;
+        }
+
+        let pos = add.data().unit.transform;
+        let edge_dist = crate::systems::ai::npc::distance_to(
+            &server,
+            &WorldObject::from(&add),
+            &WorldObject::from(&player),
+            false,
+        );
+        assert!(
+            edge_dist <= 20.0,
+            "wave add {} from spawner {spawner_id} stuck at ({:.2}, {:.2}, {:.2}), {edge_dist:.2} m from target",
+            sp.unit_id,
+            pos.x,
+            pos.y,
+            pos.z
+        );
+        server.systems.ai.ais.remove(add.obj_id);
+        world.delete(&add);
+    }
+}
+
+/// Final-room Hieronimus slaughter scene (sphere 1385):
+/// - Legacy staging actor 10518 retires immediately without duplicating Hieronimus's speech bubbles.
+/// - The son (10503) runs `10473_move_00` / `10473_move_01` at running speed with flags 4.
+/// - All six Bloody Hand Soldiers (10534) charge Hieronimus (8962) without aborting into
+///   ReturnState when the first soldier vanishes, emit death bubbles before despawning, and spawn
+///   their explosion doodads (4495).
+#[tokio::test(start_paused = true)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_data_burnt_son_runs_and_hieronimus_slaughters_all_six_soldiers() {
+    use std::time::Duration;
+
+    let Ok(db) = std::env::var("AAEMU_COMPACT_DB") else {
+        return;
+    };
+    let (server, world) = real_server(&db);
+    load_burnt(&server);
+    for template in [10499, 10518, 10528, 10574] {
+        force_spawn_unit(&server, template);
+    }
+    server
+        .systems
+        .quests
+        .spheres
+        .set_areas(sphere_areas(&[1385]));
+    let (mut client, _player) = place_player(&server, 1, 241.174, 312.165, 20.5377);
+    server.systems.quests.spheres.tick_at(&server, 0);
+
+    let mut saw_son_run = false;
+    let mut saw_six_soldiers = false;
+    let mut peak_explosions = 0usize;
+    let mut bubbles_1383 = 0usize;
+    let mut bubbles_1548 = 0usize;
+    let mut bubbles_1440 = 0usize;
+    let mut soldier_bubbles = 0usize;
+    let mut min_soldier_dist: std::collections::HashMap<u32, f32> =
+        std::collections::HashMap::new();
+    let mut scene_done_ms = None;
+
+    for step in 0..300 {
+        crate::systems::ai::manager::tick_all(&server, 100);
+        tokio::time::advance(Duration::from_millis(100)).await;
+        tokio::task::yield_now().await;
+
+        for (op, body) in client.drain() {
+            if op == crate::opcodes::sc::SCChatBubblePacket && body.len() >= 9 {
+                let bid = u32::from_le_bytes(body[5..9].try_into().unwrap_or([0; 4]));
+                match bid {
+                    1383 => bubbles_1383 += 1,
+                    1548 => bubbles_1548 += 1,
+                    1440 => bubbles_1440 += 1,
+                    1439 | 1664..=1667 | 1673..=1677 => soldier_bubbles += 1,
+                    _ => {}
+                }
+            }
+        }
+        if let Some(son) = npcs_of(&world, 10503).first() {
+            let running = crate::systems::ai::manager::run_now(&server, son.obj_id, |c| {
+                c.ai.path_handler.ai_path_speed >= 4.5
+                    && c.ai.path_handler.ai_path_actor_flags == Some(4)
+            })
+            .unwrap_or(false);
+            if running {
+                saw_son_run = true;
+            }
+        }
+        let soldiers = npcs_of(&world, 10534);
+        if soldiers.len() == 6 {
+            saw_six_soldiers = true;
+        }
+        if let Some(boss) = npcs_of(&world, 8962).first() {
+            let bt = boss.data().unit.transform;
+            for s in &soldiers {
+                let st = s.data().unit.transform;
+                let d = (st.x - bt.x).hypot(st.y - bt.y);
+                min_soldier_dist
+                    .entry(s.obj_id)
+                    .and_modify(|m| *m = m.min(d))
+                    .or_insert(d);
+            }
+        }
+        let explosions = world
+            .all_doodads()
+            .into_iter()
+            .filter(|d| d.data().template_id == 4495)
+            .count();
+        peak_explosions = peak_explosions.max(explosions);
+
+        if saw_six_soldiers
+            && npcs_of(&world, 10503).is_empty()
+            && soldiers.is_empty()
+            && scene_done_ms.is_none()
+        {
+            scene_done_ms = Some((step + 1) * 100);
+            break;
+        }
+    }
+
+    assert!(
+        saw_son_run,
+        "Son 10503 must run 10473_move_00 / 10473_move_01 with flags 4"
+    );
+    assert_eq!(
+        bubbles_1383, 1,
+        "Hieronimus speaks line 1383 once, not duplicated by 10518"
+    );
+    assert_eq!(
+        bubbles_1548, 1,
+        "Hieronimus speaks line 1548 once, not duplicated by 10518"
+    );
+    assert_eq!(bubbles_1440, 1, "Son speaks closing line 1440");
+    assert!(saw_six_soldiers, "all six Bloody Hand Soldiers 10534 spawn");
+    assert_eq!(
+        min_soldier_dist.len(),
+        6,
+        "all six soldiers tracked against 8962"
+    );
+    for (id, d) in &min_soldier_dist {
+        assert!(
+            *d < 9.5,
+            "soldier {id} must charge into Hieronimus instead of aborting (closest {d:.2} m)"
+        );
+    }
+    assert!(
+        soldier_bubbles > 0,
+        "self-despawning soldiers must emit death bubbles before vanishing"
+    );
+    assert!(
+        peak_explosions >= 1,
+        "soldiers must spawn explosion doodad 4495"
+    );
+    assert!(
+        scene_done_ms.is_some_and(|ms| ms < 26_000),
+        "running son must finish the scene cleanly inside 26 s (got {scene_done_ms:?} ms)"
+    );
+    assert_eq!(npcs_of(&world, 8962).len(), 1);
+    assert!(npcs_of(&world, 10518).is_empty());
+}

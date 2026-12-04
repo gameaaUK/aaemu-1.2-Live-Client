@@ -21,6 +21,30 @@ pub(super) fn is_encounter_intro(cmd_set_id: u32) -> bool {
     matches!(cmd_set_id, 103 | 106 | 107)
 }
 
+/// The Armory scene routes authored at walk speed (`Rec._Speed="0.4"` in 10.x `editor/npc.xml`,
+/// plus Richard's walk-out `bultan_10452_walk` in command set 99): walk at the actor's own pace
+/// instead of the 1 m/s C# default.
+pub(super) fn walks_scene_routes(cmd_set_id: u32) -> bool {
+    matches!(cmd_set_id, 94 | 99 | 106 | 107)
+}
+
+/// The Armory scene routes authored at run speed (`Rec._Speed="1"` in 10.x `editor/npc.xml`):
+/// the Soul of Hieronimus's son after the 2nd boss (`10473_2__move_00`, 42 m) and in Hieronimus's
+/// room (`10473_move_00`, `10473_move_01`), plus the running entrance actors, run with actor flags 4.
+pub(super) fn route_runs_with_flags(route: &str) -> Option<u8> {
+    matches!(
+        route,
+        "10473_2__move_00"
+            | "10473_move_00"
+            | "10473_move_01"
+            | "10453_run_00"
+            | "10454_run_00"
+            | "10455_run_00"
+            | "bultan_enpc_10453_run"
+    )
+    .then_some(4)
+}
+
 /// Command set 103 uses the low-health staging actor for its opening lines.
 /// Finish with its authored vanish skill once the combat boss has appeared.
 ///
@@ -132,7 +156,10 @@ pub(super) fn advance_armory_wave_from_portal(
     }
     let pos = owner_pos(c);
     let center = Vec3::new(200.0, 312.0, pos.z);
-    if calculate_distance(pos, center, false) <= 34.0 {
+    // Clear the raised threshold platforms separating the north (Y 339..345), south (Y 278..284)
+    // and west (X 167..173) portal recesses from the main arena (27..34 m from center) before
+    // handing over to normal combat chase.
+    if calculate_distance(pos, center, false) <= 25.0 {
         c.st(k).armory_portal_cleared = true;
         return false;
     }
@@ -166,7 +193,7 @@ pub(super) fn leash(c: &AiCtx<'_>, me: Vec3, target_position: Vec3) -> Option<bo
     None
 }
 
-/// Winters's steps by the prison plinth.
+/// Winters's steps on the prison plinth and its west stairs.
 pub(super) fn walker_floor(
     template_id: u32,
     zone_id: u32,
@@ -174,16 +201,27 @@ pub(super) fn walker_floor(
     spawner_z: Option<f32>,
     mut target_z: f32,
 ) -> f32 {
-    // The Armory's prison mesh exposes the plinth's base to ground rays.
-    // The authored Winters path remains at platform height through x 284.724.
-    if template_id == 12190
+    // The Armory's prison mesh (`sc_prison_d.cgf`) exposes only the plinth's base (21.09)
+    // and the room floor (20.54) to ground rays. Keep Winters (12190) and his Fire Elemental
+    // (8951) on the authored platform top (x 284.724..=291.5, z = 23.6) and the west stair
+    // ramp (x 278.64..284.724, matching `8843_move_00.path` and the 1.2 navmesh).
+    const FLOOR_Z: f32 = 20.538;
+    const STAGE_Z: f32 = 23.6;
+    const STAIR_BOTTOM_X: f32 = 278.64;
+    const STAIR_TOP_X: f32 = 284.724;
+    if matches!(template_id, 12190 | 8951)
         && zone_id == 236
-        && (284.7..=291.5).contains(&new.x)
-        && (233.0..=239.5).contains(&new.y)
+        && (STAIR_BOTTOM_X..=291.5).contains(&new.x)
+        && (233.0..=240.0).contains(&new.y)
     {
-        if let Some(stage) = spawner_z {
-            target_z = target_z.max(stage);
-        }
+        let stage = spawner_z.filter(|&z| z > FLOOR_Z + 1.0).unwrap_or(STAGE_Z);
+        let floor = if new.x >= STAIR_TOP_X {
+            stage
+        } else {
+            let t = ((new.x - STAIR_BOTTOM_X) / (STAIR_TOP_X - STAIR_BOTTOM_X)).clamp(0.0, 1.0);
+            FLOOR_Z + t * (stage - FLOOR_Z)
+        };
+        target_z = target_z.max(floor);
     }
     target_z
 }

@@ -9,13 +9,27 @@ pub const ZONE: u32 = 264;
 
 // ---- tables
 
-/// Command sets whose `FollowPath` routes are walked at the actor's own walking pace: the
-/// Kroloal Cradle scenes of Kuwon's squads (human model 18) and Princess Surya (model 19) in
-/// Sprigg's, Siranus's and Metamoze's rooms. In Siranus's room the authored pauses (cast
-/// times aside) bring the commander and both soldiers to their vanish (19652) together at
-/// 1.8-1.9 m/s, the human walk. Siranus's shards (231-233, model 315) keep the default.
-pub(super) fn walks_scene_routes(cmd_set_id: u32) -> bool {
-    matches!(cmd_set_id, 222..=224 | 228..=230 | 234..=237)
+/// Command sets that play Kroloal Cradle's scripted boss scenes (Sprigg's room 222-224,
+/// Siranus's room 228-233, Metamoze's room 234-237): keep the scene actors on their scripted
+/// routes instead of breaking into combat if a leftover summon or hostile unit is nearby.
+pub(super) fn is_encounter_intro(cmd_set_id: u32) -> bool {
+    matches!(cmd_set_id, 222..=224 | 228..=237)
+}
+
+/// All 29 Kroloal Cradle scene routes (`commander_move_sprigun_*`, `soldier_move_sprigun_*`,
+/// `syranus_*`, `metamoze_*`) are authored at run speed (`Rec._Speed="1"` or `"1.4"` in 10.x
+/// `level_design/zone/264/editor/npc.xml`, never `"0.4"` walk). Running at the actor's stance
+/// run speed (`5.4 m/s` for humans model 18/19, `4.5 m/s` for Siranus's shards model 315, run
+/// actor flags 4) also synchronizes both Metamoze's room (soldiers answer "Yes, sir!" 19656
+/// after Kuwon's "Escort the princess!" 19723 instead of 3.3 s before) and Siranus's room
+/// (accounting for the 14 s cast time on 19681/19682, soldiers finish move2 + stealth 19652
+/// before Kuwon's 19700 despawns them, and the shards flee in ~9 s instead of crawling 40 s).
+pub(super) fn route_runs_with_flags(route: &str) -> Option<u8> {
+    (route.starts_with("commander_move_sprigun_")
+        || route.starts_with("soldier_move_sprigun_")
+        || route.starts_with("syranus_")
+        || route.starts_with("metamoze_"))
+    .then_some(4)
 }
 
 /// Metamoze (cinema 52, `id_264_01`) reaches the players of his room through an area skill

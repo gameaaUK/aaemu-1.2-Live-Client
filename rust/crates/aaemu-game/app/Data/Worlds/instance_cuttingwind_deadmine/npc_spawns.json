@@ -37,13 +37,13 @@
   },
   {
     "UnitId": 11107,
+    "SpawnerId": 12336,
     "Position": {
       "X": 594.7,
       "Y": 332.2,
       "Z": 167.5,
       "Yaw": -8.4
-    },
-    "Title": "Blackbeard Thieves Killer"
+    }
   },
   {
     "UnitId": 11111,
@@ -56,13 +56,13 @@
   },
   {
     "UnitId": 11107,
+    "SpawnerId": 12336,
     "Position": {
       "X": 567.2,
       "Y": 328,
       "Z": 167.5,
       "Yaw": 22.5
-    },
-    "Title": "Blackbeard Thieves Killer"
+    }
   },
   {
     "UnitId": 11358,
@@ -102,23 +102,23 @@
   },
   {
     "UnitId": 11107,
+    "SpawnerId": 12336,
     "Position": {
       "X": 540.3,
       "Y": 339.2,
       "Z": 166.1,
       "Yaw": 135
-    },
-    "Title": "Blackbeard Thieves Killer"
+    }
   },
   {
     "UnitId": 11107,
+    "SpawnerId": 12336,
     "Position": {
       "X": 529.7,
       "Y": 336.5,
       "Z": 165.9,
       "Yaw": 67.5
-    },
-    "Title": "Blackbeard Thieves Killer"
+    }
   },
   {
     "UnitId": 11358,
@@ -140,13 +140,13 @@
   },
   {
     "UnitId": 11107,
+    "SpawnerId": 12336,
     "Position": {
       "X": 521.9,
       "Y": 329.3,
       "Z": 166,
       "Yaw": 81.6
-    },
-    "Title": "Blackbeard Thieves Killer"
+    }
   },
   {
     "UnitId": 11110,

@@ -521,6 +521,7 @@
     "Id": 118436,
     "UnitId": 12767,
     "Title": "Blackscale Corps Glutton",
+    "FollowPath": "AIPath_265_goliard87_10",
     "Position": {
       "X": 575.254,
       "Y": 540.25,
@@ -1193,6 +1194,7 @@
     "Id": 90275,
     "UnitId": 12767,
     "Title": "Blackscale Corps Glutton",
+    "FollowPath": "AIPath_265_goliard87_22",
     "Position": {
       "X": 500.714,
       "Y": 494.63,
@@ -1544,6 +1546,7 @@
     "Id": 125190,
     "UnitId": 12767,
     "Title": "Blackscale Corps Glutton",
+    "FollowPath": "AIPath_265_goliard87_31",
     "Position": {
       "X": 413.77,
       "Y": 520.16,
@@ -1614,6 +1617,7 @@
     "Id": 63555,
     "UnitId": 12767,
     "Title": "Blackscale Corps Glutton",
+    "FollowPath": "AIPath_265_goliard87_30",
     "Position": {
       "X": 414.922,
       "Y": 496.544,
@@ -1922,6 +1926,7 @@
     "Id": 76802,
     "UnitId": 12767,
     "Title": "Blackscale Corps Glutton",
+    "FollowPath": "AIPath_265_goliard87_48",
     "Position": {
       "X": 348.42,
       "Y": 560.392,
@@ -2006,6 +2011,7 @@
     "Id": 85036,
     "UnitId": 12767,
     "Title": "Blackscale Corps Glutton",
+    "FollowPath": "AIPath_265_goliard87_63",
     "Position": {
       "X": 333.84,
       "Y": 560.712,
@@ -2062,6 +2068,7 @@
     "Id": 20117,
     "UnitId": 12767,
     "Title": "Blackscale Corps Glutton",
+    "FollowPath": "AIPath_265_goliard87_46",
     "Position": {
       "X": 334.752,
       "Y": 491.23,

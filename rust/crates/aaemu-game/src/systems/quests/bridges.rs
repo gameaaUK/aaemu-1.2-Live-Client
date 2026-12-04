@@ -192,10 +192,12 @@ impl QuestSkillHooks for QuestsForSkills {
                         // Play it for characters in the same room on this instance.
                         if let Some(world) = server.world.world_of(target) {
                             let origin = world.world_pos_rot(target);
-                            for player in world.around(target, |object| object.as_player().cloned())
-                            {
+                            // Scan all characters on the instance (not only the 3x3 region grid):
+                            // Sharpwind's Okape trigger sphere 1968 reaches ~69 m south of Okape
+                            // (12188), two regions away from the boss's spawn.
+                            for player in world.all_characters() {
                                 let pos = world.world_pos_rot(&WorldObject::from(&player));
-                                if (pos.x - origin.x).hypot(pos.y - origin.y) <= 60.0
+                                if (pos.x - origin.x).hypot(pos.y - origin.y) <= 100.0
                                     && (pos.z - origin.z).abs() <= 8.0
                                 {
                                     super::events::play_cinema(server, &player, *cinema_id);

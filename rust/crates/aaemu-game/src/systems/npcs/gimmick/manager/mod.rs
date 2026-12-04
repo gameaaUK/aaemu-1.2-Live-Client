@@ -43,6 +43,7 @@ pub const TICK_DELAY: Duration = Duration::from_millis(50);
 /// The template id that gets `GimmickMovementFloatToSurface` (Recovered Treasure Chest).
 pub const FLOAT_TO_SURFACE_TEMPLATE_ID: u32 = 37;
 pub(in crate::systems::npcs) const SORVELL_BARREL_TEMPLATE_ID: u32 = encounters::FALLING_BARREL;
+pub(in crate::systems::npcs) const COLOSSUS_ROCK_TEMPLATE_ID: u32 = encounters::FALLING_ROCK;
 const PALACE_BOULDER_TEMPLATE_ID: u32 = encounters::ROLLING_BOULDER;
 // Barrel impacts retain a fraction of their speed, then settle before the fuse.
 const BARREL_RESTITUTION: f32 = 0.24;
@@ -80,8 +81,10 @@ fn uses_ballistic_motion(template_id: u32) -> bool {
         || is_portable_cannon_projectile(template_id)
 }
 
+/// Portable cannon shells (45, 46) and Howling Abyss Trieste's Secret Weapon bolts (64, 66):
+/// identical `fire_etc.siege_bow_gimmick_realsize` ballistic projectiles aimed at `target_position`.
 fn is_portable_cannon_projectile(template_id: u32) -> bool {
-    matches!(template_id, 45 | 46)
+    matches!(template_id, 45 | 46 | 64 | 66)
 }
 /// Contact radius of a gimmick for `GimmickTemplate.CollisionSkillId` hits. The `gimmicks`
 /// table has no size / radius column and a gimmick has no actor `model_id` (`ModelManager`'s

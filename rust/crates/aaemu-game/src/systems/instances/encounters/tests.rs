@@ -49,8 +49,11 @@ fn keys() {
 fn walks_scene_routes() {
     table(
         r::walks_scene_routes,
-        &[222, 223, 224, 228, 229, 230, 234, 235, 236, 237],
-        &[0, 207, 221, 225, 227, 231, 232, 233, 238, 240],
+        &[58, 65, 80, 81, 94, 99, 106, 107, 197, 321],
+        &[
+            0, 56, 57, 59, 62, 64, 66, 79, 82, 93, 95, 98, 100, 102, 105, 108, 196, 198, 207, 221,
+            222, 224, 225, 227, 228, 231, 234, 237, 238, 240, 320, 322,
+        ],
     );
 }
 
@@ -58,8 +61,13 @@ fn walks_scene_routes() {
 fn is_encounter_intro() {
     table(
         r::is_encounter_intro,
-        &[65, 79, 80, 81, 103, 106, 107, 126],
-        &[0, 64, 66, 78, 82, 102, 104, 105, 108, 125, 127],
+        &[
+            65, 79, 80, 81, 103, 106, 107, 126, 197, 222, 223, 224, 228, 229, 230, 231, 232, 233,
+            234, 235, 236, 237,
+        ],
+        &[
+            0, 64, 66, 78, 82, 102, 104, 105, 108, 125, 127, 196, 198, 207, 221, 225, 227, 238, 240,
+        ],
     );
 }
 
@@ -67,6 +75,33 @@ fn is_encounter_intro() {
 fn route_runs_with_flags() {
     assert_eq!(r::route_runs_with_flags("aipath_alistair"), Some(4));
     assert_eq!(r::route_runs_with_flags("aipath_alistair_02"), Some(4));
+    assert_eq!(r::route_runs_with_flags("10473_2__move_00"), Some(4));
+    assert_eq!(r::route_runs_with_flags("10473_move_00"), Some(4));
+    assert_eq!(r::route_runs_with_flags("10473_move_01"), Some(4));
+    assert_eq!(r::route_runs_with_flags("10455_run_00"), Some(4));
+    assert_eq!(r::route_runs_with_flags("hadir_boss1_path1"), Some(4));
+    assert_eq!(r::route_runs_with_flags("hadir_boss1_path2"), Some(4));
+    assert_eq!(r::route_runs_with_flags("hadir_bloodmage1"), Some(4));
+    assert_eq!(r::route_runs_with_flags("hadir_farmer1"), Some(4));
+    assert_eq!(r::route_runs_with_flags("AIPath_armbros_run1"), Some(4));
+    assert_eq!(r::route_runs_with_flags("AIPath_armbros_run2"), Some(4));
+    assert_eq!(
+        r::route_runs_with_flags("commander_move_sprigun_1"),
+        Some(4)
+    );
+    assert_eq!(r::route_runs_with_flags("soldier_move_sprigun_3"), Some(4));
+    assert_eq!(r::route_runs_with_flags("syranus_commander_move1"), Some(4));
+    assert_eq!(r::route_runs_with_flags("syranus_shard2_move1"), Some(4));
+    assert_eq!(
+        r::route_runs_with_flags("metamoze_commander_move1"),
+        Some(4)
+    );
+    assert_eq!(r::route_runs_with_flags("metamoze_soldier1_move1"), Some(4));
+    assert_eq!(r::route_runs_with_flags("metamoze_princess_move2"), Some(4));
+    assert_eq!(r::route_runs_with_flags("AIPath_armbros_walk1"), None);
+    assert_eq!(r::route_runs_with_flags("hadir_hadir1"), None);
+    assert_eq!(r::route_runs_with_flags("hadir_hadir1_1"), None);
+    assert_eq!(r::route_runs_with_flags("10473_1_move_00"), None);
     assert_eq!(r::route_runs_with_flags("aipath_alistai"), None);
     assert_eq!(r::route_runs_with_flags("x_aipath_alistair"), None);
     assert_eq!(r::route_runs_with_flags(""), None);
@@ -108,16 +143,42 @@ fn waits_for_visible_caster() {
 fn is_directional_self_skill() {
     table(
         r::is_directional_self_skill,
-        &[15935, 19980, 18374, 18401, 18406, 19248],
         &[
-            0, 15934, 15936, 19979, 19981, 18373, 18375, 18400, 18402, 18405, 18407, 19247, 19249,
+            15935, 18104, 18374, 18401, 18406, 18422, 18840, 19248, 19528, 19980,
+        ],
+        &[
+            0, 15934, 15936, 18103, 18105, 18373, 18375, 18400, 18402, 18405, 18407, 18421, 18423,
+            18839, 18841, 19247, 19249, 19527, 19529, 19979, 19981,
         ],
     );
 }
 
 #[test]
+fn closes_to_melee_and_combat_skill_max_range() {
+    table(r::closes_to_melee, &[11363], &[0, 11362, 11364, 12150]);
+    assert_eq!(r::combat_skill_max_range(18422), Some(1.8));
+    for skill in [0, 2, 18421, 18423, 18374, 18840] {
+        assert_eq!(r::combat_skill_max_range(skill), None, "skill {skill}");
+    }
+}
+
+#[test]
 fn is_priority_combat_skill() {
-    table(r::is_priority_combat_skill, &[18485], &[0, 18484, 18486]);
+    table(
+        r::is_priority_combat_skill,
+        &[18485, 19030, 19105, 19118, 19119, 21054, 21055, 21066],
+        &[0, 18484, 18486, 19005, 21053, 21056],
+    );
+    table(
+        r::is_deprioritized_combat_skill,
+        &[19005, 20102, 20103, 21056, 21057, 21058],
+        &[0, 19030, 19105, 21054, 21066],
+    );
+    table(
+        r::is_musperosa_witness_skill,
+        &[19005, 20102, 20103, 21056, 21057, 21058],
+        &[0, 19030, 21055, 21066],
+    );
 }
 
 #[test]
@@ -288,13 +349,14 @@ fn powder_keg_ids() {
 fn gimmick_ids() {
     assert_eq!(r::FALLING_BARREL, 39);
     assert_eq!(r::ROLLING_BOULDER, 42);
+    assert_eq!(r::FALLING_ROCK, 50);
 }
 
 #[test]
 fn is_thrown_trap() {
     table(
         r::is_thrown_trap,
-        &[49, 64, 66],
+        &[47, 49, 64, 66],
         &[0, 39, 42, 45, 46, 48, 50, 56, 63, 65, 67],
     );
 }
@@ -305,10 +367,17 @@ fn is_thrown_trap() {
 fn applies_to_source() {
     let pairs = [
         (17635, 19275),
+        (18252, 20908),
+        (19342, 23729),
+        (19343, 23746),
         (19372, 23742),
+        (19373, 23751),
+        (19377, 23825),
         (21422, 29282),
         (21423, 29284),
         (21426, 29291),
+        (21428, 29294),
+        (21430, 29299),
         (19442, 23953),
         (19535, 24195),
         (19019, 24232),
@@ -408,8 +477,17 @@ fn is_nerta_bomb_drop() {
 }
 
 #[test]
-fn server_runs_buff_controller() {
-    table(r::server_runs_buff_controller, &[2659], &[0, 2658, 2660]);
+fn lands_slam_victim_clear_of_caster() {
+    table(
+        r::lands_slam_victim_clear_of_caster,
+        &[2659],
+        &[0, 2658, 2660],
+    );
+}
+
+#[test]
+fn is_velarre_tombstone_summon() {
+    table(r::is_velarre_tombstone_summon, &[16442], &[0, 16441, 16443]);
 }
 
 #[test]
@@ -538,7 +616,7 @@ fn plot_ground() {
             "skill {skill}, event {event}"
         );
     }
-    for skill in [18374, 18401, 18406, 19248] {
+    for skill in [18374, 18401, 18406, 19248, 19528] {
         for event in [3199, 3201] {
             assert_eq!(
                 r::plot_ground(skill, event, || 262),
@@ -555,7 +633,9 @@ fn plot_ground() {
             assert_eq!(r::plot_ground(skill, 3199, || zone), None, "zone {zone}");
         }
     }
-    for skill in [18373, 18375, 18400, 18402, 18405, 18407, 19247, 19249] {
+    for skill in [
+        18373, 18375, 18400, 18402, 18405, 18407, 19247, 19249, 19527, 19529,
+    ] {
         assert_eq!(r::plot_ground(skill, 3199, no_zone), None, "skill {skill}");
     }
 }

@@ -553,3 +553,118 @@ async fn buff_removal_fixed_tick_mana_is_paid_by_the_holder_only_on_positive_tic
         super::remove_buff(&server, &holder, id);
     }
 }
+
+/// Regression for Hadir #11: reapplying a `REFRESH` debuff (such as Golem poison puddle 2850)
+/// while its expiring slot is still in `effects` with `in_use == false` must flush the stale
+/// slot's `SCBuffRemovedPacket(old_index)` before queueing `SCBuffCreatedPacket(new_index)`.
+/// Otherwise the 1.2 client (`ClientBuffMan::Create`) overwrites the slot index without stopping
+/// the previous `fx_group` handle, permanently leaking the poison visual on the character model.
+#[tokio::test]
+async fn refresh_reapply_over_stale_finished_slot_removes_before_creating() {
+    use crate::models::buff::effect_state;
+    use crate::opcodes::sc;
+    use crate::test_support::{spawn_player, test_character, TestClient};
+
+    const POISON: u32 = 2850;
+    let mut data = GameData::empty();
+    data.systems.skills.add_buff(BuffTemplate {
+        id: POISON,
+        kind: 2,
+        duration: 8_000,
+        stack_rule: crate::data::skills::stack_rule::REFRESH,
+        tick: 1_000.0,
+        ..BuffTemplate::default()
+    });
+    let server = Arc::new(test_server_with(data));
+    server.set_self();
+    crate::systems::skills::bind(&server);
+    let mut client = TestClient::new(&server, 1, 1);
+    let player = spawn_player(
+        &server,
+        &client,
+        test_character(1, "Victim", 100.0, 100.0),
+        1,
+    );
+    let owner = WorldObject::from(&player);
+
+    super::add_buff_by_id(&server, &owner, POISON, &owner, 0);
+    let old_index = player.data().unit.buffs.effects[0].index;
+    let _ = client.drain();
+
+    // Simulate the race window between `schedule_effect` marking the expiring slot FINISHED /
+    // `!in_use` and `stop_effect_task` removing it while the puddle reapplies the same buff.
+    {
+        let mut ch = player.data();
+        let e = &mut ch.unit.buffs.effects[0];
+        e.state = effect_state::FINISHED;
+        e.in_use = false;
+    }
+    super::add_buff_by_id(&server, &owner, POISON, &owner, 0);
+
+    let ops = client.drain_ops();
+    let removed_pos = ops
+        .iter()
+        .position(|op| *op == sc::SCBuffRemovedPacket)
+        .expect("stale slot must emit SCBuffRemovedPacket");
+    let created_pos = ops
+        .iter()
+        .position(|op| *op == sc::SCBuffCreatedPacket)
+        .expect("reapplied slot must emit SCBuffCreatedPacket");
+    assert!(
+        removed_pos < created_pos,
+        "SCBuffRemovedPacket must precede SCBuffCreatedPacket so the client stops the old FX handle (ops={ops:?})"
+    );
+    let live: Vec<u32> = player
+        .data()
+        .unit
+        .buffs
+        .effects
+        .iter()
+        .map(|e| e.index)
+        .collect();
+    assert_eq!(live.len(), 1);
+    assert_ne!(live[0], old_index);
+}
+
+/// Regression for Hadir #11: a timed ticking debuff (`duration = 8000 ms`, `tick = 1000 ms`,
+/// matching Golem poison 2850) must run exactly 8 ticks and finish immediately on the 8th tick
+/// instead of keeping the debuff and its green poison material shader active for an extra tick
+/// after the client countdown hits zero.
+#[tokio::test]
+async fn timed_ticking_buff_expires_on_final_tick_without_extra_tick_overhang() {
+    const TIMED_TICK: u32 = 61_005;
+    let (server, npc, obj) = refresh_fixture(TIMED_TICK, 8_000, 1_000.0);
+    let (index, initial_count) = {
+        let d = npc.data();
+        let e = d
+            .unit
+            .buffs
+            .effects
+            .iter()
+            .find(|e| e.template.id == TIMED_TICK)
+            .unwrap();
+        (e.index, e.count)
+    };
+    assert_eq!(
+        initial_count, 8,
+        "8 s / 1 s ticking buff must have count = 8"
+    );
+
+    for step in 1..=7 {
+        super::schedule_effect(&server, &obj, index, false);
+        assert_eq!(npc.data().unit.mp, step, "tick {step} must apply");
+        assert!(
+            npc.data().unit.buffs.check_buff(TIMED_TICK),
+            "buff must stay active after tick {step}"
+        );
+    }
+    // 8th tick applies the final periodic effect and finishes the buff immediately.
+    super::schedule_effect(&server, &obj, index, false);
+    let d = npc.data();
+    assert_eq!(d.unit.mp, 8, "final 8th tick must apply");
+    assert!(
+        !d.unit.buffs.check_buff(TIMED_TICK),
+        "buff must expire on the 8th tick with no +1 tick overhang"
+    );
+    assert!(d.unit.buffs.check_buff(TIMEOUT_MARKER));
+}
