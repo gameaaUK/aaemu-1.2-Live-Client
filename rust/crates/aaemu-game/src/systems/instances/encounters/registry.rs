@@ -10,32 +10,36 @@ use super::{armory, cradle, hadir, howling_abyss, palace_cellar, sharpwind};
 // ---- AI and command sets
 
 /// Command sets whose `FollowPath` routes are walked at the actor's own walking pace
-/// (Burnt Castle Armory, Hadir Farm, Sharpwind Mines). See
-/// [`armory::walks_scene_routes`], [`hadir::walks_scene_routes`] and
-/// [`sharpwind::walks_scene_routes`].
+/// (Burnt Castle Armory, Hadir Farm, Sharpwind Mines, Palace Cellar). See
+/// [`armory::walks_scene_routes`], [`hadir::walks_scene_routes`],
+/// [`sharpwind::walks_scene_routes`] and [`palace_cellar::walks_scene_routes`].
 pub fn walks_scene_routes(cmd_set_id: u32) -> bool {
     armory::walks_scene_routes(cmd_set_id)
         || hadir::walks_scene_routes(cmd_set_id)
         || sharpwind::walks_scene_routes(cmd_set_id)
+        || palace_cellar::walks_scene_routes(cmd_set_id)
 }
 
 /// Command sets that play an encounter intro or scripted boss scene: while one runs or is
-/// queued, an aggro target change does not interrupt it (Hadir Farm, Burnt Castle Armory,
-/// Sharpwind Mines, Kroloal Cradle).
+/// queued, an aggro target change does not interrupt it, and a live actor starts each
+/// one-shot intro command set at most once (Hadir Farm, Burnt Castle Armory, Sharpwind
+/// Mines, Kroloal Cradle, Palace Cellar).
 pub fn is_encounter_intro(cmd_set_id: u32) -> bool {
     hadir::is_encounter_intro(cmd_set_id)
         || armory::is_encounter_intro(cmd_set_id)
         || sharpwind::is_encounter_intro(cmd_set_id)
         || cradle::is_encounter_intro(cmd_set_id)
+        || palace_cellar::is_encounter_intro(cmd_set_id)
 }
 
 /// The actor flags of a `FollowPath` route that is run rather than walked (Sharpwind Mines,
-/// Burnt Castle Armory, Hadir Farm, Kroloal Cradle).
+/// Burnt Castle Armory, Hadir Farm, Kroloal Cradle, Palace Cellar).
 pub fn route_runs_with_flags(route: &str) -> Option<u8> {
     sharpwind::route_runs_with_flags(route)
         .or_else(|| armory::route_runs_with_flags(route))
         .or_else(|| hadir::route_runs_with_flags(route))
         .or_else(|| cradle::route_runs_with_flags(route))
+        .or_else(|| palace_cellar::route_runs_with_flags(route))
 }
 
 /// A skill that a `RunCommandSet` appends to its command set for the target template
@@ -256,9 +260,17 @@ pub fn is_nerta_bomb_drop(buff_id: u32, npc_template_id: impl FnOnce() -> Option
 pub use super::sharpwind::{NERTA_BOMB_BUFF, NERTA_BOMB_BUFF_2};
 
 /// Buffs whose dispel lands a close-range player victim clear of the caster's collision
-/// capsule (Hadir Farm: Rotten Flesh Golem Slam 2659).
+/// capsule (Hadir Farm: Rotten Flesh Golem Slam 2659; Palace Cellar: Akmit Flame Strike 2633).
 pub fn lands_slam_victim_clear_of_caster(buff_id: u32) -> bool {
     hadir::lands_slam_victim_clear_of_caster(buff_id)
+        || palace_cellar::lands_slam_victim_clear_of_caster(buff_id)
+}
+
+/// Scripted NPC staging buffs whose self-inflicted damage bypasses `can_attack` so the
+/// actor dies and despawns as authored (Palace Cellar: `10080` buff `2900`, `10087` buffs
+/// `2911`/`2914`). `npc_template_id` is only asked for matching buff ids.
+pub fn is_scripted_self_damage_buff(buff_id: u32, npc_template_id: impl FnOnce() -> u32) -> bool {
+    palace_cellar::is_scripted_self_damage_buff(buff_id, npc_template_id)
 }
 
 /// Instant triggered tombstone summon that fires concurrently even while its caster is

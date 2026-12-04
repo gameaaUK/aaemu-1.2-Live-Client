@@ -198,7 +198,12 @@ fn collision_tick(
             0.0
         };
         let [dx, dy, dz] = std::array::from_fn(|i| from_start[i] - segment[i] * along);
-        let reach = COLLISION_RADIUS + model;
+        let contact_radius = if template.id == PALACE_BOULDER_TEMPLATE_ID {
+            PALACE_BOULDER_CONTACT_RADIUS
+        } else {
+            COLLISION_RADIUS
+        };
+        let reach = contact_radius + model;
         if dx * dx + dy * dy + dz * dz <= reach * reach {
             contacts.push((unit.obj_id(), unit.clone()));
         }
@@ -311,6 +316,9 @@ fn tick_ballistic_motion(
     if let Some(keg) = keg {
         return tick_rolling_keg(server, world, active, template, keg, dt);
     }
+    if template.id == PALACE_BOULDER_TEMPLATE_ID {
+        return tick_rolling_boulder(server, world, active, template, dt);
+    }
     let (from, mut velocity) = {
         let g = active.gimmick.data();
         let t = g.unit.transform;
@@ -319,27 +327,12 @@ fn tick_ballistic_motion(
     if velocity == [0.0; 3] {
         return false;
     }
-    let mut to = [
+    let to = [
         from[0] + velocity[0] * dt,
         from[1] + velocity[1] * dt,
         from[2] + velocity[2] * dt - 0.5 * template.gravity * dt * dt,
     ];
     velocity[2] -= template.gravity * dt;
-    let rolling = template.id == PALACE_BOULDER_TEMPLATE_ID;
-    if rolling {
-        // The boulder's centre rides above the corridor floor. Landing retains
-        // the authored forward speed so the trap rolls down the passage.
-        if let Some(floor) =
-            collision::ground_height_probe(server, world.id, to[0], to[1], from[2], 0.25, 4.0)
-                .flatten()
-        {
-            let support = floor + COLLISION_RADIUS;
-            if to[2] <= support {
-                to[2] = support;
-                velocity[2] = 0.0;
-            }
-        }
-    }
     let mut end = to;
     let hit = if is_portable_cannon_projectile(template.id) {
         use collision::world::ObjKind;
@@ -381,9 +374,7 @@ fn tick_ballistic_motion(
             hit.pos.y + normal[1] * 0.03,
             hit.pos.z + normal[2] * 0.03,
         ];
-        if rolling {
-            velocity = [0.0; 3];
-        } else if !template.disappear_by_collision {
+        if !template.disappear_by_collision {
             let approach = velocity.iter().zip(normal).map(|(a, b)| a * b).sum::<f32>();
             for (v, n) in velocity.iter_mut().zip(normal) {
                 *v = (*v - (1.0 + BARREL_RESTITUTION) * approach * n) * 0.6;
@@ -395,17 +386,200 @@ fn tick_ballistic_motion(
     }
     let mut g = active.gimmick.data();
     g.unit.transform.set_xyz(end[0], end[1], end[2]);
-    if rolling {
-        g.ang_vel = [
-            -velocity[1] / COLLISION_RADIUS,
-            velocity[0] / COLLISION_RADIUS,
-            0.0,
-        ];
-        g.unit.transform.rot_x -= (end[1] - from[1]) / COLLISION_RADIUS;
-        g.unit.transform.rot_y += (end[0] - from[0]) / COLLISION_RADIUS;
-    }
     g.vel = velocity;
     hit.is_some()
+}
+
+/// Rolls Palace Cellar's Burning Stone (`gimmick 42`) down the curved `sal_temple_brige03.cgf`
+/// chute: gravity accelerates it along the downward ramp normal, horizontal fan rays keep its
+/// centre [`PALACE_BOULDER_WALL_RADIUS`] clear of the side walls and deflect its velocity along
+/// both S-curve bends instead of freezing it inside the first bend wall, and its centre rides
+/// [`PALACE_BOULDER_FLOOR_RADIUS`] above the floor.
+fn tick_rolling_boulder(
+    server: &GameServer,
+    world: &WorldInstance,
+    active: &ActiveGimmick,
+    template: &GimmickTemplate,
+    dt: f32,
+) -> bool {
+    use crate::systems::ai::collision;
+    const FLOOR_R: f32 = PALACE_BOULDER_FLOOR_RADIUS;
+    const WALL_R: f32 = PALACE_BOULDER_WALL_RADIUS;
+    const WALL_BOUNCE: f32 = 0.05;
+    const CURVE_SPEED_RETENTION: f32 = 0.90;
+    const ROLL_DRAG: f32 = 0.02;
+    const RAY_ANGLES: [f32; 7] = [
+        0.0,
+        -std::f32::consts::FRAC_PI_6,
+        std::f32::consts::FRAC_PI_6,
+        -std::f32::consts::FRAC_PI_3,
+        std::f32::consts::FRAC_PI_3,
+        -std::f32::consts::FRAC_PI_2,
+        std::f32::consts::FRAC_PI_2,
+    ];
+
+    if dt <= 0.0 {
+        return false;
+    }
+    let (from, mut v) = {
+        let g = active.gimmick.data();
+        let t = g.unit.transform;
+        ([t.x, t.y, t.z], g.vel)
+    };
+    let probe_floor = |p: [f32; 3]| -> Option<(f32, [f32; 3])> {
+        let hit = collision::raycast(
+            server,
+            world.id,
+            [p[0], p[1], p[2] + 0.5],
+            [p[0], p[1], p[2] - FLOOR_R - 4.0],
+            collision::query::mask::STATIC_TERRAIN,
+            collision::query::ray_flags::DEFAULT,
+        )
+        .flatten()?;
+        (hit.normal.z > 0.5).then_some((hit.pos.z, [hit.normal.x, hit.normal.y, hit.normal.z]))
+    };
+
+    let mut pos = from;
+    let floor_now = probe_floor(pos);
+    let mut grounded = false;
+    if let Some((fz, n)) = floor_now {
+        if pos[2] <= fz + FLOOR_R + 0.35 {
+            grounded = true;
+            pos[2] = fz + FLOOR_R;
+            let vn = v[0] * n[0] + v[1] * n[1] + v[2] * n[2];
+            if vn < 0.0 {
+                v[0] -= vn * n[0];
+                v[1] -= vn * n[1];
+                v[2] -= vn * n[2];
+            }
+            let g = template.gravity;
+            v[0] += g * n[2] * n[0] * dt;
+            v[1] += g * n[2] * n[1] * dt;
+            v[2] -= g * (1.0 - n[2] * n[2]) * dt;
+            let drag = (1.0 - ROLL_DRAG * dt).max(0.0);
+            v[0] *= drag;
+            v[1] *= drag;
+        }
+    }
+    if !grounded {
+        v[2] -= template.gravity * dt;
+        pos[2] += v[2] * dt;
+    }
+
+    let speed_xy = v[0].hypot(v[1]);
+    if speed_xy > PALACE_BOULDER_MAX_SPEED {
+        let scale = PALACE_BOULDER_MAX_SPEED / speed_xy;
+        v[0] *= scale;
+        v[1] *= scale;
+    }
+
+    let mut rem_dt = dt;
+    for _ in 0..3 {
+        let spd = v[0].hypot(v[1]);
+        if rem_dt <= 1e-4 || spd < 0.05 {
+            break;
+        }
+        let step = spd * rem_dt;
+        let heading = v[1].atan2(v[0]);
+        let mut push = [0.0f32; 2];
+        let mut earliest: Option<(f32, [f32; 2], f32)> = None;
+        for &offset in &RAY_ANGLES {
+            let cos_off = offset.cos();
+            // Forward / ±30° rays look ahead by this sub-step; wider ±60°/±90° rays check only
+            // side-wall clearance so distant grazing facets never trigger false impacts.
+            let look_ahead = if cos_off >= 0.8 { step * cos_off } else { 0.0 };
+            let ray_len = WALL_R + look_ahead;
+            let (sy, cx) = (heading + offset).sin_cos();
+            let to = [pos[0] + cx * ray_len, pos[1] + sy * ray_len, pos[2]];
+            let Some(hit) = collision::raycast(
+                server,
+                world.id,
+                pos,
+                to,
+                collision::query::mask::STATIC_TERRAIN,
+                collision::query::ray_flags::DEFAULT,
+            )
+            .flatten() else {
+                continue;
+            };
+            if hit.normal.z.abs() > 0.6 {
+                continue;
+            }
+            let n_len = hit.normal.x.hypot(hit.normal.y);
+            if n_len < 1e-4 {
+                continue;
+            }
+            let mut n = [hit.normal.x / n_len, hit.normal.y / n_len];
+            // Orient normal toward the boulder centre (defensive against double-sided meshes).
+            if (pos[0] - hit.pos.x) * n[0] + (pos[1] - hit.pos.y) * n[1] < 0.0 {
+                n = [-n[0], -n[1]];
+            }
+            let approach = -(v[0] * n[0] + v[1] * n[1]);
+            if hit.dist < WALL_R {
+                let pen = WALL_R - hit.dist;
+                push[0] += n[0] * pen;
+                push[1] += n[1] * pen;
+                if approach > 0.0 && earliest.is_none_or(|(t, _, a)| t > 0.0 || approach > a) {
+                    earliest = Some((0.0, n, approach));
+                }
+            } else if approach > 0.0 {
+                let closing = v[0] * cx + v[1] * sy;
+                if closing > 0.05 {
+                    let t_hit = (hit.dist - WALL_R) / closing;
+                    if t_hit <= rem_dt && earliest.is_none_or(|(t, _, _)| t_hit < t) {
+                        earliest = Some((t_hit, n, approach));
+                    }
+                }
+            }
+        }
+        let push_len = push[0].hypot(push[1]);
+        if push_len > 1e-4 {
+            let clamped = push_len.min(0.4) / push_len;
+            pos[0] += push[0] * clamped;
+            pos[1] += push[1] * clamped;
+        }
+        if let Some((t_hit, n, approach)) = earliest {
+            pos[0] += v[0] * t_hit;
+            pos[1] += v[1] * t_hit;
+            let pre_spd = v[0].hypot(v[1]);
+            // Project onto the wall tangent and retain rolling momentum around curved chute
+            // bends instead of stalling when a steep curve facet meets the boulder near-head-on.
+            let tx = v[0] + approach * n[0];
+            let ty = v[1] + approach * n[1];
+            let tan_spd = tx.hypot(ty);
+            if tan_spd >= pre_spd * 0.15 && tan_spd > 1e-4 {
+                let target_tan = tan_spd.max(pre_spd * CURVE_SPEED_RETENTION);
+                let scale = target_tan / tan_spd;
+                v[0] = tx * scale + WALL_BOUNCE * approach * n[0];
+                v[1] = ty * scale + WALL_BOUNCE * approach * n[1];
+            } else {
+                let impulse = (1.0 + WALL_BOUNCE) * approach;
+                v[0] += impulse * n[0];
+                v[1] += impulse * n[1];
+            }
+            rem_dt = (rem_dt - t_hit).max(0.0);
+        } else {
+            pos[0] += v[0] * rem_dt;
+            pos[1] += v[1] * rem_dt;
+            rem_dt = 0.0;
+        }
+    }
+
+    if let Some((fz, n)) = probe_floor(pos) {
+        if grounded || pos[2] <= fz + FLOOR_R + 0.35 {
+            pos[2] = fz + FLOOR_R;
+            let slope_vz = -(v[0] * n[0] + v[1] * n[1]) / n[2].max(0.5);
+            v[2] = slope_vz.min(0.0);
+        }
+    }
+
+    let mut g = active.gimmick.data();
+    g.unit.transform.set_xyz(pos[0], pos[1], pos[2]);
+    g.unit.transform.rot_x -= (pos[1] - from[1]) / FLOOR_R;
+    g.unit.transform.rot_y += (pos[0] - from[0]) / FLOOR_R;
+    g.vel = v;
+    g.ang_vel = [-v[1] / FLOOR_R, v[0] / FLOOR_R, 0.0];
+    false
 }
 
 /// Moves a thrown keg and returns whether it struck scenery. The keg flies under its

@@ -921,6 +921,51 @@ async fn real_palace_cellar_corridors_and_akmits_pool() {
             "corridor ({x}, {y}, {z}) resolves to {height}"
         );
     }
+    // Both `sal_temple_brige02.cgf` approaches (rotated 90 deg under their CGF root node):
+    // Profane Temple corridor (X=516..544, Y=249..251, Z~144.0) and Postulants' Nave entrance
+    // (X=589..591, Y=306..334, Z~147.0) must have continuous solid floors, clear skill LOS,
+    // and unobstructed straight walks.
+    for x in 516..=544 {
+        for y in 249..=251 {
+            let f =
+                super::ground_height_probe(&server, world.id, x as f32, y as f32, 144.2, 2.0, 10.0)
+                    .flatten();
+            assert!(
+                f.is_some_and(|z| (z - 144.05).abs() < 0.3),
+                "Profane Temple approach ({x}, {y}) floor={f:?}"
+            );
+        }
+    }
+    for y in 306..=334 {
+        for x in 589..=591 {
+            let f =
+                super::ground_height_probe(&server, world.id, x as f32, y as f32, 147.2, 2.0, 10.0)
+                    .flatten();
+            assert!(
+                f.is_some_and(|z| (z - 147.05).abs() < 0.35),
+                "Postulants' Nave approach ({x}, {y}) floor={f:?}"
+            );
+        }
+    }
+    for (from, to) in [
+        ([516.0, 250.0, 144.04], [544.0, 250.0, 144.04]),
+        ([590.0, 306.0, 147.03], [590.0, 334.0, 147.03]),
+    ] {
+        let los = super::raycast(
+            &server,
+            world.id,
+            [from[0], from[1], from[2] + 1.0],
+            [to[0], to[1], to[2] + 1.0],
+            mask::SOLID_TERRAIN,
+            ray_flags::SKILL_OBSTACLE,
+        );
+        assert_eq!(los, Some(None), "corridor LOS {from:?} -> {to:?}");
+        assert_eq!(
+            super::walk::walk_blocked(&server, world.id, from, to),
+            Some(false),
+            "corridor walk {from:?} -> {to:?}"
+        );
+    }
 }
 
 /// The Profane Temple (`instance_sal_temple`) end boss Akmit (12189) knocked back in its hall: the

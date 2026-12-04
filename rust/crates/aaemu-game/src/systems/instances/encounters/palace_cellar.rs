@@ -9,6 +9,55 @@ pub const ZONE: u32 = 240;
 
 // ---- tables
 
+/// The Palace Cellar command sets that play one-shot scripted scenes: Melkina's entrance
+/// (`68`, `69`), Salphira Disciple / Tushan's confrontation (`70`, `71`), Akmit's hall
+/// cutscene (`72`), and Melkina's Profane Temple sermon (`77`). Excludes `113` (repeatable
+/// Burning Stone boulder trap).
+pub(super) fn is_encounter_intro(cmd_set_id: u32) -> bool {
+    matches!(cmd_set_id, 68 | 69 | 70 | 71 | 72 | 77)
+}
+
+/// The Palace Cellar scene routes authored at walk speed (`Rec._Speed="0.4"` in 10.x
+/// `level_design/zone/240/editor/npc.xml`): Melkina (`68`: `mahadevi_aipath_01`/`03`),
+/// Tushan's return walk (`71`: `mahadevi_aipath_06`), and Salphira Monk (`72`:
+/// `mahadevi_aipath_07`). Walk at the actor's own pace instead of the 1 m/s C# default.
+pub(super) fn walks_scene_routes(cmd_set_id: u32) -> bool {
+    matches!(cmd_set_id, 68 | 71 | 72)
+}
+
+/// The Palace Cellar scene routes authored at run speed (`Rec._Speed="1"` in 10.x
+/// `level_design/zone/240/editor/npc.xml`): Salphira Disciple fleeing (`mahadevi_aipath_04`),
+/// Combat Drillmaster Tushan rushing out (`mahadevi_aipath_05`), and `mahadevi_aipath_08`.
+pub(super) fn route_runs_with_flags(route: &str) -> Option<u8> {
+    matches!(
+        route,
+        "mahadevi_aipath_04" | "mahadevi_aipath_05" | "mahadevi_aipath_08"
+    )
+    .then_some(4)
+}
+
+/// Scripted staging buffs that kill their own friendly NPC actor so the event finishes and
+/// the corpse despawns instead of leaving the actor standing forever (`10080` Salphira
+/// Disciple's root timeout `2900` -> `DamageEffect 2859`; `10087` Salphira Monk's burning
+/// DoT `2911`/`2914` -> `DamageEffect 3188`/`2853`).
+pub(super) fn is_scripted_self_damage_buff(
+    buff_id: u32,
+    npc_template_id: impl FnOnce() -> u32,
+) -> bool {
+    match buff_id {
+        2900 => npc_template_id() == 10080,
+        2911 | 2914 => npc_template_id() == 10087,
+        _ => false,
+    }
+}
+
+/// Akmit's Flame Strike buff (`2633`, client `FloatingSkillController` `5015` lifting 3 m
+/// while Akmit leaps underneath on `plot 233`): when the buff ends on a player, land
+/// close-range victims clear of Akmit's `scale 1.5` collision capsule.
+pub(super) fn lands_slam_victim_clear_of_caster(buff_id: u32) -> bool {
+    buff_id == 2633
+}
+
 /// The raised passages have another walkable floor only a few meters underneath.
 pub(super) fn raised_floor_drop(zone_id: u32) -> Option<f32> {
     (zone_id == 240).then_some(2.5)

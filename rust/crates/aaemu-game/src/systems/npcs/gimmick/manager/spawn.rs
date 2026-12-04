@@ -296,7 +296,9 @@ fn spawn_effect_gimmick(
         }
     }
     g.unit.scale = params.scale;
-    if (cannon_projectile || encounters::is_thrown_trap(template.id))
+    if (cannon_projectile
+        || template.id == PALACE_BOULDER_TEMPLATE_ID
+        || encounters::is_thrown_trap(template.id))
         && params.offset_coordinate_id == 2
     {
         let (sin_yaw, cos_yaw) = yaw.sin_cos();
@@ -343,9 +345,10 @@ fn spawn_effect_gimmick(
     //
     // **Inferred (no 1.2 server evidence):** the frame of the shipped rows. They look authored in
     // the caster's local frame (forward +Y, right +X, up +Z: (0,25,6) and (0,4,0) are forward /
-    // up launches), so they are rotated by the caster's world yaw. Howling Abyss projectiles
-    // also rotate their launch offset. The Palace Cellar boulder starts on the landing above
-    // its ramp, using the C# `AddDistance` translation on the world axes.
+    // up launches), so they are rotated by the caster's world yaw. Howling Abyss projectiles,
+    // thrown traps and the Palace Cellar boulder also rotate their `offset_coordinate_id = 2`
+    // launch offset into the caster's forward frame (placing boulder 42 on the ramp 3 m in front
+    // of summoner 10035 instead of 3 m behind it under the low upper landing).
     //
     // Coordinate type 2 supplies the authored local velocity. Sorvell's barrage (type 1)
     // supplies world-axis spin. The doodad spawn path overrides both with its own world values.

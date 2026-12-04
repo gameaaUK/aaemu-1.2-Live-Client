@@ -688,10 +688,16 @@ fn land_golem_slam_victim(
     };
     let Some(caster) = caster else {
         if npc_parent {
+            let floor_ai = crate::systems::npcs::heightmap::ReferenceHeightAi {
+                can_fly: false,
+                hold_or_idle: false,
+                spawner_z: None,
+                world_z: p_pos.z,
+            };
             let probed_z = crate::systems::ai::npc::reference_height_in(
                 server,
                 instance_id,
-                None,
+                Some(floor_ai),
                 p_pos.x,
                 p_pos.y,
                 p_pos.z,
@@ -744,14 +750,28 @@ fn land_golem_slam_victim(
         (-c_pos.rot_z.sin(), c_pos.rot_z.cos())
     };
     let (lx, ly) = if dist_xy < safe_r {
-        (c_pos.x + ux * safe_r, c_pos.y + uy * safe_r)
+        let dest = [c_pos.x + ux * safe_r, c_pos.y + uy * safe_r, c_pos.z];
+        let clipped = crate::systems::ai::collision::displacement::clip_move(
+            server,
+            instance_id,
+            [c_pos.x, c_pos.y, c_pos.z],
+            dest,
+        )
+        .unwrap_or(dest);
+        (clipped[0], clipped[1])
     } else {
         (p_pos.x, p_pos.y)
+    };
+    let floor_ai = crate::systems::npcs::heightmap::ReferenceHeightAi {
+        can_fly: false,
+        hold_or_idle: false,
+        spawner_z: None,
+        world_z: c_pos.z,
     };
     let probed_z = crate::systems::ai::npc::reference_height_in(
         server,
         instance_id,
-        None,
+        Some(floor_ai),
         lx,
         ly,
         c_pos.z,

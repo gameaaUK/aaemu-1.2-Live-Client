@@ -8,7 +8,7 @@
 //! after `DropQuest` removed it from `active` (like a C# object kept alive by a local), and is
 //! garbage-collected when the operation ends.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::model::{kind, status, ItemCreationDefinition};
 use super::templates::ActRef;
@@ -293,6 +293,11 @@ pub struct QuestState {
     pub requested_cinema: Option<CinemaMark>,
     /// The cinema between `CSStartedCinemaPacket` and `CSCompletedCinemaPacket` (Rust addition).
     pub playing_cinema: Option<CinemaMark>,
+    /// Non-replayable (`cinemas.replay == false`) server-driven cinemas already sent to this
+    /// character in a given world instance `(instance_id, cinema_id)`. Prevents doorframe
+    /// re-entry triggers (e.g. Palace Cellar Akmit `id_240_01`, cinema 9) from replaying the
+    /// cutscene after it finishes or is skipped, while allowing fresh instances to play it.
+    pub played_instance_cinemas: HashSet<(u32, u32)>,
     /// Set once `CharacterQuests.Load` built the active quests from the DB rows.
     pub loaded: bool,
     /// Evaluations requested by an operation without a player handle (data-level tests).

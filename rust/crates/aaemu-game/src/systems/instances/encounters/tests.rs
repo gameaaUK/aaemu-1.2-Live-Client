@@ -49,10 +49,10 @@ fn keys() {
 fn walks_scene_routes() {
     table(
         r::walks_scene_routes,
-        &[58, 65, 80, 81, 94, 99, 106, 107, 197, 321],
+        &[58, 65, 68, 71, 72, 80, 81, 94, 99, 106, 107, 197, 321],
         &[
-            0, 56, 57, 59, 62, 64, 66, 79, 82, 93, 95, 98, 100, 102, 105, 108, 196, 198, 207, 221,
-            222, 224, 225, 227, 228, 231, 234, 237, 238, 240, 320, 322,
+            0, 56, 57, 59, 62, 64, 66, 67, 69, 70, 73, 77, 79, 82, 93, 95, 98, 100, 102, 105, 108,
+            113, 196, 198, 207, 221, 222, 224, 225, 227, 228, 231, 234, 237, 238, 240, 320, 322,
         ],
     );
 }
@@ -62,11 +62,12 @@ fn is_encounter_intro() {
     table(
         r::is_encounter_intro,
         &[
-            65, 79, 80, 81, 103, 106, 107, 126, 197, 222, 223, 224, 228, 229, 230, 231, 232, 233,
-            234, 235, 236, 237,
+            65, 68, 69, 70, 71, 72, 77, 79, 80, 81, 103, 106, 107, 126, 197, 222, 223, 224, 228,
+            229, 230, 231, 232, 233, 234, 235, 236, 237,
         ],
         &[
-            0, 64, 66, 78, 82, 102, 104, 105, 108, 125, 127, 196, 198, 207, 221, 225, 227, 238, 240,
+            0, 64, 66, 67, 73, 76, 78, 82, 102, 104, 105, 108, 113, 125, 127, 196, 198, 207, 221,
+            225, 227, 238, 240,
         ],
     );
 }
@@ -85,6 +86,9 @@ fn route_runs_with_flags() {
     assert_eq!(r::route_runs_with_flags("hadir_farmer1"), Some(4));
     assert_eq!(r::route_runs_with_flags("AIPath_armbros_run1"), Some(4));
     assert_eq!(r::route_runs_with_flags("AIPath_armbros_run2"), Some(4));
+    assert_eq!(r::route_runs_with_flags("mahadevi_aipath_04"), Some(4));
+    assert_eq!(r::route_runs_with_flags("mahadevi_aipath_05"), Some(4));
+    assert_eq!(r::route_runs_with_flags("mahadevi_aipath_08"), Some(4));
     assert_eq!(
         r::route_runs_with_flags("commander_move_sprigun_1"),
         Some(4)
@@ -98,6 +102,10 @@ fn route_runs_with_flags() {
     );
     assert_eq!(r::route_runs_with_flags("metamoze_soldier1_move1"), Some(4));
     assert_eq!(r::route_runs_with_flags("metamoze_princess_move2"), Some(4));
+    assert_eq!(r::route_runs_with_flags("mahadevi_aipath_01"), None);
+    assert_eq!(r::route_runs_with_flags("mahadevi_aipath_03"), None);
+    assert_eq!(r::route_runs_with_flags("mahadevi_aipath_06"), None);
+    assert_eq!(r::route_runs_with_flags("mahadevi_aipath_07"), None);
     assert_eq!(r::route_runs_with_flags("AIPath_armbros_walk1"), None);
     assert_eq!(r::route_runs_with_flags("hadir_hadir1"), None);
     assert_eq!(r::route_runs_with_flags("hadir_hadir1_1"), None);
@@ -480,9 +488,24 @@ fn is_nerta_bomb_drop() {
 fn lands_slam_victim_clear_of_caster() {
     table(
         r::lands_slam_victim_clear_of_caster,
-        &[2659],
-        &[0, 2658, 2660],
+        &[2633, 2659],
+        &[0, 2632, 2634, 2658, 2660],
     );
+}
+
+#[test]
+fn is_scripted_self_damage_buff() {
+    assert!(r::is_scripted_self_damage_buff(2900, || 10080));
+    assert!(!r::is_scripted_self_damage_buff(2900, || 10087));
+    for buff in [2911, 2914] {
+        assert!(r::is_scripted_self_damage_buff(buff, || 10087));
+        assert!(!r::is_scripted_self_damage_buff(buff, || 10080));
+    }
+    for buff in [0, 2899, 2901, 2910, 2915] {
+        assert!(!r::is_scripted_self_damage_buff(buff, || panic!(
+            "template read for {buff}"
+        )));
+    }
 }
 
 #[test]

@@ -386,8 +386,15 @@ pub fn npc_control_effect(
                     "",
                 ));
             }
+            let cmd_set_id = e.param_int;
             post(server, target.obj_id, move |c| {
-                c.enqueue_ai_commands(&queued, false)
+                if encounters::is_encounter_intro(cmd_set_id) {
+                    if c.ai.started_encounter_intros.contains(&cmd_set_id) {
+                        return;
+                    }
+                    c.ai.started_encounter_intros.push(cmd_set_id);
+                }
+                c.enqueue_ai_commands(&queued, false);
             });
             let (mut file, mut file2, mut skill_id, mut timeout) =
                 (String::new(), String::new(), 0u32, 0u32);

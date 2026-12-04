@@ -45,6 +45,17 @@ pub const FLOAT_TO_SURFACE_TEMPLATE_ID: u32 = 37;
 pub(in crate::systems::npcs) const SORVELL_BARREL_TEMPLATE_ID: u32 = encounters::FALLING_BARREL;
 pub(in crate::systems::npcs) const COLOSSUS_ROCK_TEMPLATE_ID: u32 = encounters::FALLING_ROCK;
 const PALACE_BOULDER_TEMPLATE_ID: u32 = encounters::ROLLING_BOULDER;
+/// Palace Cellar's Burning Stone (`gimmick 42`, `env.fireball_gimmick_realsize`): `high_sphere.cgf`
+/// (`bbox ±0.5 m`) scaled `6.5026` in the prefab gives a `3.25 m` visual sphere radius, spawned
+/// with `offset_z = 3.0 m`. Using `2.8 m` floor clearance keeps the boulder resting cleanly on
+/// the ramp without grazing the `5.9 m` exit ceiling; `2.5 m` wall clearance keeps it centered in
+/// the `7–13 m` S-curved chute (`sal_temple_brige03.cgf`) without clipping into the bend walls;
+/// `3.25 m` contact reach ensures players touched by the visual sphere receive `collision_skill_id`
+/// `16547`.
+const PALACE_BOULDER_FLOOR_RADIUS: f32 = 2.8;
+const PALACE_BOULDER_WALL_RADIUS: f32 = 2.5;
+const PALACE_BOULDER_CONTACT_RADIUS: f32 = 3.25;
+const PALACE_BOULDER_MAX_SPEED: f32 = 12.0;
 // Barrel impacts retain a fraction of their speed, then settle before the fuse.
 const BARREL_RESTITUTION: f32 = 0.24;
 const BARREL_REST_SPEED: f32 = 0.8;

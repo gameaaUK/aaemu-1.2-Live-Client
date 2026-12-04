@@ -391,14 +391,56 @@ async fn real_palace_cellar_spheres_launch_the_boulder_and_akmit_cutscene() {
         );
     }
     let moved = active.gimmick.data().unit.transform;
+    let early_dist = (moved.x - start.x).hypot(moved.y - start.y);
+    let min_early = if pak.is_some() { 8.0 } else { 10.0 };
     assert!(
-        (moved.x - start.x).hypot(moved.y - start.y) > 10.0,
+        early_dist > min_early,
         "the boulder keeps rolling after landing: {start:?} -> {moved:?}, velocity {launch_velocity:?}"
     );
     assert_ne!(moved.rot_x, start.rot_x);
     assert!(moved.z < start.z);
 
     let obj = WorldObject::from(&player);
+    if pak.is_some() {
+        // Place the player in the lower straight section of the S-curved chute
+        // (`sal_temple_brige03.cgf`) and verify the boulder navigates both bends, reaches the
+        // bottom ramp without sticking in the Y=416 wall, and hits the player with skill 16547.
+        obj.with_transform(|t| t.set_xyz(589.5, 386.0, 149.1));
+        ai::npc::check_moved_position(&server, &obj);
+        let hp_before = player.data().unit.hp;
+        let mut min_y = moved.y;
+        let mut max_x = moved.x;
+        let mut min_z = moved.z;
+        for _ in 0..160 {
+            super::gimmick::manager::gimmick_tick(
+                &server,
+                &world,
+                &active,
+                Duration::from_millis(50),
+                crate::world::now_ms(),
+            );
+            let p = active.gimmick.data().unit.transform;
+            min_y = min_y.min(p.y);
+            max_x = max_x.max(p.x);
+            min_z = min_z.min(p.z);
+        }
+        let end = active.gimmick.data().unit.transform;
+        assert!(
+            min_y < 382.0 && max_x > 586.0 && min_z < 152.5,
+            "boulder must roll through both bends to the lower ramp, got start={start:?} end={end:?} min_y={min_y:.2} max_x={max_x:.2} min_z={min_z:.2}"
+        );
+        assert!(
+            active.state().collision_hits.contains(&player.obj_id)
+                || player.data().unit.hp < hp_before,
+            "boulder contact must trigger collision skill 16547 on a player in the ramp"
+        );
+        let mut ch = player.data();
+        ch.unit.hp = ch.unit.max_hp;
+    }
+
+    // #12: Akmit's hall cutscene (`id_240_01`, cinema 9) plays once per instance; leaving and
+    // re-entering the doorframe sphere 1291 after finishing the cinema must neither replay it
+    // nor re-enqueue command set 72 on the staging monk (10087).
     obj.with_transform(|t| t.set_xyz(587.442, 433.952, 161.06));
     ai::npc::check_moved_position(&server, &obj);
     server.systems.quests.spheres.tick_at(&server, 500);
@@ -420,6 +462,230 @@ async fn real_palace_cellar_spheres_launch_the_boulder_and_akmit_cutscene() {
             crate::opcodes::sc::SCPlaySequencePacket,
             b"\x09\x00id_240_01\x00\x00\x00".to_vec()
         )]
+    );
+
+    crate::systems::quests::events::on_cinema_ended(&server, &player);
+    obj.with_transform(|t| t.set_xyz(580.0, 433.952, 161.06));
+    ai::npc::check_moved_position(&server, &obj);
+    server.systems.quests.spheres.tick_at(&server, 1_000);
+    obj.with_transform(|t| t.set_xyz(587.442, 433.952, 161.06));
+    ai::npc::check_moved_position(&server, &obj);
+    server.systems.quests.spheres.tick_at(&server, 1_500);
+    for _ in 0..10 {
+        ai::manager::tick_all(&server, 100);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let replayed = client
+        .drain()
+        .into_iter()
+        .filter(|(op, _)| *op == crate::opcodes::sc::SCPlaySequencePacket)
+        .collect::<Vec<_>>();
+    assert!(
+        replayed.is_empty(),
+        "re-entering sphere 1291 near the doorframe must not replay id_240_01: {replayed:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_palace_cellar_nave_event_runs_at_authored_speed_and_kills_disciple() {
+    let Some((server, world)) = setup() else {
+        return;
+    };
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("app");
+    server
+        .systems
+        .quests
+        .spheres
+        .set_areas(load_sphere_areas(&app, |id| id == 1289));
+    let disciple = spawn_npc(&server, 10080);
+    let tushan = spawn_npc(&server, 10081);
+    let monk = spawn_npc(&server, 10087);
+    let (_client, _player) = place_player(&server, 1, 557.702, 300.379, 149.951);
+
+    // Sphere 1289 triggers 16626 -> command set 70 on Salphira Disciple (10080), who runs
+    // `mahadevi_aipath_04`, roots himself (16645 -> buff 2897 -> buff 2900 -> DamageEffect 2859),
+    // and triggers command set 71 on Combat Drillmaster Tushan (10081: runs `mahadevi_aipath_05`,
+    // walks `mahadevi_aipath_06`, then vanishes via 16630).
+    server.systems.quests.spheres.tick_at(&server, 0);
+
+    let mut saw_disciple_run = false;
+    let mut saw_tushan_run = false;
+    let mut saw_tushan_walk = false;
+    for _ in 0..220 {
+        ai::manager::tick_all(&server, 100);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        if let Some((speed, flags, path)) = ai::manager::run_now(&server, disciple.obj_id, |c| {
+            (
+                c.ai.path_handler.ai_path_speed,
+                c.ai.path_handler.ai_path_actor_flags,
+                c.ai.path_handler.path_name.clone(),
+            )
+        }) {
+            if path.eq_ignore_ascii_case("mahadevi_aipath_04") && speed > 4.0 && flags == Some(4) {
+                saw_disciple_run = true;
+            }
+        }
+        if let Some((speed, flags, path)) = ai::manager::run_now(&server, tushan.obj_id, |c| {
+            (
+                c.ai.path_handler.ai_path_speed,
+                c.ai.path_handler.ai_path_actor_flags,
+                c.ai.path_handler.path_name.clone(),
+            )
+        }) {
+            if path.eq_ignore_ascii_case("mahadevi_aipath_05") && speed > 4.0 && flags == Some(4) {
+                saw_tushan_run = true;
+            }
+            if path.eq_ignore_ascii_case("mahadevi_aipath_06")
+                && (speed - 1.8).abs() < 0.2
+                && flags.is_none()
+            {
+                saw_tushan_walk = true;
+            }
+        }
+        if saw_disciple_run
+            && saw_tushan_run
+            && saw_tushan_walk
+            && disciple.data().unit.is_dead()
+            && world.npc(tushan.obj_id).is_none()
+        {
+            break;
+        }
+    }
+    assert!(
+        saw_disciple_run,
+        "Salphira Disciple (10080) must run mahadevi_aipath_04 at authored run speed with flags 4"
+    );
+    assert!(
+        saw_tushan_run,
+        "Tushan (10081) must run mahadevi_aipath_05 at authored run speed with flags 4"
+    );
+    assert!(
+        saw_tushan_walk,
+        "Tushan (10081) must walk mahadevi_aipath_06 at authored walk speed (~1.8 m/s)"
+    );
+    assert!(
+        disciple.data().unit.is_dead(),
+        "Salphira Disciple (10080) must die from buff 2900 timeout damage (hp={}/{})",
+        disciple.data().unit.hp,
+        disciple.data().unit.max_hp
+    );
+    assert!(
+        server
+            .systems
+            .npcs
+            .spawns
+            .get(world.id)
+            .unwrap()
+            .has_pending_despawn(disciple.obj_id),
+        "Salphira Disciple's corpse must be scheduled to despawn"
+    );
+    assert!(
+        world.npc(tushan.obj_id).is_none(),
+        "staging Tushan (10081) must vanish after 16630"
+    );
+
+    // Staging Salphira Monk (10087) similarly burns to death on 16674 (buff 2911 -> 2914).
+    let monk_obj = WorldObject::from(&monk);
+    assert_eq!(
+        skill::unit_use_skill(&server, &monk_obj, 16674, &monk_obj),
+        skill_result::SUCCESS
+    );
+    for _ in 0..140 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if monk.data().unit.is_dead() {
+            break;
+        }
+    }
+    assert!(
+        monk.data().unit.is_dead(),
+        "Salphira Monk (10087) must die from self-burning buffs 2911/2914 (hp={}/{})",
+        monk.data().unit.hp,
+        monk.data().unit.max_hp
+    );
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "needs AAEMU_COMPACT_DB"]
+async fn real_palace_cellar_akmit_flame_strike_lands_victim_clear_of_boss() {
+    use crate::data::client_files::ClientFileManager;
+    use crate::systems::npcs::heightmap::{HeightmapConfig, HeightmapWorlds};
+    use crate::systems::skills::{buffs, controllers};
+
+    let Some((server, _world)) = setup() else {
+        return;
+    };
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("app");
+    if let Ok(pak) = std::env::var("AAEMU_GAME_PAK") {
+        let files = Arc::new(ClientFileManager::from_sources(
+            std::slice::from_ref(&pak),
+            &app,
+        ));
+        server
+            .systems
+            .npcs
+            .heightmaps
+            .install(Arc::new(HeightmapWorlds::new(
+                files,
+                &server.game_data.worlds,
+                HeightmapConfig {
+                    heightmaps_enable: true,
+                    ..Default::default()
+                },
+            )));
+    }
+    let akmit = spawn_npc(&server, 12189);
+    let ap = akmit.data().unit.transform;
+    let (mut client, player) = place_player(&server, 1, ap.x + 0.45, ap.y, ap.z);
+    player.data().unit.model_id = 18;
+    let victim = WorldObject::from(&player);
+    let boss = WorldObject::from(&akmit);
+    client.drain();
+
+    // Akmit's Flame Strike (16230, plot 233) applies and refreshes buff 2633 (SC 5015, client-side
+    // 3 m lift). Server must not run a competing controller or teleport early on refresh.
+    buffs::add_buff_by_id(&server, &victim, 2633, &boss, 0);
+    assert!(player.data().unit.buffs.check_buff(2633));
+    assert!(
+        controllers::active(&victim).is_none(),
+        "server must not run a competing floating controller on players"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    buffs::add_buff_by_id(&server, &victim, 2633, &boss, 0);
+    assert!(
+        !client
+            .drain_ops()
+            .contains(&crate::opcodes::sc::SCTeleportUnitPacket),
+        "refreshing buff 2633 mid-plot must not prematurely teleport the player"
+    );
+
+    // When buff 2633 expires, the close-range tank is placed radially outside Akmit's scaled
+    // capsule (`0.55 * 1.5 = 0.825 m` + player `0.55 m` + clearance) onto Akmit's hall floor
+    // (~148.84), not left floating on top of the boss.
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if !player.data().unit.buffs.check_buff(2633) {
+            break;
+        }
+    }
+    assert!(!player.data().unit.buffs.check_buff(2633));
+    let vp = victim.transform();
+    let dist_xy = (vp.x - ap.x).hypot(vp.y - ap.y);
+    assert!(
+        dist_xy >= 2.15,
+        "close-range Flame Strike victim must land radially clear of Akmit's capsule, got {dist_xy:.2} m"
+    );
+    assert!(
+        (vp.z - ap.z).abs() < 0.3,
+        "victim must land on Akmit's hall floor Z (~{:.2}), got {:.2}",
+        ap.z,
+        vp.z
+    );
+    let ops = client.drain_ops();
+    assert!(
+        ops.contains(&crate::opcodes::sc::SCTeleportUnitPacket),
+        "Flame Strike landing syncs with SCTeleportUnitPacket, got {ops:?}"
     );
 }
 

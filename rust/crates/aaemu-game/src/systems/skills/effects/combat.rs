@@ -393,7 +393,8 @@ pub fn damage(
 /// An NPC's damage row that names its NPC targets by `target_npc_tag_id` is a scripted removal:
 /// Howling Abyss's Godfrey kills his prisoners and the event trigger, Hieronimus removes his
 /// pets. Those targets are often friendly to the caster, so the relation check would leave them
-/// standing and the script would run again.
+/// standing and the script would run again. Palace Cellar staging actors (`10080`, `10087`)
+/// similarly remove themselves via self-targeted fixed-damage buffs (`2900`, `2911`, `2914`).
 fn scripted_npc_removal(
     server: &GameServer,
     e: &DamageEffect,
@@ -401,8 +402,17 @@ fn scripted_npc_removal(
     caster: &WorldObject,
     target: &WorldObject,
 ) -> bool {
-    let (Some(_), Some(npc), Some(skill)) = (caster.as_npc(), target.as_npc(), args.source.skill())
-    else {
+    let (Some(_), Some(npc)) = (caster.as_npc(), target.as_npc()) else {
+        return false;
+    };
+    if caster.same(target) {
+        if let CastAction::Buff { buff_id, .. } = args.cast {
+            if encounters::is_scripted_self_damage_buff(buff_id, || npc.data().unit.template_id) {
+                return true;
+            }
+        }
+    }
+    let Some(skill) = args.source.skill() else {
         return false;
     };
     let template_id = npc.data().unit.template_id;

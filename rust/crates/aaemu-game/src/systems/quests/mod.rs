@@ -123,11 +123,6 @@ pub struct System {
     /// The economy subsystem's `QuestHooks` (items, money, mails, trade packs) that
     /// `bridges::GameQuestHooks` forwards to.
     pub economy_hooks: HookSlot<dyn QuestHooks>,
-    /// Cinemas with `replay = 'f'` already played per (world instance, character): the
-    /// Akmit-entrance cutscene `id_240_01` sits behind sphere 1291, whose area the
-    /// boss-room doorframe crosses, so every re-entry re-cast the entrance cue (player
-    /// report 2026-11-24). The authored row says such a cinema plays once.
-    pub cinema_played_once: Mutex<HashSet<(u32, u32, u32)>>,
 }
 
 impl std::fmt::Debug for System {

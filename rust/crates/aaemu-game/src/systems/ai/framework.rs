@@ -331,6 +331,9 @@ pub struct NpcAi {
     /// The `ai_command_sets` id (whose `can_interact` is `'f'`) that currently makes the NPC
     /// non-interactable; `None` = interactable. See [`super::interaction`].
     pub locked_command_set: Option<u32>,
+    /// One-shot encounter intro command sets ([`encounters::is_encounter_intro`]) already
+    /// started on this live NPC instance, so re-entering a trigger sphere does not replay them.
+    pub started_encounter_intros: Vec<u32>,
     pub ai_file_name: String,
     pub ai_file_name2: String,
     pub ai_skill_id: u32,
@@ -383,6 +386,7 @@ impl NpcAi {
             path_handler: AiPathHandler::default(),
             follow_unit: None,
             locked_command_set: None,
+            started_encounter_intros: Vec::new(),
             ai_file_name: String::new(),
             ai_file_name2: String::new(),
             ai_skill_id: 0,
