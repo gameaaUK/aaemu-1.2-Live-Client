@@ -135,11 +135,17 @@ pub async fn save_character(
     // `labor_power` since the last save in this transaction, so play-spent labor is persisted
     // and never double-counted (the online regeneration tick only changes the cache).
     if c.labor_power_unsaved != 0 {
-        sqlx::query("UPDATE accounts SET labor = labor + ? WHERE account_id = ?")
-            .bind(c.labor_power_unsaved)
-            .bind(c.account_id)
-            .execute(&mut **tx)
-            .await?;
+        // Load projects out-of-range legacy values into the wire balance's signed range.
+        // Apply the cached delta from that same balance.
+        sqlx::query(
+            "UPDATE accounts SET labor = LEAST(?, GREATEST(?, labor)) + ? WHERE account_id = ?",
+        )
+        .bind(i16::MAX)
+        .bind(i16::MIN)
+        .bind(c.labor_power_unsaved)
+        .bind(c.account_id)
+        .execute(&mut **tx)
+        .await?;
         c.labor_power_unsaved = 0;
     }
 

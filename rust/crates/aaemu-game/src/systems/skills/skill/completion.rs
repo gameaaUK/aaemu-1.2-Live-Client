@@ -40,9 +40,8 @@ pub fn end_skill(server: &GameServer, skill: &SkillRef, caster: &WorldObject) {
     if let Some(p) = caster.as_player() {
         let cancelled = skill.cancelled();
         let cost = super::validation::labor_cost(skill, p);
-        let have = i32::from(p.data().labor_power);
-        if cost > 0 && !cancelled && have >= cost {
-            super::progress::change_labor(server, p, -(cost as i16), t.actability_group_id);
+        if !cancelled && cost > 0 {
+            super::progress::try_spend_labor(server, p, cost, t.actability_group_id);
         }
         if t.gain_life_point > 0 && !cancelled {
             let rate = server.systems.skills.config().vocation_rate;

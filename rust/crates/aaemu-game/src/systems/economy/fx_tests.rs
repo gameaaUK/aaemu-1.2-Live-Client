@@ -216,7 +216,13 @@ async fn change_labor_in_a_transaction_defers_the_experience_until_the_lock_is_r
     finishes_in_time("change_labor in a transaction", move || {
         let mut txn = ItemTxn::begin(&s);
         crate::systems::economy::inventory::send_error_message_to(&mut txn.out(), &p, 1);
-        crate::systems::economy::inventory::change_labor(&mut txn.out(), &s, &p, -5, 0);
+        assert!(crate::systems::economy::inventory::try_spend_labor(
+            &mut txn.out(),
+            &s,
+            &p,
+            5,
+            0
+        ));
         drop(txn);
     });
     assert_eq!(
@@ -228,6 +234,41 @@ async fn change_labor_in_a_transaction_defers_the_experience_until_the_lock_is_r
         ]
     );
     assert_eq!(player.data().labor_power, 45);
+}
+
+#[tokio::test]
+async fn fixed_labor_price_survives_an_intervening_adjustment() {
+    use crate::systems::economy::inventory::{try_spend_labor, LaborReservation, Out};
+    use crate::systems::skills::progress;
+
+    let server = test_server();
+    let mut client = TestClient::new(&server, 1, 1001);
+    let player = spawn_player(
+        &server,
+        &client,
+        test_character(1, "Laborer", 100.0, 100.0),
+        0x100,
+    );
+    player.data().labor_power = 50;
+    client.drain();
+
+    let reserved = LaborReservation::new(&player, 40, 0).unwrap();
+    assert!(LaborReservation::new(&player, 11, 0).is_none());
+    let mut out = Out::Direct(&server);
+    assert!(!try_spend_labor(&mut out, &server, &player, 11, 0));
+    assert!(client.drain().is_empty());
+    assert_eq!(progress::change_labor(&server, &player, -5000, 0), -10);
+    assert_eq!(player.data().labor_power, 40);
+    reserved.commit(&mut out, &server);
+    assert_eq!(player.data().labor_power, 0);
+    assert_eq!(player.data().labor_power_unsaved, -50);
+
+    assert_eq!(progress::change_labor(&server, &player, 40, 0), 40);
+    let aborted = LaborReservation::new(&player, 40, 0).unwrap();
+    drop(aborted);
+    assert!(try_spend_labor(&mut out, &server, &player, 40, 0));
+    assert_eq!(player.data().labor_power, 0);
+    assert_eq!(player.data().labor_power_unsaved, -50);
 }
 
 /// `with_quests` takes the non-reentrant ops lock itself: called with it already held on this

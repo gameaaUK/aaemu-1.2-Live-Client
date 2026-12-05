@@ -184,6 +184,8 @@ pub struct Character {
     /// Labor change applied to [`Self::labor_power`] but not yet added to `accounts.labor`;
     /// flushed by `db_character::save_character` (never marshalled).
     pub labor_power_unsaved: i32,
+    /// Labor held by an in-flight item operation until it succeeds or aborts.
+    labor_power_reserved: i16,
     pub slots: Vec<ActionSlot>,
     /// `_options` (UI data).
     pub options: BTreeMap<u16, String>,
@@ -361,6 +363,7 @@ impl Character {
             labor_power: 0,
             labor_power_modified: 0,
             labor_power_unsaved: 0,
+            labor_power_reserved: 0,
             slots: vec![ActionSlot::default(); MAX_ACTION_SLOTS],
             options: BTreeMap::new(),
             inventory: Inventory::standalone(id, 0, 0),
@@ -417,13 +420,45 @@ impl Character {
         16u8.wrapping_mul(self.gender).wrapping_add(self.race)
     }
 
-    /// `Character.ChangeLabor` labor part: applies `change` to the cached `labor_power` and
-    /// remembers it as not yet added to `accounts.labor` (the accounts row is flushed by
-    /// `db_character::save_character` in the character's save transaction).
-    pub fn change_labor_power(&mut self, change: i16) {
-        self.labor_power = self.labor_power.wrapping_add(change);
-        self.labor_power_unsaved += i32::from(change);
+    pub fn can_spend_labor(&self, cost: i32) -> bool {
+        let available = i32::from(self.labor_power) - i32::from(self.labor_power_reserved);
+        cost >= 0 && cost <= available
+    }
+
+    pub fn reserve_labor(&mut self, cost: i16) -> bool {
+        if !self.can_spend_labor(i32::from(cost)) {
+            return false;
+        }
+        self.labor_power_reserved += cost;
+        true
+    }
+
+    pub fn release_labor_reservation(&mut self, cost: i16) {
+        debug_assert!((0..=self.labor_power_reserved).contains(&cost));
+        self.labor_power_reserved -= cost;
+    }
+
+    /// Limits a debit to available labor and a credit to the wire balance's signed range.
+    /// Existing negative balances can recover through credits.
+    pub fn clamped_labor_change(&self, change: i32) -> i32 {
+        let current = i32::from(self.labor_power);
+        let target = current.saturating_add(change);
+        let bounded = if change < 0 {
+            target.max(current.min(i32::from(self.labor_power_reserved)))
+        } else {
+            target.min(i32::from(i16::MAX))
+        };
+        bounded - current
+    }
+
+    /// Applies and returns the labor delta on the cached balance. The save transaction adds
+    /// the pending delta to `accounts.labor`.
+    pub fn change_labor_power(&mut self, change: i32) -> i32 {
+        let applied = self.clamped_labor_change(change);
+        self.labor_power = (i32::from(self.labor_power) + applied) as i16;
+        self.labor_power_unsaved += applied;
         self.labor_power_modified = chrono::Utc::now().timestamp();
+        applied
     }
 
     /// `chat_restricted_until` check with automatic expiry: `true` while the mute is in the

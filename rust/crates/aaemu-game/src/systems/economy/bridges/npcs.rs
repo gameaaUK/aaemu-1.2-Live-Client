@@ -806,6 +806,10 @@ impl crate::systems::npcs::hooks::EconomyBridge for EconomyForNpcs {
         labor_cost: i16,
     ) -> bool {
         let mut txn = ItemTxn::begin(server);
+        let Some(labor) = inventory::LaborReservation::new(player, labor_cost, 0) else {
+            tracing::warn!("doodad {doodad_template_id}: cannot reserve labor cost {labor_cost}");
+            return false;
+        };
         let inv = Inv::of(player);
         let bag = inv.bag();
         let mut bag = lock(&bag);
@@ -816,18 +820,15 @@ impl crate::systems::npcs::hooks::EconomyBridge for EconomyForNpcs {
             );
             return false;
         };
-        let labor_power = player.data().labor_power;
         if item.count < 1
-            || labor_cost < 0
             || !server
                 .game_data
                 .items
                 .item_ids_from_doodad(doodad_template_id)
                 .contains(&item.template_id)
-            || labor_power < labor_cost
         {
             tracing::warn!(
-                "doodad {doodad_template_id}: source item {item_id} (template {}, count {}) rejected: labor cost {labor_cost}, labor power {labor_power}",
+                "doodad {doodad_template_id}: source item {item_id} (template {}, count {}) rejected",
                 item.template_id,
                 item.count
             );
@@ -884,7 +885,7 @@ impl crate::systems::npcs::hooks::EconomyBridge for EconomyForNpcs {
             drop(bag);
         }
         if labor_cost > 0 {
-            inventory::change_labor(&mut txn.out(), server, player, -labor_cost, 0);
+            labor.commit(&mut txn.out(), server);
         }
         drop(txn);
         crate::systems::quests::events::on_item_use(server, player, item.template_id);

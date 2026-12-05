@@ -791,7 +791,7 @@ pub fn handle_create_doodad(server: &GameServer, player: &PlayerRef, p: &CSCreat
     }
 
     // Check labor cost
-    if i32::from(player.data().labor_power) < labor_cost {
+    if !player.data().can_spend_labor(labor_cost) {
         player.send(error_msg(error_message::LABOR_POWER_NEEDED));
         return;
     }

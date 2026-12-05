@@ -422,10 +422,12 @@ pub fn sell_specialty(server: &GameServer, p: &PlayerRef, npc_obj_id: u32) -> i3
         commerce_step(p),
         server.config.specialty.scale_sale_labor_by_commerce,
     );
-    if p.data().labor_power < labor_cost as i16 {
+    if !p.data().can_spend_labor(labor_cost) {
         inventory::send_error_message(p, error_message::NOT_ENOUGH_LABOR_POWER, 0, true);
         return 0;
     }
+    // Serialize pack lookup, mail payout, and pack removal against other item operations.
+    let _items = server.systems.economy.operation_scope();
     let base_price = get_base_price_for_specialty(server, p, npc_obj_id);
     if base_price == 0 {
         // We had an error, no need to keep going
@@ -508,6 +510,12 @@ pub fn sell_specialty(server: &GameServer, p: &PlayerRef, npc_obj_id: u32) -> i3
         for_crafter,
     };
 
+    let Some(labor) = inventory::LaborReservation::new(p, labor_cost as i16, ACTABILITY_COMMERCE)
+    else {
+        inventory::send_error_message(p, error_message::NOT_ENOUGH_LABOR_POWER, 0, true);
+        return 0;
+    };
+
     // Mail for seller
     if amount_seller > 0 && !hooks.send_specialty_mail(server, p, &mail(false)) {
         inventory::send_error_message(p, error_message::MAIL_UNKNOWN_FAILURE, 0, true);
@@ -533,14 +541,7 @@ pub fn sell_specialty(server: &GameServer, p: &PlayerRef, npc_obj_id: u32) -> i3
                 Some(backpack.id),
                 &mut txn.env,
             );
-        let mut out = txn.out();
-        inventory::change_labor(
-            &mut out,
-            server,
-            p,
-            -(labor_cost as i16),
-            ACTABILITY_COMMERCE,
-        );
+        labor.commit(&mut txn.out(), server);
     }
 
     // The client shows a "bargaining succeeded" notice for a non-zero bonus (`specialty_margin`

@@ -5,9 +5,8 @@
 //! A craft is a skill cast on the crafting doodad: [`craft`] validates the craft and asks the
 //! skills subsystem to cast the craft skill ([`CraftHooks::start_craft_cast`]); when the cast's
 //! `CraftEffect` applies, the skills subsystem calls [`end_craft`], which hands out the products,
-//! consumes the materials and schedules the next craft of the batch. Labor is not consumed
-//! here: `Skill.EndSkill` (skills subsystem) charges the skill's `ConsumeLaborPower` through
-//! `inventory::change_labor`, exactly like the C#.
+//! consumes the materials and schedules the next craft of the batch. `Skill.EndSkill` charges
+//! the skill's labor cost when the cast completes.
 //!
 //! `CharacterCraft`'s per-character state lives in [`CraftManager`] (keyed by character id).
 
@@ -665,8 +664,7 @@ pub fn end_craft(server: &GameServer, player: &PlayerRef) {
         cancel_craft(server, player);
         return;
     };
-    let labor = player.data().labor_power;
-    if i32::from(labor) < state.consume_labor_power {
+    if !player.data().can_spend_labor(state.consume_labor_power) {
         let mut out = Out::Direct(server);
         send_debug_message(
             server,

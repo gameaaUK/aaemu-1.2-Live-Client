@@ -150,7 +150,7 @@ pub(crate) async fn try_get_account_details(
         return Ok(AccountDetails {
             account_id: int(&row, "account_id")? as i32,
             access_level: int(&row, "access_level")? as i32,
-            labor: int(&row, "labor")? as i16,
+            labor: int(&row, "labor")?.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16,
             credits: int(&row, "credits")? as i32,
             loyalty: int(&row, "loyalty")? as i32,
             last_updated: dt(&row, "last_updated"),
@@ -587,9 +587,10 @@ pub async fn add_labor_capped(
     max: i16,
 ) -> Result<u64> {
     let res = sqlx::query(
-        "UPDATE accounts SET labor = LEAST(?, labor + ?) WHERE account_id = ? AND labor < ?",
+        "UPDATE accounts SET labor = LEAST(?, GREATEST(?, labor) + ?) WHERE account_id = ? AND labor < ?",
     )
     .bind(max)
+    .bind(i16::MIN)
     .bind(add)
     .bind(account_id)
     .bind(max)
@@ -1152,7 +1153,7 @@ mod tests {
             "CREATE TEMPORARY TABLE accounts ( \
                  account_id INT NOT NULL PRIMARY KEY, \
                  access_level INT NOT NULL DEFAULT 0, \
-                 labor SMALLINT NOT NULL DEFAULT 0, \
+                 labor INT NOT NULL DEFAULT 0, \
                  credits INT NOT NULL DEFAULT 0, \
                  loyalty INT NOT NULL DEFAULT 0, \
                  last_updated DATETIME NULL, last_login DATETIME NULL, \
@@ -1191,5 +1192,23 @@ mod tests {
             assert_eq!(again.credits, 1_000_000);
             assert_eq!(again.loyalty, 5_000);
         }
+
+        for (raw, expected) in [(-40_000, i16::MIN), (-100, -100), (40_000, i16::MAX)] {
+            sqlx::query("UPDATE accounts SET labor = ? WHERE account_id = 4242")
+                .bind(raw)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let account = try_get_account_details(&pool, &config, 4242).await.unwrap();
+            assert_eq!(account.labor, expected);
+        }
+
+        sqlx::query("UPDATE accounts SET labor = -40000 WHERE account_id = 4242")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(add_labor_capped(&pool, 4242, 10, 2000).await.unwrap(), 1);
+        let account = try_get_account_details(&pool, &config, 4242).await.unwrap();
+        assert_eq!(account.labor, i16::MIN + 10);
     }
 }

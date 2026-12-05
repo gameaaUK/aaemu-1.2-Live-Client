@@ -578,12 +578,7 @@ pub fn consume_labor_power(server: &GameServer, args: &EffectArgs<'_>, v: [i32; 
             );
             return;
         };
-        progress::change_labor(
-            server,
-            p,
-            (-t.consume_labor_power) as i16,
-            t.actability_group_id,
-        );
+        progress::try_spend_labor(server, p, t.consume_labor_power, t.actability_group_id);
     }
 }
 

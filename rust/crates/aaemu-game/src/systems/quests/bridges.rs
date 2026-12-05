@@ -527,8 +527,9 @@ impl QuestHooks for GameQuestHooks {
                 progress::add_exp_world_tail(s, &pc, &gain)
             });
         }
+        let actual = packet.amount;
         p.send(packet);
-        progress::report_labor_spent(server, p, amount);
+        progress::report_labor_spent(server, p, actual);
     }
 
     fn add_crime(

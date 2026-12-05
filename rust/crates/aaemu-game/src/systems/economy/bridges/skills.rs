@@ -717,11 +717,11 @@ impl EconomyForSkills {
             let mut c = player.data();
             if c.recoverable_exp <= 0 {
                 None
-            } else if e.need_labor_power && i32::from(c.labor_power) < needed {
+            } else if e.need_labor_power && !c.can_spend_labor(needed) {
                 Some(Err(()))
             } else {
                 if e.need_labor_power {
-                    c.change_labor_power(-(needed as i16));
+                    c.change_labor_power(-needed);
                 }
                 Some(Ok(std::mem::take(&mut c.recoverable_exp)))
             }

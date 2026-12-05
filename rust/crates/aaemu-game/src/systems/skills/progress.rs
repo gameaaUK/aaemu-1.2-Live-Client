@@ -318,6 +318,7 @@ pub fn change_labor_locked(
     change: i16,
     actability_id: i32,
 ) -> Option<(SCCharacterLaborPowerChangedPacket, Option<ExpGain>)> {
+    let actual = c.clamped_labor_change(i32::from(change));
     let mut actability_change = 0;
     let mut actability_step = 0u8;
     let mut exp_mul = 1.0f32;
@@ -330,7 +331,7 @@ pub fn change_labor_locked(
         {
             Some(a) => {
                 exp_mul = actability_exp_multiplier(a.step);
-                let add = (f64::from(change).abs() * server.systems.skills.config().actability_rate)
+                let add = (f64::from(actual).abs() * server.systems.skills.config().actability_rate)
                     as i32;
                 actability_step = a.step;
                 // CharacterActability.AddPoint
@@ -356,9 +357,9 @@ pub fn change_labor_locked(
         }
     }
     let mut gain = None;
-    if change < 0 {
+    if actual < 0 {
         let params = HashMap::from([
-            ("labor_power", f64::from(-change)),
+            ("labor_power", f64::from(-actual)),
             ("pc_level", f64::from(c.unit.level)),
         ]);
         let xp = server
@@ -368,10 +369,10 @@ pub fn change_labor_locked(
             .map_or(0.0, |f| f.evaluate(&params));
         gain = add_exp_locked(server, c, (xp * f64::from(exp_mul)) as i32, true);
     }
-    c.change_labor_power(change);
+    c.change_labor_power(actual);
     Some((
         SCCharacterLaborPowerChangedPacket {
-            amount: i32::from(change),
+            amount: actual,
             action: actability_id,
             point: actability_change,
             step: actability_step,
@@ -381,22 +382,43 @@ pub fn change_labor_locked(
 }
 
 /// `Character.ChangeLabor(change, actabilityId)`.
-pub fn change_labor(server: &GameServer, p: &PlayerRef, change: i16, actability_id: i32) {
+pub fn change_labor(server: &GameServer, p: &PlayerRef, change: i16, actability_id: i32) -> i32 {
+    let res = change_labor_locked(server, &mut p.data(), change, actability_id);
+    res.map_or(0, |(packet, gain)| {
+        finish_labor_change(server, p, packet, gain)
+    })
+}
+
+/// Takes the whole fixed cost under the character lock or leaves the balance untouched.
+pub fn try_spend_labor(server: &GameServer, p: &PlayerRef, cost: i32, actability_id: i32) {
     let res = {
         let mut c = p.data();
-        change_labor_locked(server, &mut c, change, actability_id)
+        if cost <= 0 || !c.can_spend_labor(cost) {
+            return;
+        }
+        change_labor_locked(server, &mut c, -(cost as i16), actability_id)
     };
-    let Some((packet, gain)) = res else {
-        return;
-    };
+    if let Some((packet, gain)) = res {
+        finish_labor_change(server, p, packet, gain);
+    }
+}
+
+fn finish_labor_change(
+    server: &GameServer,
+    p: &PlayerRef,
+    packet: SCCharacterLaborPowerChangedPacket,
+    gain: Option<ExpGain>,
+) -> i32 {
+    let (actual, actability_id) = (packet.amount, packet.action);
     // AddExp runs before the labor packet in the C#.
     if let Some(gain) = &gain {
         send_exp_changed(p, gain);
         add_exp_world_tail(server, p, gain);
     }
     p.send(packet);
-    report_labor_spent(server, p, change);
+    report_labor_spent(server, p, actual);
     report_actability(server, p, actability_id);
+    actual
 }
 
 /// GET_ACTABILITY achievement credit: the actability's current points (absolute).
@@ -425,14 +447,14 @@ pub fn report_actability(server: &GameServer, p: &PlayerRef, actability_id: i32)
 }
 
 /// SPEND_LABOR achievement credit: `change` labor was consumed (a negative change).
-pub fn report_labor_spent(server: &GameServer, p: &PlayerRef, change: i16) {
+pub fn report_labor_spent(server: &GameServer, p: &PlayerRef, change: i32) {
     if change < 0 {
         crate::systems::report_achievement(
             server,
             p,
             AchievementInput::Increment {
                 kind_id: char_record_kind::SPEND_LABOR,
-                amount: i64::from(-i32::from(change)),
+                amount: -i64::from(change),
                 matcher: RecordMatch::Any,
             },
         );
@@ -1104,6 +1126,76 @@ mod tests {
             expected.push(step);
             assert_eq!(crate::net::packet::encode(&packet)[6..], expected);
         }
+    }
+
+    #[tokio::test]
+    async fn labor_spend_clamps_at_zero_for_balance_xp_and_actability() {
+        use crate::data::formulas::FormulaKind;
+        use crate::systems::economy::inventory::{self, Out};
+
+        let mut data = GameData::empty();
+        data.experience = crate::test_support::test_experience(55);
+        data.characters.expert_limits.push(ExpertLimit {
+            id: 1,
+            up_limit: 10_000,
+            expert_limit_count: 0,
+        });
+        data.formulas
+            .insert_formula(FormulaKind::ExpByLaborPower.raw(), "labor_power * 10");
+        let server = test_server_with(data);
+
+        // 1. Skills/progress path: spending -5000 from 1390 floors at 0 and only grants
+        //    XP and actability points for the 1390 actually spent.
+        let mut character = test_character(1, "Crafter", 500.0, 500.0);
+        character.labor_power = 1390;
+        character.labor_power_unsaved = 0;
+        character.actability.actabilities.push(Actability {
+            id: 18,
+            point: 0,
+            step: 0,
+        });
+        let (pkt, gain) = change_labor_locked(&server, &mut character, -5000, 18).unwrap();
+        assert_eq!(character.labor_power, 0);
+        assert_eq!(character.labor_power_unsaved, -1390);
+        assert_eq!(pkt.amount, -1390);
+        assert_eq!(pkt.point, 1390);
+        assert_eq!(character.actability.actabilities[0].point, 1390);
+        assert_eq!(gain.expect("XP for spent 1390 labor").exp, 13_900);
+
+        // Spending again at 0 grants no XP, no actability, and 0 packet delta.
+        let (pkt0, gain0) = change_labor_locked(&server, &mut character, -5000, 18).unwrap();
+        assert_eq!(character.labor_power, 0);
+        assert_eq!(character.labor_power_unsaved, -1390);
+        assert_eq!(pkt0.amount, 0);
+        assert_eq!(pkt0.point, 0);
+        assert_eq!(character.actability.actabilities[0].point, 1390);
+        assert!(gain0.is_none());
+
+        // 2. Economy/inventory path: spending -5000 from 100 also floors at 0 and reports -100.
+        let mut client = TestClient::new(&server, 2, 2);
+        let mut c2 = test_character(2, "Buyer", 500.0, 500.0);
+        c2.labor_power = 100;
+        c2.labor_power_unsaved = 0;
+        c2.actability.actabilities.push(Actability {
+            id: 18,
+            point: 0,
+            step: 0,
+        });
+        let p2 = spawn_player(&server, &client, c2, 0x200);
+        client.drain();
+        let mut out = Out::Direct(&server);
+        inventory::change_labor(&mut out, &server, &p2, -5000, 18);
+        assert_eq!(p2.data().labor_power, 0);
+        assert_eq!(p2.data().labor_power_unsaved, -100);
+        assert_eq!(p2.data().actability.actabilities[0].point, 100);
+        let sent = client.drain();
+        let mut expected = (-100i32).to_le_bytes().to_vec();
+        expected.extend(18i32.to_le_bytes());
+        expected.extend(100i32.to_le_bytes());
+        expected.push(0);
+        assert!(sent.iter().any(|(opcode, body)| *opcode
+            == sc::SCCharacterLaborPowerChangedPacket
+            && *body == expected));
     }
 
     fn swap_fixture(

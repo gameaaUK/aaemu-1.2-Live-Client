@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crate::data::items::ItemTemplate;
+use crate::models::character::Character;
 use crate::models::container::slot_type;
 use crate::models::item_task::{ItemFx, ItemTask};
 use crate::packets::world::SCErrorMsgPacket;
@@ -183,7 +184,67 @@ pub fn change_game_points(out: &mut Out<'_>, player: &PlayerRef, kind: u8, mut c
     );
 }
 
+/// A fixed price held while an item operation can still fail. Only a committed
+/// reservation changes the balance, earned XP, or proficiency.
+pub(crate) struct LaborReservation<'a> {
+    player: &'a PlayerRef,
+    cost: i16,
+    actability_id: i32,
+}
+
+impl<'a> LaborReservation<'a> {
+    pub(crate) fn new(player: &'a PlayerRef, cost: i16, actability_id: i32) -> Option<Self> {
+        let mut c = player.data();
+        if !c.reserve_labor(cost) {
+            return None;
+        }
+        Some(Self {
+            player,
+            cost,
+            actability_id,
+        })
+    }
+
+    pub(crate) fn commit(mut self, out: &mut Out<'_>, server: &GameServer) {
+        let (packet, xp) = {
+            let mut c = self.player.data();
+            c.release_labor_reservation(self.cost);
+            let change = -i32::from(std::mem::take(&mut self.cost));
+            apply_labor_change(server, &mut c, change, self.actability_id)
+        };
+        send_labor_change(out, server, self.player, packet, xp);
+    }
+}
+
+impl Drop for LaborReservation<'_> {
+    fn drop(&mut self) {
+        if self.cost > 0 {
+            self.player.data().release_labor_reservation(self.cost);
+        }
+    }
+}
+
+/// Checks and debits the full cost under one character lock.
+pub(crate) fn try_spend_labor(
+    out: &mut Out<'_>,
+    server: &GameServer,
+    player: &PlayerRef,
+    cost: i16,
+    actability_id: i32,
+) -> bool {
+    let (packet, xp) = {
+        let mut c = player.data();
+        if !c.can_spend_labor(i32::from(cost)) {
+            return false;
+        }
+        apply_labor_change(server, &mut c, -i32::from(cost), actability_id)
+    };
+    send_labor_change(out, server, player, packet, xp);
+    true
+}
+
 /// `Character.ChangeLabor(change, actabilityId)`.
+#[cfg(test)]
 pub fn change_labor(
     out: &mut Out<'_>,
     server: &GameServer,
@@ -191,78 +252,100 @@ pub fn change_labor(
     change: i16,
     actability_id: i32,
 ) {
+    let (packet, xp) =
+        apply_labor_change(server, &mut player.data(), i32::from(change), actability_id);
+    send_labor_change(out, server, player, packet, xp);
+}
+
+fn apply_labor_change(
+    server: &GameServer,
+    c: &mut Character,
+    change: i32,
+    mut actability_id: i32,
+) -> (SCCharacterLaborPowerChangedPacket, i32) {
     let mut actability_change = 0;
     let mut actability_step = 0u8;
     let mut exp_multiplier = 1f32;
-    let level;
-    {
-        let mut c = player.data();
-        level = c.unit.level;
-        if actability_id > 0 {
-            if let Some(a) = c
-                .actability
-                .actabilities
-                .iter_mut()
-                .find(|a| a.id == actability_id as u32)
-            {
-                // Get multiplier before adding points
-                exp_multiplier = actability_exp_multiplier(a.step);
-                actability_change =
-                    (f64::from(change).abs() * server.config.world.actability_rate) as i32;
-                actability_step = a.step;
-                // CharacterActability.AddPoint
-                let previous = a.point;
-                a.point += actability_change;
-                if let Some(t) = server.game_data.characters.expert_limit(a.step as usize) {
-                    if a.point > t.up_limit {
-                        a.point = t.up_limit;
-                    }
+    let level = c.unit.level;
+    let actual = c.clamped_labor_change(change);
+    if actability_id > 0 {
+        if let Some(a) = c
+            .actability
+            .actabilities
+            .iter_mut()
+            .find(|a| a.id == actability_id as u32)
+        {
+            // Get multiplier before adding points
+            exp_multiplier = actability_exp_multiplier(a.step);
+            actability_change =
+                (f64::from(actual).abs() * server.config.world.actability_rate) as i32;
+            actability_step = a.step;
+            // CharacterActability.AddPoint
+            let previous = a.point;
+            a.point += actability_change;
+            if let Some(t) = server.game_data.characters.expert_limit(a.step as usize) {
+                if a.point > t.up_limit {
+                    a.point = t.up_limit;
                 }
-                actability_change = a.point - previous;
-            } else {
-                // C#: `Actabilities[(uint)actabilityId]` throws KeyNotFoundException.
-                tracing::error!("ChangeLabor: unknown actability {actability_id}");
-                return;
             }
+            actability_change = a.point - previous;
+        } else {
+            // A missing proficiency entry cannot waive an item's fixed labor price.
+            tracing::error!("ChangeLabor: unknown actability {actability_id}");
+            actability_id = 0;
         }
     }
+    c.change_labor_power(actual);
     // Only grant xp if consuming labor
-    if change < 0 {
+    let xp = if actual < 0 {
         let mut params = HashMap::new();
-        params.insert("labor_power", f64::from(-change));
+        params.insert("labor_power", f64::from(-actual));
         params.insert("pc_level", f64::from(level));
         let xp = server
             .game_data
             .formulas
             .get_formula_by_kind(crate::data::formulas::FormulaKind::ExpByLaborPower)
             .map_or(0.0, |f| f.evaluate(&params));
-        let xp_to_add = (xp * f64::from(exp_multiplier)) as i32;
+        (xp * f64::from(exp_multiplier)) as i32
+    } else {
+        0
+    };
+    (
+        SCCharacterLaborPowerChangedPacket {
+            amount: actual,
+            action: actability_id,
+            point: actability_change,
+            step: actability_step,
+        },
+        xp,
+    )
+}
+
+fn send_labor_change(
+    out: &mut Out<'_>,
+    server: &GameServer,
+    player: &PlayerRef,
+    packet: SCCharacterLaborPowerChangedPacket,
+    xp: i32,
+) {
+    if packet.amount < 0 {
         match &mut *out {
             // Inside an `ItemTxn` (the ops lock is held): `AddExp` ends in quest events, which
             // take the non-reentrant ops lock themselves. Queue it behind the item tasks;
             // `fx::flush` applies it after the lock is released, before the labor packet below.
             Out::Queue(_, fx) => fx.push(ItemFx::Exp {
                 owner: player.character_id,
-                exp: xp_to_add,
+                exp: xp,
                 add_ability_exp: true,
             }),
             Out::Direct(_) => {
                 if let Some(h) = server.systems.economy.hooks.progression.get() {
-                    h.add_exp(server, player, xp_to_add, true);
+                    h.add_exp(server, player, xp, true);
                 }
             }
         }
     }
-    player.data().change_labor_power(change);
-    out.send(
-        player,
-        SCCharacterLaborPowerChangedPacket {
-            amount: i32::from(change),
-            action: actability_id,
-            point: actability_change,
-            step: actability_step,
-        },
-    );
+    out.send(player, packet);
 }
 
 /// `Actability.GetExpMultiplier()` (1.2 table: all 1.0).

@@ -314,18 +314,14 @@ pub fn get_attached(
     if this_mail.mail_type == mail_type::AUC_OFF_SUCCESS
         && this_mail.body.copper_coins > 0
         && take_money
+        && !inventory::try_spend_labor(&mut txn.out(), server, player, 1, ACTABILITY_COMMERCE)
     {
-        let labor = player.data().labor_power;
-        if labor < 1 {
-            inventory::send_error_message_to(
-                &mut txn.out(),
-                player,
-                error_message::NOT_ENOUGH_LABOR_POWER,
-            );
-            take_money = false;
-        } else {
-            inventory::change_labor(&mut txn.out(), server, player, -1, ACTABILITY_COMMERCE);
-        }
+        inventory::send_error_message_to(
+            &mut txn.out(),
+            player,
+            error_message::NOT_ENOUGH_LABOR_POWER,
+        );
+        take_money = false;
     }
     if this_mail.body.copper_coins > 0 && take_money {
         inventory::change_money_at(

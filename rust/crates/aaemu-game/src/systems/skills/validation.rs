@@ -177,7 +177,8 @@ pub(super) fn check_resources(
     let Some(player) = caster.as_player() else {
         return Ok(());
     };
-    if labor_cost(skill, player) > i32::from(player.data().labor_power) {
+    let cost = labor_cost(skill, player);
+    if !player.data().can_spend_labor(cost) {
         return fail("skill_need_labor_power");
     }
     check_reagents(server, &skill.template, caster)

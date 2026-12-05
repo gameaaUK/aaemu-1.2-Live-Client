@@ -54,17 +54,17 @@ impl Command for AddLabor {
                 vocation_skill_id as u32
             );
         }
-        progress::change_labor(server, &target, amount, vocation_skill_id);
+        let applied = progress::change_labor(server, &target, amount, vocation_skill_id);
         if is_other(&character, &target) {
             CommandManager::send_normal_text(
                 self,
                 out,
-                &format!("added {amount} labor to {}", name_of(&target)),
+                &format!("added {applied} labor to {}", name_of(&target)),
             );
             send_player_message(
                 &target,
                 &format!(
-                    "[GM] {} has changed your labor by {amount}",
+                    "[GM] {} has changed your labor by {applied}",
                     name_of(&character)
                 ),
             );
@@ -132,5 +132,56 @@ mod tests {
             ["|cFFFF0000The given key '999' was not present in the dictionary.|r"]
         );
         assert_eq!(gm.p.data().labor_power, 110);
+    }
+
+    #[tokio::test]
+    async fn negative_labor_command_floors_at_zero_and_reports_clamped_delta() {
+        let server = harness::server();
+        let mut gm = harness::pc(&server, 1, "Gm", 100.0, 100.0);
+        let mut bob = harness::pc(&server, 2, "Bob", 900.0, 900.0);
+        gm.p.data().labor_power = 1390;
+        gm.p.data().labor_power_unsaved = 0;
+        bob.p.data().labor_power = 10;
+        bob.p.data().labor_power_unsaved = 0;
+        gm.packets();
+        bob.packets();
+
+        // /labor -5000 from 1390 must clamp to 0 (delta -1390), never -3610.
+        harness::run(&server, &gm.p, "labor -5000").await;
+        assert_eq!(gm.p.data().labor_power, 0);
+        assert_eq!(gm.p.data().labor_power_unsaved, -1390);
+        let mut body = (-1390i32).to_le_bytes().to_vec();
+        body.extend(0i32.to_le_bytes());
+        body.extend(0i32.to_le_bytes());
+        body.push(0);
+        let labor_pkts: Vec<_> = gm
+            .packets()
+            .into_iter()
+            .filter(|(op, _)| *op == sc::SCCharacterLaborPowerChangedPacket)
+            .collect();
+        assert_eq!(
+            labor_pkts,
+            vec![(sc::SCCharacterLaborPowerChangedPacket, body)]
+        );
+
+        // A second /labor -5000 at 0 stays at 0 with 0 delta and no extra unsaved debit.
+        harness::run(&server, &gm.p, "labor -5000").await;
+        assert_eq!(gm.p.data().labor_power, 0);
+        assert_eq!(gm.p.data().labor_power_unsaved, -1390);
+        let mut zero_body = 0i32.to_le_bytes().to_vec();
+        zero_body.extend(0i32.to_le_bytes());
+        zero_body.extend(0i32.to_le_bytes());
+        zero_body.push(0);
+        assert_eq!(
+            gm.packets(),
+            vec![(sc::SCCharacterLaborPowerChangedPacket, zero_body)]
+        );
+
+        // Targeting another player also clamps at 0 and reports the applied delta.
+        let (_, out) = harness::run(&server, &gm.p, "labor Bob -5000").await;
+        assert_eq!(out, ["[labor] added -10 labor to Bob"]);
+        assert_eq!(bob.p.data().labor_power, 0);
+        assert_eq!(bob.p.data().labor_power_unsaved, -10);
+        assert_eq!(bob.chat(), ["[GM] Gm has changed your labor by -10"]);
     }
 }

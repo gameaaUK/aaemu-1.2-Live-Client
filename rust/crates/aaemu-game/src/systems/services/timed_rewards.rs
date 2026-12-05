@@ -110,9 +110,10 @@ async fn do_add_labor(
             let max_labor_to_add = (i32::from(max_labor) - i32::from(c.labor_power)).max(0);
             let add = add_labor.min(max_labor_to_add);
             if add > 0 {
-                c.change_labor_power(add as i16);
+                c.change_labor_power(add)
+            } else {
+                0
             }
-            add
         };
         if add > 0 {
             p.send(SCCharacterLaborPowerChangedPacket {
@@ -475,6 +476,38 @@ mod tests {
             910,
             "regenerated labor must be added to the spent balance"
         );
+    }
+
+    #[tokio::test]
+    async fn regeneration_packet_matches_the_applied_labor_delta() {
+        for (balance, max_labor, grant, expected) in [
+            (1998, MAX_LABOR, 10, 2),
+            (i16::MIN, i16::MAX, i32::MAX, 65_535),
+            (MAX_LABOR, MAX_LABOR, 10, 0),
+        ] {
+            let server = test_server();
+            let (mut client, p) = labor_player(&server, balance);
+            client.drain();
+            do_add_labor(&server, 1001, max_labor, p.conn.id, grant).await;
+            {
+                let c = p.data();
+                assert_eq!(c.labor_power, max_labor);
+                assert_eq!(c.labor_power_unsaved, expected);
+            }
+            let opcode = crate::opcodes::sc::SCCharacterLaborPowerChangedPacket;
+            let packets: Vec<_> = client
+                .drain()
+                .into_iter()
+                .filter(|(op, _)| *op == opcode)
+                .collect();
+            if expected == 0 {
+                assert!(packets.is_empty());
+            } else {
+                let mut body = expected.to_le_bytes().to_vec();
+                body.extend([0; 9]);
+                assert_eq!(packets, [(opcode, body)]);
+            }
+        }
     }
 
     #[tokio::test]

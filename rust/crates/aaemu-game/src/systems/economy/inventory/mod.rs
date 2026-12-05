@@ -36,13 +36,15 @@ pub use self::backpack::{
     can_replace_glider_in_backpack_slot, is_auto_equip_trade_pack, reequip_previous_glider,
     take_off_backpack, try_add_new_item, try_equip_new_backpack,
 };
-pub(crate) use self::character::item_use_zone_allowed;
+#[cfg(test)]
+pub use self::character::change_labor;
 pub use self::character::{
     actability_exp_multiplier, actability_labor_cost_multiplier, actability_time_multiplier,
-    add_money, change_game_points, change_labor, change_money, change_money_at,
-    equip_actability_refused, game_point_kind, item_use, meets_item_actability,
-    refuse_item_actability, send_error_message, send_error_message_to, subtract_money,
+    add_money, change_game_points, change_money, change_money_at, equip_actability_refused,
+    game_point_kind, item_use, meets_item_actability, refuse_item_actability, send_error_message,
+    send_error_message_to, subtract_money,
 };
+pub(crate) use self::character::{item_use_zone_allowed, try_spend_labor, LaborReservation};
 
 /// `EquipmentItemSlotType` values the two-handed checks use.
 mod gear_slot_type {
