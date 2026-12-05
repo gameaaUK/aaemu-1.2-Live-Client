@@ -249,16 +249,100 @@ pub fn base_unit_stat_with_limits(
         S::CastTimeMul => f64::from(u.cast_time_mul),
         S::MeleeAccuracy | S::RangedAccuracy | S::SpellAccuracy => 100.0,
         S::MeleeCriticalMul | S::RangedCriticalMul | S::SpellCriticalMul => 1.0,
-        S::MeleeDamageMul
-        | S::RangedDamageMul
-        | S::SpellDamageMul
-        | S::IncomingHealMul
-        | S::HealMul
-        | S::IncomingDamageMul
-        | S::IncomingMeleeDamageMul
-        | S::IncomingRangedDamageMul
-        | S::IncomingSpellDamageMul
-        | S::IncomingSiegeDamageMul => 1.0,
+        S::MeleeDamageMul => {
+            ((u.bonuses
+                .calculate_with_limits(0.0, UnitAttribute::MeleeDamageMul, now, limits)
+                + 1000.0)
+                / 1000.0) as f32 as f64
+        }
+        S::RangedDamageMul => {
+            ((u.bonuses
+                .calculate_with_limits(0.0, UnitAttribute::RangedDamageMul, now, limits)
+                + 1000.0)
+                / 1000.0) as f32 as f64
+        }
+        S::SpellDamageMul => {
+            ((u.bonuses
+                .calculate_with_limits(0.0, UnitAttribute::SpellDamageMul, now, limits)
+                + 1000.0)
+                / 1000.0) as f32 as f64
+        }
+        S::IncomingHealMul => {
+            ((u.bonuses
+                .calculate_with_limits(0.0, UnitAttribute::IncomingHealMul, now, limits)
+                + 1000.0)
+                / 1000.0) as f32 as f64
+        }
+        S::HealMul => {
+            ((u.bonuses
+                .calculate_with_limits(0.0, UnitAttribute::HealMul, now, limits)
+                + 1000.0)
+                / 1000.0) as f32 as f64
+        }
+        S::IncomingDamageMul => {
+            (1.0 + u.bonuses.calculate_with_limits(
+                0.0,
+                UnitAttribute::IncomingDamageMul,
+                now,
+                limits,
+            ) / 1000.0) as f32 as f64
+        }
+        S::IncomingMeleeDamageMul => {
+            let res = u.bonuses.calculate_with_limits(
+                u.bonuses.calculate_with_limits(
+                    0.0,
+                    UnitAttribute::IncomingMeleeDamageMul,
+                    now,
+                    limits,
+                ),
+                UnitAttribute::IncomingDamageMul,
+                now,
+                limits,
+            );
+            (1.0 + res / 1000.0) as f32 as f64
+        }
+        S::IncomingRangedDamageMul => {
+            let res = u.bonuses.calculate_with_limits(
+                u.bonuses.calculate_with_limits(
+                    0.0,
+                    UnitAttribute::IncomingRangedDamageMul,
+                    now,
+                    limits,
+                ),
+                UnitAttribute::IncomingDamageMul,
+                now,
+                limits,
+            );
+            (1.0 + res / 1000.0) as f32 as f64
+        }
+        S::IncomingSpellDamageMul => {
+            let res = u.bonuses.calculate_with_limits(
+                u.bonuses.calculate_with_limits(
+                    0.0,
+                    UnitAttribute::IncomingSpellDamageMul,
+                    now,
+                    limits,
+                ),
+                UnitAttribute::IncomingDamageMul,
+                now,
+                limits,
+            );
+            (1.0 + res / 1000.0) as f32 as f64
+        }
+        S::IncomingSiegeDamageMul => {
+            let res = u.bonuses.calculate_with_limits(
+                u.bonuses.calculate_with_limits(
+                    0.0,
+                    UnitAttribute::IncomingSiegeDamageMul,
+                    now,
+                    limits,
+                ),
+                UnitAttribute::IncomingDamageMul,
+                now,
+                limits,
+            );
+            (1.0 + res / 1000.0) as f32 as f64
+        }
         S::AggroMul => u
             .bonuses
             .calculate_with_limits(100.0, UnitAttribute::AggroMul, now, limits)

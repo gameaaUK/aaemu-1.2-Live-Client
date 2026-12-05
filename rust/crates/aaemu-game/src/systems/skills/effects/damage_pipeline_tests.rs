@@ -2458,3 +2458,123 @@ async fn buff_removal_damage_provenance_distinguishes_attempts_from_damage() {
         }
     }
 }
+
+#[tokio::test]
+async fn unarmed_weapon_slot_damage_uses_fist_scale_instead_of_zero_min() {
+    use crate::systems::npcs::npc::data::NpcTemplate;
+
+    let mut data = fixture_data();
+    data.formulas = crate::systems::vehicles::stats::tests::formulas(
+        &[
+            (1, "100000", 14, 0),
+            (2, "1000", 15, 0),
+            (3, "100", 12, 0),
+            (122, "1000000", 21, 1), // NPC MeleeDpsInc = 1_000_000 -> 1000 base
+        ],
+        &[],
+    );
+    data.systems.npcs.npc.templates.insert(
+        1,
+        NpcTemplate {
+            id: 1,
+            npc_template_id: 1,
+            npc_kind_id: 1,
+            npc_grade_id: 4,
+            ..Default::default()
+        },
+    );
+    data.items.holdables.insert(
+        0,
+        crate::data::items::Holdable {
+            id: 0,
+            damage_scale: 1,
+            max_range: 3,
+            ..Default::default()
+        },
+    );
+    let (server, mut client, player, npc) = skills::cast_validation_tests::fixture(data);
+    crate::systems::npcs::install_hooks(&server);
+    {
+        let mut p = player.data();
+        p.unit.max_hp = 50_000;
+        p.unit.hp = 50_000;
+    }
+    let mut effect = skills::tests::damage_effect(1, 0);
+    effect.weapon_slot_id = 15;
+    effect.use_fixed_damage = false;
+    effect.use_mainhand_weapon = true;
+    effect.dps_multiplier = 1.0;
+    effect.dps_inc_multiplier = 1.0;
+    effect.multiplier = 1.0;
+
+    // Sample 16 hits: with fist damage_scale = 1%, every hit must stay within [990, 1010] instead
+    // of rolling uniformly down toward 0.
+    for _ in 0..16 {
+        player.data().unit.hp = 50_000;
+        client.drain();
+        damage(
+            &server,
+            &effect,
+            &args((&npc).into(), (&player).into(), 1),
+            None,
+        );
+        let dealt = packet(&mut client, npc.obj_id, player.obj_id).0;
+        assert!(
+            (990..=1010).contains(&dealt),
+            "expected unarmed fist damage near 1000 (990..=1010), got {dealt}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn npc_damage_multiplier_buff_applies_via_base_unit_stat() {
+    use crate::systems::npcs::npc::data::NpcTemplate;
+
+    let mut data = fixture_data();
+    data.formulas = crate::systems::vehicles::stats::tests::formulas(
+        &[
+            (1, "100000", 14, 0),
+            (2, "1000", 15, 0),
+            (3, "100", 12, 0),
+            (122, "1000000", 21, 1), // NPC MeleeDpsInc = 1_000_000 -> 1000 base
+        ],
+        &[],
+    );
+    data.systems.npcs.npc.templates.insert(
+        1,
+        NpcTemplate {
+            id: 1,
+            npc_template_id: 1,
+            npc_kind_id: 1,
+            npc_grade_id: 4,
+            ..Default::default()
+        },
+    );
+    let (server, mut client, player, npc) = skills::cast_validation_tests::fixture(data);
+    crate::systems::npcs::install_hooks(&server);
+    {
+        let mut p = player.data();
+        p.unit.max_hp = 50_000;
+        p.unit.hp = 50_000;
+    }
+    // +500 per-mille MeleeDamageMul = 1.5x melee damage on the NPC (e.g. Farkrag Scorched Earth).
+    bonus(&WorldObject::from(&npc), UnitAttribute::MeleeDamageMul, 500);
+    let mut effect = skills::tests::damage_effect(1, 0);
+    effect.weapon_slot_id = -1;
+    effect.use_fixed_damage = false;
+    effect.dps_inc_multiplier = 1.0;
+    effect.multiplier = 1.0;
+
+    client.drain();
+    damage(
+        &server,
+        &effect,
+        &args((&npc).into(), (&player).into(), 1),
+        None,
+    );
+    let dealt = packet(&mut client, npc.obj_id, player.obj_id).0;
+    assert_eq!(
+        dealt, 1500,
+        "NPC +500 MeleeDamageMul should scale 1000 -> 1500"
+    );
+}

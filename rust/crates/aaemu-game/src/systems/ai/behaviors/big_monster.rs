@@ -45,10 +45,14 @@ pub(super) fn big_monster_attack_enter(c: &mut AiCtx<'_>, k: BehaviorKind) {
     let scale = template_scalars(c).attack_start_range_scale;
     // High-scale melee BigMonsters (e.g. Winters's Fire Elemental 8951 with scale 5.0, Bloody Hand
     // Soldier 10534 with scale 3.0) otherwise keep `max_weapon_range = 0` and park at `scale`
-    // metres outside Fist (skill 2) reach.
+    // metres outside Fist (skill 2) reach. Bosses whose base attack has a minimum range (e.g.
+    // Kraken 7607, base skill 13852 with min_range 10) also need `set_weapon_range` so
+    // `move_in_range` stops outside the dead zone instead of walking inside `min_range`.
     if let Some(skill) =
         ai_skills::new_skill(c, template_scalars(c).base_skill_id as u32).filter(|skill| {
-            (!boss && ranged_base_attack(&skill.template)) || (skill.id == 2 && scale > 2.0)
+            (!boss && ranged_base_attack(&skill.template))
+                || (skill.id == 2 && scale > 2.0)
+                || skill.template.min_range > 0
         })
     {
         set_weapon_range(c, k, &skill);

@@ -224,3 +224,5 @@ mod fish_movement_tests;
 mod tests;
 #[cfg(test)]
 mod walk_tests;
+#[cfg(test)]
+mod world_boss_tests;

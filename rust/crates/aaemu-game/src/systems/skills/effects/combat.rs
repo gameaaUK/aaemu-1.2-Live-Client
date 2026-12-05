@@ -609,6 +609,18 @@ pub(super) fn damage_with_aoe(
         let scaled = h.damage_scale * variable_damage * 0.01;
         min = level_min + (variable_damage - scaled);
         max = level_max + (variable_damage + scaled);
+    } else {
+        // Unarmed weapon-slot hits (e.g. skill 2 Melee Attack on unarmed bosses like Farkrag 8123
+        // with `equip_weapons_id = NULL`) use the Fist holdable (row 0, `damage_scale = 1`, or 0
+        // in minimal fixtures) instead of leaving `min = 0.0` and dropping `level_min`/`level_max`.
+        let fist_scale = server
+            .game_data
+            .items
+            .holdable(0)
+            .map_or(0.0, |h| h.damage_scale as f32);
+        let scaled = fist_scale * variable_damage * 0.01;
+        min = level_min + (variable_damage - scaled);
+        max = level_max + (variable_damage + scaled);
     }
     if e.use_percent_damage {
         // 1.2 descriptors retain whole percentages (e.g. 4754/5162: 99% current HP).

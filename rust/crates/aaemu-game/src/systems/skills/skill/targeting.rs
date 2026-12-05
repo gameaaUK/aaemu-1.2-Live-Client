@@ -31,7 +31,7 @@ fn set_initial_target(
                 .filter(|t| *t != 0)
                 .and_then(|t| server.world.object(t));
             if let Some(t) = npc_target {
-                let l = t.transform();
+                let l = world_pos(server, &Target::Obj(t));
                 p.pos.x = l.x;
                 p.pos.y = l.y;
                 p.pos.z = l.z;

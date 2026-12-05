@@ -2,7 +2,9 @@ use rand::Rng;
 
 use crate::systems::instances::encounters::registry as encounters;
 use crate::systems::npcs::npc::spawner::random_element_by_weight;
-use crate::systems::skills::types::{skill_result, SkillCastTarget, SkillCaster};
+use crate::systems::skills::types::{
+    skill_result, SkillCastTarget, SkillCaster, SkillTargetSelection,
+};
 use crate::world::{now_ms, WorldObject};
 
 use super::super::framework::{AiCtx, BehaviorKind};
@@ -144,8 +146,14 @@ pub fn use_skill(
     if target_dist > skill.template.max_range as f32 {
         return skill_result::TOO_FAR_RANGE;
     }
-    // These self-target plots project their strikes from the caster's heading.
-    let directional = encounters::is_directional_self_skill(skill.id);
+    // Self-target skills with a directional cone (e.g. Farkrag's 120° Tremor 14669/14564,
+    // Grathax's 140° Scissor Kick, Hanure's 60° Sharp Breath, Croakfiend's 30° Breath) or
+    // directional forward plots project their strikes from the caster's heading and must turn
+    // toward the target before casting.
+    let directional = encounters::is_directional_self_skill(skill.id)
+        || (skill.template.target_area_angle > 0
+            && skill.template.target_area_angle < 360
+            && (skill.template.target_area_radius > 0 || skill.template.plot_id.is_some()));
     if !ai_skills::is_self_target(&skill.template) || directional {
         if cast_path_blocked(c, &skill.template, target) {
             return skill_result::OBSTACLE;
@@ -157,16 +165,24 @@ pub fn use_skill(
     c.st(k).next_time_to_delay = delay;
     let caster = SkillCaster::Unit(c.npc.obj_id);
     let mut cast_target = if ai_skills::is_pos_target(&skill.template) {
-        let p = crate::systems::skills::geometry::world_pos(
+        let caster_pos = crate::systems::skills::geometry::world_pos(
             c.server,
             &crate::systems::skills::geometry::Target::Obj(c.obj.clone()),
         );
+        let aim = if skill.template.target_selection == SkillTargetSelection::Source as i32 {
+            caster_pos
+        } else {
+            crate::systems::skills::geometry::world_pos(
+                c.server,
+                &crate::systems::skills::geometry::Target::Obj(target.clone()),
+            )
+        };
         SkillCastTarget::Position {
             obj_id: c.npc.obj_id,
-            x: p.x,
-            y: p.y,
-            z: p.z,
-            rot: p.rot_z.to_degrees(),
+            x: aim.x,
+            y: aim.y,
+            z: aim.z,
+            rot: caster_pos.rot_z.to_degrees(),
             obj_id1: 0,
             obj_id2: 0,
         }
@@ -215,11 +231,16 @@ pub(super) fn set_weapon_range(
 ) {
     // Self-targeted utility / summon skills (e.g. Marmas's Illusion 16680 with max_range 20
     // or Summon Skeleton 16688 with max_range 50) are not weapon attacks and must not widen
-    // the NPC's melee chase stopping distance.
+    // the NPC's melee chase stopping distance. Still record `min_weapon_range` when the NPC's
+    // own base attack is a self-target skill with a minimum range (e.g. Kraken 7607's 13852,
+    // min_range 10), so `move_in_range` does not walk inside the dead zone.
     if skill.id != 2
         && skill.template.weapon_slot_for_range_id <= 0
         && ai_skills::is_self_target(&skill.template)
     {
+        if skill.id == template_scalars(c).base_skill_id as u32 && skill.template.min_range > 0 {
+            c.st(k).min_weapon_range = skill.template.min_range as f32;
+        }
         return;
     }
     let skill_range = crate::systems::skills::skill::apply_skill_modifiers(
@@ -357,6 +378,32 @@ pub(super) fn health_ratio(c: &AiCtx<'_>) -> i32 {
     (hp as f32 / max as f32 * 100.0) as i32
 }
 
+/// Weighted pick that handles all-zero `dice` weights uniformly instead of pinning to `items[0]`
+/// (24+ `AlmightyNpc` bosses such as Stena the Vile 14169, Jola 12649, and Carmila 12976 author
+/// `timeRange`-gated `aiSkillLists` with omitted `dice = 0`).
+fn pick_by_dice<'a, T>(items: &'a [T], dice: impl Fn(&T) -> i32) -> Option<&'a T> {
+    if items.is_empty() {
+        return None;
+    }
+    if items.iter().any(|item| dice(item) > 0) {
+        let positive: Vec<&T> = items.iter().filter(|item| dice(item) > 0).collect();
+        random_element_by_weight(&positive, |item| dice(item) as f32).copied()
+    } else {
+        Some(&items[rand::thread_rng().gen_range(0..items.len())])
+    }
+}
+
+fn almighty_skill_ready(c: &AiCtx<'_>, skill_id: u32, target_dist: f32) -> bool {
+    if ai_skills::on_cooldown(c, skill_id) {
+        return false;
+    }
+    let Some(tpl) = c.server.game_data.systems.skills.skill(skill_id) else {
+        return false;
+    };
+    (target_dist >= tpl.min_range as f32 && target_dist <= tpl.max_range as f32)
+        || (ai_skills::is_self_target(tpl) && tpl.max_range == 0)
+}
+
 /// `BaseCombatBehavior.RefreshSkillQueue(skillLists, aiParams)`.
 pub(super) fn refresh_skill_queue(
     c: &mut AiCtx<'_>,
@@ -370,6 +417,7 @@ pub(super) fn refresh_skill_queue(
     };
     let hr = health_ratio(c);
     let elapsed = (now_ms() - c.st(k).combat_start_time) as f64 / 1000.0;
+    let starting_used = c.st(k).starting_skill_already_used;
     let available: Vec<&AiSkillList> = lists
         .iter()
         .filter(|s| {
@@ -382,11 +430,30 @@ pub(super) fn refresh_skill_queue(
                 s.time_range_end,
             )
         })
+        .filter(|s| {
+            let has_start = !starting_used
+                && s.start_ai_skills
+                    .iter()
+                    .any(|sk| !ai_skills::on_cooldown(c, sk.skill_id));
+            let has_list_skill = s.skill_lists.iter().any(|sl| {
+                health_and_time_ok(
+                    hr,
+                    elapsed,
+                    sl.health_range_min,
+                    sl.health_range_max,
+                    sl.time_range_start,
+                    sl.time_range_end,
+                ) && sl
+                    .skills
+                    .iter()
+                    .any(|sk| almighty_skill_ready(c, sk.skill_id, target_dist))
+            });
+            has_start || has_list_skill
+        })
         .collect();
     if !available.is_empty() {
-        // select a set of skills by dice
-        if let Some(selected) = random_element_by_weight(&available, |s| s.dice as f32) {
-            let selected = *selected;
+        // select a set of skills by dice (uniform when all matching lists omit `dice`)
+        if let Some(&selected) = pick_by_dice(&available, |s| s.dice) {
             {
                 let s = c.st(k);
                 s.pipe_name = selected.pipe_name.clone();
@@ -416,30 +483,26 @@ pub(super) fn refresh_skill_queue(
                         s.health_range_max,
                         s.time_range_start,
                         s.time_range_end,
-                    )
+                    ) && s
+                        .skills
+                        .iter()
+                        .any(|sk| almighty_skill_ready(c, sk.skill_id, target_dist))
                 })
                 .collect();
-            let Some(list) = random_element_by_weight(&avail_lists, |s| s.dice as f32) else {
-                return !c.st(k).skill_queue.is_empty();
-            };
-            for skill in &list.skills {
-                if ai_skills::on_cooldown(c, skill.skill_id) {
-                    continue;
-                }
-                let Some(tpl) = c.server.game_data.systems.skills.skill(skill.skill_id) else {
-                    continue;
-                };
-                if (target_dist >= tpl.min_range as f32 && target_dist <= tpl.max_range as f32)
-                    || ai_skills::is_self_target(tpl)
-                {
-                    c.st(k).skill_queue.push_back(*skill);
+            if let Some(&list) = pick_by_dice(&avail_lists, |s| s.dice) {
+                for skill in &list.skills {
+                    if almighty_skill_ready(c, skill.skill_id, target_dist) {
+                        c.st(k).skill_queue.push_back(*skill);
+                    }
                 }
             }
         }
-        return !c.st(k).skill_queue.is_empty();
+        if !c.st(k).skill_queue.is_empty() {
+            return true;
+        }
     }
     let t = template_scalars(c);
-    if t.base_skill_id == 0 {
+    if t.base_skill_id == 0 || ai_skills::on_cooldown(c, t.base_skill_id as u32) {
         return false;
     }
     c.st(k).skill_queue.push_back(AiSkill {

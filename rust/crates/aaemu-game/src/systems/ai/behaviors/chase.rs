@@ -7,7 +7,7 @@ use super::super::framework::{AiCtx, BehaviorKind, ChasePath};
 
 use super::ledge::{chase_move, ChaseStep};
 use super::npc;
-use super::skill_use::{cast_path_blocked, MELEE_ATTACK_RANGE};
+use super::skill_use::{cast_path_blocked, is_using_skill, MELEE_ATTACK_RANGE};
 use super::support::{base_move_speed, delta_seconds, owner_pos, template_scalars};
 
 pub(super) fn geo_data_mode(c: &AiCtx<'_>) -> bool {
@@ -162,7 +162,12 @@ pub(super) fn check_pipe_name(c: &mut AiCtx<'_>, k: BehaviorKind) {
         c.obj.with_transform(|t| t.z += 15.0);
         npc::stop_movement(c.server, &c.npc);
     } else if pipe == "phase_dragon_fly_path" {
-        c.go_to_follow_path();
+        // Only leave combat for a flight path when one is actually loaded and the NPC can run it
+        // (Red Dragon 12411 spawns in main_world with no FollowPath; transitioning unconditionally
+        // cancelled its active skill and left it frozen in FollowPath dealing zero damage).
+        if c.ai.has_simulation && c.ai.path_handler.has_path_movement_data() && !is_using_skill(c) {
+            c.go_to_follow_path();
+        }
     }
 }
 
@@ -204,6 +209,25 @@ pub(super) fn move_in_range(
     }
     if t.base_skill_id == 2 && t.skills_count == 0 && range == 4.0 {
         range -= 1.0; // Fix that ID=7927, Plateau Earth Elemental can hit with a melee attack
+    }
+    let min_weapon_range = c.st(k).min_weapon_range;
+    if min_weapon_range > 0.0 {
+        // Stay safely outside the base skill's minimum range so a movement step cannot overshoot
+        // into the dead zone where every cast returns TOO_CLOSE_RANGE (e.g. Kraken 7607 with
+        // min_range 10 and attack_start_range_scale 10).
+        let base_max = c
+            .server
+            .game_data
+            .systems
+            .skills
+            .skill(t.base_skill_id as u32)
+            .map_or(0.0, |s| s.max_range as f32);
+        let margin = if base_max > min_weapon_range {
+            ((base_max - min_weapon_range) * 0.5).clamp(0.5, 2.0)
+        } else {
+            2.0
+        };
+        range = range.max(min_weapon_range + margin);
     }
     let distance_to_target = match target {
         Some(t) => npc::distance_to(c.server, &c.obj, t, true),

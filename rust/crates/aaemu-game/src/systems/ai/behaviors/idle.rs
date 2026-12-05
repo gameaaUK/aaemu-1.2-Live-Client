@@ -12,7 +12,7 @@ use super::perception::{check_aggression, check_alert};
 use super::skill_use::pick_skill_and_use_it;
 use super::support::throttle;
 use super::talk::check_for_talk;
-use super::targeting::{current_target, set_target};
+use super::targeting::{current_target, set_target, update_target};
 
 pub(super) fn hold_position_enter(c: &mut AiCtx<'_>, k: BehaviorKind) {
     npc::set_game_stance(&c.npc, GameStanceType::RELAXED);
@@ -106,7 +106,9 @@ pub(super) fn idle_tick(c: &mut AiCtx<'_>, k: BehaviorKind, delta_ms: i64) {
         pick_skill_and_use_it(c, k, SkillUseConditionKind::InIdle, &me, dist);
     }
     // Check for state transitions
-    if check_aggression(c, k) {
+    if c.npc.data().unit.skill_state.has_engaged_aggro() && update_target(c) {
+        c.go_to_combat();
+    } else if check_aggression(c, k) {
         c.go_to_combat();
     } else if check_alert(c, k) {
         c.go_to_alert();

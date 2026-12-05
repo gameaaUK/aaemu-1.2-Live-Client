@@ -472,8 +472,12 @@ impl NpcAi {
         self.add_behavior(B::Dead);
         self.add_behavior(B::Despawning);
         // Every character except Almighty (whose default is Idle) also adds Idle at the end.
+        // Idle is entered transiently after RunCommandSet, Alert, FollowPath, and ReturnState:
+        // bind OnAggroTargetChanged here too so damage landing during Idle transitions straight
+        // into combat instead of dropping the aggro event and returning to passive Roaming.
         if idle_kind != B::Idle {
             self.add_behavior(B::Idle);
+            self.add_transition(B::Idle, E::OnAggroTargetChanged, attack);
         }
     }
 
