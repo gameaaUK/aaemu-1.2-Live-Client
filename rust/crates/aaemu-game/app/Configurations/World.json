@@ -51,9 +51,9 @@
         "StackedNpcRadius": 0.5,
         "StackedNpcMinSeconds": 120,
         "StackedNpcAutoFix": true,
-        "SpawnSharedRespawnRadiusMin": 10.0,
-        "SpawnSharedRespawnRadiusMax": 40.0,
-        "SpawnClusterSkip": true,
+        "SpawnSharedRespawnRadiusMin": 5.0,
+        "SpawnSharedRespawnRadiusMax": 25.0,
+        "SpawnClusterSkip": false,
         "SpawnClusterSkipRadius": 3.0,
         "SpawnClusterSkipMaxGroups": 6,
         "AiPathCollisionCheck": true
