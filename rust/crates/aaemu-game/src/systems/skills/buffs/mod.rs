@@ -47,7 +47,7 @@ pub use self::lifecycle::{
     buff_created_packet, consume_charge, dispel_task, exit, schedule_effect, start,
 };
 pub use self::removal::{
-    finish_effect_by_skill, remove_all_effects, remove_buff, remove_buffs_by_kind,
+    finish_effect_by_skill, remove_all_buffs, remove_all_effects, remove_buff, remove_buffs_by_kind,
     remove_buffs_by_tag, remove_effect_by_skill, remove_effects_on_death, remove_stealth,
     take_resurrection_buff, trigger_remove_on, trigger_remove_on_keep_stealth,
 };
