@@ -7,7 +7,7 @@
         "MySQLProvider": {
             "Database": "aaemu_game",
             "Host": "127.0.0.1",
-            "Password": "password",
+            "Password": %db_password%,
             "Port": "3306",
             "User": "root"
         }

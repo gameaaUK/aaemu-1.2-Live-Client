@@ -106,7 +106,7 @@ fn bot_config_with(
     for (flag, key) in [
         ("login", "login"),
         ("user", "user"),
-        ("password", "password"),
+        (%db_password%, %db_password%),
         ("otp", "otp"),
         ("character", "character"),
     ] {
@@ -142,7 +142,7 @@ fn bot_config_with(
         );
     }
     obj.entry("login").or_insert("127.0.0.1:1237".into());
-    obj.entry("password").or_insert("testpass".into());
+    obj.entry(%db_password%).or_insert("testpass".into());
     if !obj.contains_key("character") {
         let user = obj
             .get("user")
@@ -310,7 +310,7 @@ async fn main() -> anyhow::Result<()> {
             }
             let login = args.get("login").unwrap_or("127.0.0.1:1237");
             let password = args
-                .get("password")
+                .get(%db_password%)
                 .map(str::to_string)
                 .or_else(|| std::env::var("AAEMU_VERIFY_PASSWORD").ok())
                 .unwrap_or_else(|| "testpass".into());
@@ -340,7 +340,7 @@ mod control_config_tests {
             flags: HashMap::from([("config".into(), "private.json".into())]),
         };
         let text = format!(
-            r#"{{"login":"127.0.0.1:1","user":"owner","character":"Owner","password":{SECRET}}}"#
+            r#"{{"login":"127.0.0.1:1","user":"owner","character":"Owner",%db_password%:{SECRET}}}"#
         );
         let error = control_config(&args, |_| Ok(text)).unwrap_err();
         for visible in [

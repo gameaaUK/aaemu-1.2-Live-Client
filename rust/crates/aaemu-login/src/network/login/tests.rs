@@ -94,7 +94,7 @@ impl Fixture {
     /// A flow whose `StartAsync` returns `Pending` (a Korea flow awaiting its challenge).
     fn pending_flow(&self) -> AuthFlow {
         self.backend
-            .set_korea_info(Some(korea_info(TEST_ACCOUNT_ID, "password")));
+            .set_korea_info(Some(korea_info(TEST_ACCOUNT_ID, %db_password%)));
         AuthFlow::Korea(Box::new(KoreaAuthFlow::new("testuser", TEST_IP)))
     }
 
@@ -273,7 +273,7 @@ async fn start_pending(f: &mut Fixture) -> Vec<u32> {
 async fn continue_auth_async_matching_flow_success_sends_auth_packets() {
     let mut f = fixture();
     let hc = start_pending(&mut f).await;
-    let key = korea_info(TEST_ACCOUNT_ID, "password").challenge_key_hash;
+    let key = korea_info(TEST_ACCOUNT_ID, %db_password%).challenge_key_hash;
     let ch: [u32; 8] = crate::services::korea::compute_response(&key, &hc)
         .try_into()
         .unwrap();
@@ -798,7 +798,7 @@ async fn ca_pc_cert_number_handler_execute_null_cert_number_calls_continue_auth_
 async fn ca_request_auth_handler_execute_creates_flow_and_calls_authenticate_async() {
     let mut f = fixture();
     f.backend
-        .set_korea_info(Some(korea_info(TEST_ACCOUNT_ID, "password")));
+        .set_korea_info(Some(korea_info(TEST_ACCOUNT_ID, %db_password%)));
     let packet = C2lPacket::RequestAuth(CaRequestAuth {
         account: "testuser".into(),
         ..Default::default()

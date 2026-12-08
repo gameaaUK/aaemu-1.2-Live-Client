@@ -675,7 +675,7 @@ mod tests {
             json!({}),
             json!({"code":"x","pid":0}),
             json!({"code":"x","target":"bad"}),
-            json!({"code":"x","password":"secret"}),
+            json!({"code":"x",%db_password%:"secret"}),
         ] {
             assert_eq!(
                 run(&[init(), ready(), call(args)])[1]["error"]["code"],
@@ -759,7 +759,7 @@ mod tests {
         assert!(validate(&launch["inputSchema"], &json!({"password_file":""})).is_err());
         assert!(validate(
             &launch["inputSchema"],
-            &json!({"password":"never accept plaintext"})
+            &json!({%db_password%:"never accept plaintext"})
         )
         .is_err());
     }

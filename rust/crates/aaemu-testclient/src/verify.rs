@@ -278,7 +278,7 @@ fn bot_config(login: &str, password: &str, user: &str, fresh: bool) -> anyhow::R
     Ok(serde_json::from_value(serde_json::json!({
         "login": login,
         "user": user,
-        "password": password,
+        %db_password%: password,
         "character": if fresh { fresh_character_name() } else { user.into() },
         "create_new_character": fresh,
     }))?)

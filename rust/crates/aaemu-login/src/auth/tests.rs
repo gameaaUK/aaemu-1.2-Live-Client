@@ -123,7 +123,7 @@ fn count_challenge2(client: &RecordingClient) -> usize {
 async fn start_async_with_valid_korea_hash_sends_challenge2_and_returns_pending() {
     let f = fixture(None);
     f.backend
-        .set_korea_info(Some(make_korea_auth_info(AccountId(42), "password")));
+        .set_korea_info(Some(make_korea_auth_info(AccountId(42), %db_password%)));
     let mut flow = create_flow("testuser");
 
     let result = flow.start(&f.server, &f.client).await.unwrap();
@@ -192,7 +192,7 @@ async fn continue2_async_correct_response_returns_success() {
 async fn continue2_async_wrong_response_returns_denied() {
     let f = fixture(None);
     f.backend
-        .set_korea_info(Some(make_korea_auth_info(AccountId(100), "password")));
+        .set_korea_info(Some(make_korea_auth_info(AccountId(100), %db_password%)));
     let mut flow = create_flow("testuser");
     flow.start(&f.server, &f.client).await.unwrap();
 
@@ -228,7 +228,7 @@ async fn continue2_async_when_not_awaiting_challenge_response_returns_denied() {
 #[tokio::test]
 async fn continue2_async_banned_account_returns_denied() {
     let f = fixture(None);
-    let info = make_korea_auth_info(AccountId(200), "password");
+    let info = make_korea_auth_info(AccountId(200), %db_password%);
     f.backend.set_korea_info(Some(info.clone()));
     f.backend.set_ban(true, LoginDeniedReason::BAD_ACCOUNT);
     let mut flow = create_flow("testuser");
@@ -503,7 +503,7 @@ async fn password_start_async_banned_account_returns_denied_with_ban_reason() {
     let reason = LoginDeniedReason::TRY_TRADE_CASH_TEMPORAL;
     f.backend
         .set_login(LoginBehavior::Result(LoginResult::denied(reason)));
-    let mut flow = password_flow("banneduser", "password");
+    let mut flow = password_flow("banneduser", %db_password%);
 
     let result = flow.start(&f.server, &f.client).await.unwrap();
 

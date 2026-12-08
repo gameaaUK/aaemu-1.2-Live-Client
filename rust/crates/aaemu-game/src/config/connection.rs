@@ -111,7 +111,7 @@ pub struct MySqlConnectionSettings {
     pub port: u16,
     #[serde(rename = "user")]
     pub user: String,
-    #[serde(rename = "password")]
+    #[serde(rename = %db_password%)]
     pub password: String,
     #[serde(rename = "database")]
     pub database: String,

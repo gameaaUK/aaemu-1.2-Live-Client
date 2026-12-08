@@ -182,7 +182,7 @@ impl LoginController {
             return Ok(Self::bad_password());
         };
 
-        // C#: reader.GetString("password") throws on NULL.
+        // C#: reader.GetString(%db_password%) throws on NULL.
         let stored_password = stored_password.context("users.password is NULL")?;
         let verification = self.verify_password(stored_password, password).await?;
         if verification == PasswordVerificationResult::Failed {

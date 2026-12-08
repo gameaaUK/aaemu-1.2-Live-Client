@@ -154,7 +154,7 @@ impl CaRequestAuthTrion {
                 })
         };
         let username = element_value("username");
-        let password = element_value("password");
+        let password = element_value(%db_password%);
         match (username, password) {
             (Some(u), Some(pw)) if !u.trim().is_empty() && !pw.trim().is_empty() => {
                 p.username = Some(u);

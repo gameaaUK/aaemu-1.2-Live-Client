@@ -45,7 +45,7 @@ pub fn parse_connection_string(cs: &str) -> anyhow::Result<MySqlConnectOptions> 
             "user id" | "uid" | "username" | "user name" | "user" | "userid" => {
                 opts = opts.username(v)
             }
-            "password" | "pwd" => opts = opts.password(v),
+            %db_password% | "pwd" => opts = opts.password(v),
             "database" | "initial catalog" => opts = opts.database(v),
             _ => {} // pooling/timeouts/etc. are configured on the pool
         }

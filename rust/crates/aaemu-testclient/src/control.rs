@@ -1471,7 +1471,7 @@ mod tests {
         for (expired_flight, eof) in [(false, false), (true, false), (false, true)] {
             let rec = live_recorder();
             let cfg = serde_json::from_value(json!({"login":"127.0.0.1:1","user":"fixture",
-                "password":"fixture-only","character":"Owner"}))
+                %db_password%:"fixture-only","character":"Owner"}))
             .unwrap();
             // No sockets: any attempted rawcs would produce a session error. Leaving
             // the request queued proves serve stops before parsing or executing it.
@@ -1572,7 +1572,7 @@ mod tests {
             })
         });
         let cfg: BotConfig = serde_json::from_value(json!({"login":"127.0.0.1:1","user":"fixture",
-            "password":"fixture-only","character":"Owner"}))
+            %db_password%:"fixture-only","character":"Owner"}))
         .unwrap();
         let started = Instant::now();
         let mut controller = Controller {
