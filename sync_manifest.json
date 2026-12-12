@@ -1,19 +1,19 @@
 {
  "repo": "gameaaUK/aaemu-1.2-Live-Client",
  "branch": "main",
- "generated": "2026-12-12T11:43:44+00:00",
+ "generated": "2026-12-12T12:41:03+00:00",
  "patch": "patch_2",
  "files": [
   {
    "path": ".gitattributes",
-   "sha256": "fdbcd6f4186b0d3d510663387d0533b6c945c59b22ec98eb6aa22ad81857f230",
-   "size": 119,
+   "sha256": "e9a6c2da273399f263ccfb2613f95e05244300522ed709f6b7459e2d47dfebf0",
+   "size": 275,
    "lfs": false
   },
   {
    "path": ".gitignore",
-   "sha256": "145b38fa8325bf98904ce1deaece63271aa32d3fe8016f15f388edbf6485b1f2",
-   "size": 198,
+   "sha256": "fd4b59090654d4d6cf4fd2ebafe1bc30ac5fc0ef479fcff88e9182c3abf7886a",
+   "size": 320,
    "lfs": false
   },
   {
@@ -36,8 +36,8 @@
   },
   {
    "path": "AAEmu.Launcher/AAEmu.Launcher.exe",
-   "sha256": "d27389b12dbef474d19d21e1ccc7510ec7ed5db587e9fed8c886dd7575ee9ab4",
-   "size": 3706880,
+   "sha256": "9bf1378b64b41de6f91a10efbf8247bafe83545614121b6d1ad620eed0fd7fcb",
+   "size": 3707392,
    "lfs": false
   },
   {
@@ -210,8 +210,8 @@
   },
   {
    "path": "CHANGES.txt",
-   "sha256": "95ea40888aaef881061109090a8336976a47e1485c01e016f15dd8f42ddda5a6",
-   "size": 3104,
+   "sha256": "fb9689819f6ebf1f2047a5b62c61e070f2d9589a3d92c4af40a889adee2d8753",
+   "size": 3541,
    "lfs": false
   },
   {
@@ -960,13 +960,6 @@
    "lfs": false
   },
   {
-   "path": "game_pak",
-   "sha256": "1657fe111e86a369da4ece6d23b89ace38bda7c586f38e67b287456182e68af3",
-   "size": 24963341824,
-   "lfs": true,
-   "lfsOid": "1657fe111e86a369da4ece6d23b89ace38bda7c586f38e67b287456182e68af3"
-  },
-  {
    "path": "history.txt",
    "sha256": "fd643f7e9074fe50caa9561482be105bc041c8969f4abb4d112b6aa837eb6477",
    "size": 17,
@@ -974,9 +967,77 @@
   },
   {
    "path": "tools/make_sync_manifest.py",
-   "sha256": "23b36b8c89e7fed44b6970f5a4d2b0df77336a51a637705101520493ec84f07c",
-   "size": 3246,
+   "sha256": "ee84ac94f7b47ab40c25e2564096ea917404cb3724914f46f5f8cf1a8153b08a",
+   "size": 4958,
    "lfs": false
+  },
+  {
+   "path": "game_pak",
+   "sha256": "1657fe111e86a369da4ece6d23b89ace38bda7c586f38e67b287456182e68af3",
+   "size": 24963341824,
+   "lfs": true,
+   "chunks": [
+    {
+     "path": "chunks/game_pak.000",
+     "lfsOid": "52b34e48c1d0da5e0e9b3b35d0914dad6c7944dd3bfb7675e13c8ae59391ea0f",
+     "size": 2147483648
+    },
+    {
+     "path": "chunks/game_pak.001",
+     "lfsOid": "0763278fb801873342257f3c5d7dd9701a9b740990e5adf299101fac9957b932",
+     "size": 2147483648
+    },
+    {
+     "path": "chunks/game_pak.002",
+     "lfsOid": "d9f34fd5fd03aea8d0309c55cc09e6f0023e19e222ce34444ad8b71e03a8e06e",
+     "size": 2147483648
+    },
+    {
+     "path": "chunks/game_pak.003",
+     "lfsOid": "2a2c041a5973d5b9a673a6c66c78adaaa35806dce82e2d517678f85dc9981a33",
+     "size": 2147483648
+    },
+    {
+     "path": "chunks/game_pak.004",
+     "lfsOid": "72542fe5bfbf9c73a3c8afef1be83cac6af3ebff00d9bdc74fdcf18eb21deed3",
+     "size": 2147483648
+    },
+    {
+     "path": "chunks/game_pak.005",
+     "lfsOid": "e73141b08dff19dc6b3d073bb424cf0a1ba48ed37c4410b1c23c38de12ba7db8",
+     "size": 2147483648
+    },
+    {
+     "path": "chunks/game_pak.006",
+     "lfsOid": "601ad1501b8692e93ad9997b0bb59d6c25a66a39d583b8660589490b1f537ea1",
+     "size": 2147483648
+    },
+    {
+     "path": "chunks/game_pak.007",
+     "lfsOid": "2a0467ef9f0eb2573da80cd04b8fceb41b8c339e84a438aa0f7dcaae59d4abd6",
+     "size": 2147483648
+    },
+    {
+     "path": "chunks/game_pak.008",
+     "lfsOid": "173d183f17b4b073826bf21531035ee5be70e08c3fc0c5095714e9090bf59bfa",
+     "size": 2147483648
+    },
+    {
+     "path": "chunks/game_pak.009",
+     "lfsOid": "32271f5c18b1b74b2cf63b220f78cf3e6409da5412e27b584887998cf17121d9",
+     "size": 2147483648
+    },
+    {
+     "path": "chunks/game_pak.010",
+     "lfsOid": "f1e6bb76897f66a19716581e40316ab6218d1c1bf8d6281529abbb4921e58290",
+     "size": 2147483648
+    },
+    {
+     "path": "chunks/game_pak.011",
+     "lfsOid": "f24f2f6566d6be3b4cb8bb135e931c390c3fc6e6df00ea26b014408988d1b3d2",
+     "size": 1341021696
+    }
+   ]
   }
  ]
 }
