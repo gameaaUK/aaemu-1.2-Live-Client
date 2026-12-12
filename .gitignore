@@ -9,3 +9,6 @@ state/
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# standalone pak: stored as chunks/ (LFS 2GiB object cap); reconstitute with: cat chunks/game_pak.* > game_pak
+/game_pak

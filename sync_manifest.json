@@ -1,0 +1,982 @@
+{
+ "repo": "gameaaUK/aaemu-1.2-Live-Client",
+ "branch": "main",
+ "generated": "2026-12-12T11:43:44+00:00",
+ "patch": "patch_2",
+ "files": [
+  {
+   "path": ".gitattributes",
+   "sha256": "fdbcd6f4186b0d3d510663387d0533b6c945c59b22ec98eb6aa22ad81857f230",
+   "size": 119,
+   "lfs": false
+  },
+  {
+   "path": ".gitignore",
+   "sha256": "145b38fa8325bf98904ce1deaece63271aa32d3fe8016f15f388edbf6485b1f2",
+   "size": 198,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/AAEmu.Common.Launcher.dll",
+   "sha256": "cacf32142cc16e08e6e4a3a7c264966f30f09074d37dcda1e6b5ba0b098063df",
+   "size": 26112,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/AAEmu.Common.Launcher.pdb",
+   "sha256": "7dff336775f44e290c33abe7088a8fc592946dc48d8d19fcd707069134fc4d4c",
+   "size": 85504,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/AAEmu.Launcher.application",
+   "sha256": "696d08576171473568db23d2b8f0ac94e95abf3f0288cf9de3c52f57cd4fd561",
+   "size": 1988,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/AAEmu.Launcher.exe",
+   "sha256": "d27389b12dbef474d19d21e1ccc7510ec7ed5db587e9fed8c886dd7575ee9ab4",
+   "size": 3706880,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/AAEmu.Launcher.exe.classic-backup",
+   "sha256": "60ff07c30548afe61f6d573451ff142c3324dfe7e2f64616feb33ada846c0db1",
+   "size": 3094016,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/AAEmu.Launcher.exe.config",
+   "sha256": "8e8f868c283b165b0ccf0da8c85458d10d785bc872007be2ee33cb756a741ceb",
+   "size": 565,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/AAEmu.Launcher.exe.manifest",
+   "sha256": "f96e695c4e7fa9ef5bef90ac5194d1fb8c448298ab2b2bc49f3049cc9dba2ea9",
+   "size": 11443,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/AAEmu.Launcher.pdb",
+   "sha256": "87f0ea1bdd4f46ba586adec902c2d27ab168f706e9e6286b3551704d0e0e637e",
+   "size": 230912,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/AAPacker.dll",
+   "sha256": "9c66dabf25540a06a4ed1023d6d28121655d32d9f62ea9988621caac542d1f03",
+   "size": 35328,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/AAPacker.xml",
+   "sha256": "c767a56181561fc8d0a67ba7d871d06600007869d722520dc558a6f9c871d77a",
+   "size": 37061,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/Newtonsoft.Json.dll",
+   "sha256": "e1e27af7b07eeedf5ce71a9255f0422816a6fc5849a483c6714e1b472044fa9d",
+   "size": 711952,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/Newtonsoft.Json.xml",
+   "sha256": "79ee87d4ede8783461de05b93379d576f6e8575d4ab49359f15897a854b643c4",
+   "size": 713541,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/System.Buffers.dll",
+   "sha256": "accccfbe45d9f08ffeed9916e37b33e98c65be012cfff6e7fa7b67210ce1fefb",
+   "size": 20856,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/System.Buffers.xml",
+   "sha256": "2ec7fb12e11f9831e40524427f6d88a3c9ffdd56ccfa81d373467b75b479a578",
+   "size": 3481,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/System.Collections.Immutable.dll",
+   "sha256": "d5ec0837bb176abf13dcd52c658c4e84c5264f67065b9c19679b6643f7d21564",
+   "size": 252696,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/System.Collections.Immutable.xml",
+   "sha256": "9a6a67adcea57de70e10d1c30b4772a4388f86fbd4e7162b89ef433b50af7b93",
+   "size": 532144,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/System.Memory.dll",
+   "sha256": "bf3fb84664f4097f1a8a9bc71a51dcf8cf1a905d4080a4d290da1730866e856f",
+   "size": 142240,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/System.Memory.xml",
+   "sha256": "d5714c96607eb1a9d0f90f57ca194d8a9c3ede0656a1d1f461e78b209f054813",
+   "size": 13950,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/System.Numerics.Vectors.dll",
+   "sha256": "1d3ef8698281e7cf7371d1554afef5872b39f96c26da772210a33da041ba1183",
+   "size": 115856,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/System.Numerics.Vectors.xml",
+   "sha256": "ae2c3de9ad57d7091d9f44dcdee3f88eccf2ba7cb43adc9bb24769154a532dc7",
+   "size": 183484,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/System.Reflection.Metadata.dll",
+   "sha256": "f79ea5e38af769cbde5d7f5e873564708941a148bb461472019e10373ea4c780",
+   "size": 487696,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/System.Reflection.Metadata.xml",
+   "sha256": "83f48cc8d2eec819c8ef4e12ad7e5bda51c1f965d17a864148627250c8687554",
+   "size": 654915,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/System.Runtime.CompilerServices.Unsafe.dll",
+   "sha256": "37768488e8ef45729bc7d9a2677633c6450042975bb96516e186da6cb9cd0dcf",
+   "size": 18024,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/System.Runtime.CompilerServices.Unsafe.xml",
+   "sha256": "39c2d4a63a186d423e9c866f4d3e9a6acba0103398f20baf8b92a38744894215",
+   "size": 20529,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/documents.folders",
+   "sha256": "2b6afd572e26d534b698c7e6b643f3194367d20173e4405b02f7adc3f528d5af",
+   "size": 60,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/lng/de.lng",
+   "sha256": "4a7467bc4dcfdd502ab481f38b3dc55356cf3343898399baaaf71e3e91d5f460",
+   "size": 5674,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/lng/en_us.lng",
+   "sha256": "3d498aa754afccbb0d699dcdf65a1f10d142b41f5068634578846f13724e8539",
+   "size": 4882,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/lng/fr.lng",
+   "sha256": "d471239baaa676a31804bab3e9c03a5dc96420678a1198d5e5eadddf678ccde9",
+   "size": 5909,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/lng/ru.lng",
+   "sha256": "8acefe69c65f4708f903d7cacbd31b8fef43b97b1f502d0d32a1902686073c7e",
+   "size": 7674,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/lng/se_sv.lng",
+   "sha256": "3a2cf2f9fc5fd54e2d96d5be8d7681873b630053c48c7a4d9fb35cf848df52ea",
+   "size": 5168,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/lng/zh_cn.lng",
+   "sha256": "9b5fc9a0495593a1ad692644a94cb72f0d6ef741dd611d65d3b30db70fad76a6",
+   "size": 4744,
+   "lfs": false
+  },
+  {
+   "path": "AAEmu.Launcher/lng/zh_tw.lng",
+   "sha256": "7aa6ad71978e4784cb3b506de90c0ee15112f7460de250935052ec4ed954f0c3",
+   "size": 4753,
+   "lfs": false
+  },
+  {
+   "path": "CHANGES.txt",
+   "sha256": "95ea40888aaef881061109090a8336976a47e1485c01e016f15dd8f42ddda5a6",
+   "size": 3104,
+   "lfs": false
+  },
+  {
+   "path": "GameIcon.ico",
+   "sha256": "c07ecde5eb7893cd6b1025e80f26a82cc7e0f3bed683388ba2700467f63fcea3",
+   "size": 372526,
+   "lfs": false
+  },
+  {
+   "path": "OFFICIAL.md",
+   "sha256": "d53a780c37a79ef175ba36ba523e9794234cbb62aa0d745018af60476caa6eb9",
+   "size": 556,
+   "lfs": false
+  },
+  {
+   "path": "README.md",
+   "sha256": "8da7fce7850ed502ab95d60881167ca39f7e460745dcd27443cc62e5fcee4ba4",
+   "size": 3151,
+   "lfs": false
+  },
+  {
+   "path": "bin32/archeage.exe",
+   "sha256": "a6fbd9ff58bf749fd995489f34acb01e1bc84d4d5a533721b0c017562766fc2a",
+   "size": 4059144,
+   "lfs": false
+  },
+  {
+   "path": "bin32/atimgpud.dll",
+   "sha256": "312fe5b419fb3b714cb69bfac4098b790db186be4815a15ee3fd0b6b87942259",
+   "size": 40960,
+   "lfs": false
+  },
+  {
+   "path": "bin32/avcodec-52.dll",
+   "sha256": "6fbcace04aabd6cc3b9dd699e9758f175d83ebf0508ba82b303997036b142435",
+   "size": 1823304,
+   "lfs": false
+  },
+  {
+   "path": "bin32/avformat-52.dll",
+   "sha256": "c78672a615abce6fa1a31aed5facc9bc63443829e787262bc681f632a7325b10",
+   "size": 194632,
+   "lfs": false
+  },
+  {
+   "path": "bin32/avutil-50.dll",
+   "sha256": "d10cb0f43619d6d74477ddd33cff4c3f57378150e61adf721165fbbd329d2cfd",
+   "size": 102472,
+   "lfs": false
+  },
+  {
+   "path": "bin32/awesomium.dll",
+   "sha256": "c1b1a0df6d52aac95d4ba3172f0f96b48f8b748c5d92d0ff3021b369c07223c5",
+   "size": 21321728,
+   "lfs": false
+  },
+  {
+   "path": "bin32/awesomiumprocess.exe",
+   "sha256": "96033ee0a0fc02bbcdd8fcadbe24eaac2a581fc810cea222e244041e833dfedf",
+   "size": 448000,
+   "lfs": false
+  },
+  {
+   "path": "bin32/backups/crysystem.dll.20261117T124257Z.bak",
+   "sha256": "04b994394c24d2c31033ff196003d71913a20ecf7c7c2443520ac158c7798f23",
+   "size": 1355264,
+   "lfs": false
+  },
+  {
+   "path": "bin32/bdvid32.dll",
+   "sha256": "cbd9c486d3fef9b96fed935d0641db5de78d97a3eb17a90cfc3dd62dded49989",
+   "size": 7610352,
+   "lfs": false
+  },
+  {
+   "path": "bin32/chrome.dll",
+   "sha256": "7199969f20f128d6d4d703bed0806f77f475bcc4a76932225efbc11ba35b753b",
+   "size": 22417408,
+   "lfs": false
+  },
+  {
+   "path": "bin32/compressati2.dll",
+   "sha256": "d64ec5254c57119b406d08c6f8f5c9c165c8fe77a5e78b099877bdb5c4af36e9",
+   "size": 73728,
+   "lfs": false
+  },
+  {
+   "path": "bin32/cry3dengine.dll",
+   "sha256": "34d6b73690d1a9d8d0ea0f5eb743fd0624107cfda28c1302826b19a3bc9546de",
+   "size": 2876416,
+   "lfs": false
+  },
+  {
+   "path": "bin32/cryaction.dll",
+   "sha256": "1c0ca9a7f7aab883029b64adb6af4bdc76043fe2cf173f7fc9b0d1d7f62b0399",
+   "size": 5345280,
+   "lfs": false
+  },
+  {
+   "path": "bin32/cryaisystem.dll",
+   "sha256": "856fc8789f0a7ec63ff173d2609b6b4ec02340820a3d8e2dc25cc3a13946ffc3",
+   "size": 2084864,
+   "lfs": false
+  },
+  {
+   "path": "bin32/cryanimation.dll",
+   "sha256": "c630e58a62e36b33fd4dedad8917aad000474bf35d7054d9a2bbe00fb057ca6f",
+   "size": 1846784,
+   "lfs": false
+  },
+  {
+   "path": "bin32/cryentitysystem.dll",
+   "sha256": "d1f0623a45c491888b9a2f3de54270d142d17afe2a63dd4c4ae95a3ea2a7377e",
+   "size": 944640,
+   "lfs": false
+  },
+  {
+   "path": "bin32/cryfont.dll",
+   "sha256": "6b47e9d9fffc7f25bab1cd42875969133cc49a8fd1cc5bdb70fc4a048f78686a",
+   "size": 271360,
+   "lfs": false
+  },
+  {
+   "path": "bin32/crygame.dll",
+   "sha256": "92b392a897dd0636e9a0a890a249320be42efcbfba5f9a59ac1aa2581b73588a",
+   "size": 2453504,
+   "lfs": false
+  },
+  {
+   "path": "bin32/cryinput.dll",
+   "sha256": "b767226360e9c3af6567621f676de3d15d3e958e145fd54b8f03918f6b8bbd80",
+   "size": 62976,
+   "lfs": false
+  },
+  {
+   "path": "bin32/crymovie.dll",
+   "sha256": "cc38d0353836c16b19d04933737fccc5a92a87dd1c98dc031cc5d6267cdac90c",
+   "size": 358912,
+   "lfs": false
+  },
+  {
+   "path": "bin32/crynetwork.dll",
+   "sha256": "2e98d25290dd86bffeb48699ec84a9c8d219494ca47ed3fa264f508bf63f0438",
+   "size": 5900800,
+   "lfs": false
+  },
+  {
+   "path": "bin32/cryphysics.dll",
+   "sha256": "f9c52c405c60c3bb8da9ebf9a45c34bae8149c9e0b31a7e9260f2eb11822f6e2",
+   "size": 6185984,
+   "lfs": false
+  },
+  {
+   "path": "bin32/cryrenderd3d10.dll",
+   "sha256": "ebf051bba5d349a6b3bf6d4eb676908115b73bb22d35d5a0cc917c325426589d",
+   "size": 3918336,
+   "lfs": false
+  },
+  {
+   "path": "bin32/cryrenderd3d9.dll",
+   "sha256": "d09ae4561edc447b7a3b3e9ad0c6cd32e2abb5f4a7b5c654c24b9181c3cabdee",
+   "size": 3433472,
+   "lfs": false
+  },
+  {
+   "path": "bin32/cryrendernull.dll",
+   "sha256": "0265c8fba00e16072abfe38e240a2c637408d5f72e011f75521aadf41af05a31",
+   "size": 1124352,
+   "lfs": false
+  },
+  {
+   "path": "bin32/cryscriptsystem.dll",
+   "sha256": "75ad3b0e7b483b12a113fd6cb28bcab785259f28bca145cb3f28e0fa8e72f162",
+   "size": 616960,
+   "lfs": false
+  },
+  {
+   "path": "bin32/crysoundsystem.dll",
+   "sha256": "4b851d049604b03cba2d016367aac602664b1ec5bf4ce834bf1aa5c490058bf6",
+   "size": 846848,
+   "lfs": false
+  },
+  {
+   "path": "bin32/crysystem.dll",
+   "sha256": "8475a26360af9521441b2116f28eaab5f1281b8aa290523216b1e14ab20eb6b4",
+   "size": 1355264,
+   "lfs": false
+  },
+  {
+   "path": "bin32/crysystem.dll.20261121T151137Z.bak",
+   "sha256": "04b994394c24d2c31033ff196003d71913a20ecf7c7c2443520ac158c7798f23",
+   "size": 1355264,
+   "lfs": false
+  },
+  {
+   "path": "bin32/dbghelp.dll",
+   "sha256": "c06430b8cb025be506be50a756488e1bcc3827c4f45158d93e4e3eeb98ce1e4f",
+   "size": 1213200,
+   "lfs": false
+  },
+  {
+   "path": "bin32/debug.log",
+   "sha256": "048edd3e03c6eea8e14287ca2decd4e2611a0349d9914902d8c09190a74c6a38",
+   "size": 134,
+   "lfs": false
+  },
+  {
+   "path": "bin32/dictionaries/en-us-1-2.bdic",
+   "sha256": "fdd6562469eb1c3b1fe6f9c02d878dfef5232e562c6e8a6bfce8839134e1ace5",
+   "size": 548874,
+   "lfs": false
+  },
+  {
+   "path": "bin32/fmod_event.dll",
+   "sha256": "6b62b948263b5fed5c36442cee0b8671a619393f569e1144ae70fd1cf22c6fc2",
+   "size": 417792,
+   "lfs": false
+  },
+  {
+   "path": "bin32/fmod_event_net.dll",
+   "sha256": "d91f6145e95f6d61e4f6f6f565c0fc28851a3166f5558d93e4df4a640e83bb62",
+   "size": 820224,
+   "lfs": false
+  },
+  {
+   "path": "bin32/fmod_event_netl.dll",
+   "sha256": "bb9b7495025e8f3b531ffbd6d7ba6c18fd29383eb78993aaf5a29ea41a7abac3",
+   "size": 482816,
+   "lfs": false
+  },
+  {
+   "path": "bin32/fmod_event_nett.dll",
+   "sha256": "26fbe2d006ac242a47b1162783b0d054a96c872c2b4cb5e37ec1f73a10cfa96c",
+   "size": 482816,
+   "lfs": false
+  },
+  {
+   "path": "bin32/fmod_eventl.dll",
+   "sha256": "2582e9c58408e8157eb0bdc28b4c787bd15ccde5b8794c0ec529ff102b94db77",
+   "size": 438784,
+   "lfs": false
+  },
+  {
+   "path": "bin32/fmod_eventt.dll",
+   "sha256": "17a8e8734315c4c69c93110804dd9e9c3f9632e80fdd84b8bf904f99dc16a762",
+   "size": 438784,
+   "lfs": false
+  },
+  {
+   "path": "bin32/fmodex.dll",
+   "sha256": "a2c824dc6aaf7bfdd5ba0af2fc3dfd39805a3b20a846d5fa97292ce1e3e36392",
+   "size": 1256448,
+   "lfs": false
+  },
+  {
+   "path": "bin32/fmodexl.dll",
+   "sha256": "e6bbc885fbcb384cb89f4e0d2d7a4e9e5fe7a86f70a7b90ed06fc35157fd21d6",
+   "size": 1302528,
+   "lfs": false
+  },
+  {
+   "path": "bin32/fmodext.dll",
+   "sha256": "3f835fe9b10315e5e2b6d696414cb4720fd419c7e8603c0f7ee3fc32cbc5a73b",
+   "size": 1303552,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/3n.mhe",
+   "sha256": "eaf93c3bda92a296ec3e44fdb7064bb6c4b213a37eed3649b2b10cce7fcaa2ab",
+   "size": 624841,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/ahnrpt.exe",
+   "sha256": "cc9166c11c0fec1165e15540ba643aeef13d5142fb0e3dcfc612b6dffdf6ccf3",
+   "size": 1782840,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/ahnrpt.ini",
+   "sha256": "d04a0e133c00d2824556771dcdf5ff6ab463e7a58535a36d8344d07d269a128a",
+   "size": 290,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/ahnupctl.dll",
+   "sha256": "a67f92e4617c06907e08d4d38c1ec18e5bb66a55bfd301172d558d508c666af5",
+   "size": 166632,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/ahnupgs.dll",
+   "sha256": "8e0a9e6338521c30cf05d6541b1007445e05543d86aa233455125242493cb498",
+   "size": 192336,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/0asc.scd",
+   "sha256": "9a8e933c23fe539dcfa9a6cbebbabb5f91166aab05ad12364db5839740f85388",
+   "size": 14976,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/0sccure.scd",
+   "sha256": "819569e075c7cbdf18701eef478a797da977927441c6e3c234379314bfd62ec7",
+   "size": 147355,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/0sgame.scd",
+   "sha256": "fb8d33d291c0393e17c9e49dcd0646d7577dd5147340441f8fe8bd15bc4deb79",
+   "size": 1648568,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/0spe3f.scd",
+   "sha256": "293b19367fbde42795ee00e6624063c5cffd1cab1d0a38d488632f0beec743a8",
+   "size": 332296,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/asc_com.dll",
+   "sha256": "6f9dafddee8a885b8f309eee430fb3d65482c3a569546f77efc6b19d099e20e2",
+   "size": 159656,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/asc_dh.dll",
+   "sha256": "5a6c7272b26055d08a0bc6508ddd9d1d9799a56e6a13115de8208211d684911b",
+   "size": 184232,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/asc_fse.dll",
+   "sha256": "fef5086b2e7e8390eb6ab7eef4161e41b33b7e262a3fea149edf52d157a68941",
+   "size": 32680,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/asc_intg.dll",
+   "sha256": "1425984d97591ee0b5d5c449f64c3cfe5d0c3badcb0aaacb564ed7d7940eca93",
+   "size": 77744,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/asc_mmgr.dll",
+   "sha256": "854242bb868bf3228fcd5f06306c3f1fdb2bf18ddc13bc57d5056db5b603878c",
+   "size": 126896,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/asc_unp.dll",
+   "sha256": "afb8ab49b6e675dd90be930c0fa525418da3ee2dd72ef807001037c740cad912",
+   "size": 397224,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/fse_base.dll",
+   "sha256": "e0e032e093536e85d9b1d78fe232e15a2d38d7dcd5dc8ce2473d6924a4be6858",
+   "size": 56824,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/fse_fact.dll",
+   "sha256": "62fb4c36695d7645aefd446415c28aba06a755302dbf4fa017d1f15369fe45db",
+   "size": 36784,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/fse_pe.dll",
+   "sha256": "2a5a073a328ffac018321fea5f33d1534c4070f492b7d5380534de935b1cc6b7",
+   "size": 155560,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/gfs_base.dll",
+   "sha256": "a1f717c41cafe0a7333ffcf9fddd189b31dea413fd5ce346e453889241fe7855",
+   "size": 36784,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/gfs_fact.dll",
+   "sha256": "1cf738ef2cf185f42e517840343a3402645f3c467a09da41e46e590d4518e287",
+   "size": 32248,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/gfs_file.dll",
+   "sha256": "f809dffb7c30de55d2497b97d855a2f71eb55b53cd3320f0c1d412cd226ad58b",
+   "size": 44536,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/gfs_mem.dll",
+   "sha256": "2db918e0ef82e318c08ee56190f8f05a9096ae9870a2ecee1dc15028647637ea",
+   "size": 36776,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/gfs_os.dll",
+   "sha256": "48b1e5c58b0d3ba31834f6f86d5b32a296f9d35244862e96abb8d7f33517f503",
+   "size": 40432,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/gfs_proc.dll",
+   "sha256": "88d428946595e34675f1489a4986d1361fa53db91ab2f357a32b8367958e7e13",
+   "size": 36344,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/gfs_util.dll",
+   "sha256": "5684a9d2760bd4e23cbe9d4844241b680b3f6037464010f450a279fd78a3c965",
+   "size": 40440,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/moduler.scd",
+   "sha256": "c4c42e9ec50ca4da85804fe15177321278faaf81f96648af706cb6b27e164830",
+   "size": 30808,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc/option.scd",
+   "sha256": "d3d9804143218bf83840a2abf2187a7228ea0bbef4f76837812711c42f9f22d3",
+   "size": 2144,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/asc_main.dll",
+   "sha256": "3092ea285837a7026c236aae8acb879c8cd654526d4b004178f80cd0924f9636",
+   "size": 93608,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/bldinfo.ini",
+   "sha256": "5fa05febe243286a6a51329844fb383fee7a386df07abaf389785d36211a37d3",
+   "size": 80,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/ehsvc.dll",
+   "sha256": "f950068ec91269581b1e842b2457df247249f1b87ecee21fe997d3e531209f2d",
+   "size": 4412376,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/hei.msd",
+   "sha256": "9009c693986b8fe7b7c0923d6a94011bfaea99f6b3178c46877540512f4a73ff",
+   "size": 352,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/hshield.dat",
+   "sha256": "ffe334ff4a6dd35bc4e388c3db1f44a5c82aff8fe1eab1c0a8f270e02e1f39b7",
+   "size": 160,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/hsinst.dll",
+   "sha256": "ee02ba461c6ae52dd2e5976c31251bd38833bb068725a13e50ae6a259d96f181",
+   "size": 204624,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/hslogmgr.exe",
+   "sha256": "db0c4a095ed417de0f5be45fa2b610c164a5fb1e4cff7cffb3595b01ce52445b",
+   "size": 118608,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/hsupdate.env",
+   "sha256": "7f315d0aca63bf9f12338de6951dc1bd53ba5a63d5c7e1f1f6e99ca1cf621ad7",
+   "size": 768,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/hsupdate.exe",
+   "sha256": "006fd08d6b135fbcfca776e55b88ea7437d3bb651981cb8bd7736e583a310056",
+   "size": 159568,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/v3hunt.dll",
+   "sha256": "b605d6594a42ab49dfab6728e3fd577becea0265436da80c39a205baf6c71270",
+   "size": 142792,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/v3inetgs.dll",
+   "sha256": "5b8f1afc0dccb94b9e38d96447b8b93c59ab3ff012a90bda07a6c070c3eabd5a",
+   "size": 44464,
+   "lfs": false
+  },
+  {
+   "path": "bin32/hshield/v3pro32s.dll",
+   "sha256": "74842853bc631a067d5e77f1020094bfe96cfcad2b68fba3f326a6a84e2f83ad",
+   "size": 97728,
+   "lfs": false
+  },
+  {
+   "path": "bin32/icudt42.dll",
+   "sha256": "0115c535d144443e7d2fa9e993cb0aa7a9a7b701763b00cabce7eb56148018ae",
+   "size": 10941440,
+   "lfs": false
+  },
+  {
+   "path": "bin32/jpeg62.dll",
+   "sha256": "583784b568bff7a95c71010c8b85cc64a8b662b8d2627e7aeffdaf783d3c33db",
+   "size": 153966,
+   "lfs": false
+  },
+  {
+   "path": "bin32/libtiff3.dll",
+   "sha256": "c897998b1b6f60792fd43501dc06baeb67daa603a3bb3e55ea8e5acc8b4c2a88",
+   "size": 441498,
+   "lfs": false
+  },
+  {
+   "path": "bin32/locales/en-us.dll",
+   "sha256": "0fb1a0e7bc13ab1fb6d16fb05bcbb0209feb028b803546f92976acd9677c0578",
+   "size": 111104,
+   "lfs": false
+  },
+  {
+   "path": "bin32/locales/ko.dll",
+   "sha256": "64c6456038ef4be0a626743549622eec17baabc1d983002c2a508964efc5a54f",
+   "size": 83456,
+   "lfs": false
+  },
+  {
+   "path": "bin32/mfc100.dll",
+   "sha256": "496e1a21645abaa90fa544c025e6f0de1cbcbd5d060007a8a9e2fb5787655d0e",
+   "size": 4397384,
+   "lfs": false
+  },
+  {
+   "path": "bin32/mfc100u.dll",
+   "sha256": "24bb6838defd491df5460a88bed2d70b903a2156c49fb63e214e2c77251eca71",
+   "size": 4422992,
+   "lfs": false
+  },
+  {
+   "path": "bin32/mfcm100.dll",
+   "sha256": "f7e920ab186d9f5f8218a012f9d6e603bf351c047cbfb6c4bf41850d50373a0b",
+   "size": 81744,
+   "lfs": false
+  },
+  {
+   "path": "bin32/mfcm100u.dll",
+   "sha256": "d159d2ae0a3f73fd7489960320df92adee9b481027785bc8b82f8a10c2e66808",
+   "size": 81744,
+   "lfs": false
+  },
+  {
+   "path": "bin32/microsoft.vc80.crt.manifest",
+   "sha256": "095af3f9dbc95b5d658b3c096e163f979a6b124459b2328230d34fb96ca18173",
+   "size": 1859,
+   "lfs": false
+  },
+  {
+   "path": "bin32/microsoft.vc90.crt.manifest",
+   "sha256": "ff50520913f0bc26c96b557b23393593216ff6a3f0bfa1c1a4bbdc3c169e3c0c",
+   "size": 1857,
+   "lfs": false
+  },
+  {
+   "path": "bin32/msvcm80.dll",
+   "sha256": "c4c8c2d251b90d77d1ac75cbd39c3f0b18fc170d5a95d1c13a0266f7260b479d",
+   "size": 479232,
+   "lfs": false
+  },
+  {
+   "path": "bin32/msvcm90.dll",
+   "sha256": "a15eaabbe6c32fba34c1cacd8c0f206c28a69a8b73e619c962d812ae7fa0f844",
+   "size": 225280,
+   "lfs": false
+  },
+  {
+   "path": "bin32/msvcp100.dll",
+   "sha256": "d769fafa2b3232de9fa7153212ba287f68e745257f1c00fafb511e7a02de7adf",
+   "size": 421200,
+   "lfs": false
+  },
+  {
+   "path": "bin32/msvcp80.dll",
+   "sha256": "2026f3c4f830dff6883b88e2647272a52a132f25eb42c0d423e36b3f65a94d08",
+   "size": 548864,
+   "lfs": false
+  },
+  {
+   "path": "bin32/msvcp90.dll",
+   "sha256": "4608beedd8cf9c3fc5ab03716b4ab6f01c7b7d65a7c072af04f514ffb0e02d01",
+   "size": 569664,
+   "lfs": false
+  },
+  {
+   "path": "bin32/msvcr100.dll",
+   "sha256": "60c06e0fa4449314da3a0a87c1a9d9577df99226f943637e06f61188e5862efa",
+   "size": 773968,
+   "lfs": false
+  },
+  {
+   "path": "bin32/msvcr80.dll",
+   "sha256": "02bdde38e4c6bd795a092d496b8d6060cdbe71e22ef4d7a204e3050c1be44fa9",
+   "size": 626688,
+   "lfs": false
+  },
+  {
+   "path": "bin32/msvcr90.dll",
+   "sha256": "e16bc9b66642151de612ee045c2810ca6146975015bd9679a354567f56da2099",
+   "size": 653120,
+   "lfs": false
+  },
+  {
+   "path": "bin32/patch_crysystem_display_flicker_1.2.py",
+   "sha256": "a6f27d532ceb0c3e0d3e0115453cfb80296599f10f0c18ef13622d72da611e29",
+   "size": 7180,
+   "lfs": false
+  },
+  {
+   "path": "bin32/plugins/npswf32.dll",
+   "sha256": "bd450c23c5e030a64df85b6951d455b702ffafdcce2d74c403371860fab2c09f",
+   "size": 8527520,
+   "lfs": false
+  },
+  {
+   "path": "bin32/res_cn.dll",
+   "sha256": "100b278c55953b9bb43516c72be8e9b04e697cab7157f5acb293edc92bf41d9c",
+   "size": 1742336,
+   "lfs": false
+  },
+  {
+   "path": "bin32/res_de.dll",
+   "sha256": "ff26ea279ae2f3ad1657e64289940b8f4b45ca82e80b6fd07caa7ad9e3a94816",
+   "size": 2534912,
+   "lfs": false
+  },
+  {
+   "path": "bin32/res_fr.dll",
+   "sha256": "0e422cd918f3121b8e9513062ea01f55217c3b3959d9deaea4795e16fd9ccd70",
+   "size": 2539520,
+   "lfs": false
+  },
+  {
+   "path": "bin32/res_ja.dll",
+   "sha256": "9da6db3cd0c0f45f6d5380a3089057100477b6734967a3f79681934c8947a5ad",
+   "size": 1762816,
+   "lfs": false
+  },
+  {
+   "path": "bin32/res_kr.dll",
+   "sha256": "e0c6ee3c6c1f63767e0a3c013d97d1c056c1679e5b6ea2ea83f104dda0f9d66c",
+   "size": 2480128,
+   "lfs": false
+  },
+  {
+   "path": "bin32/res_ru.dll",
+   "sha256": "643ecf0a9e2e95dd68c4ec8e32edd960331be481ca8637e5398e994548a3de7e",
+   "size": 2493952,
+   "lfs": false
+  },
+  {
+   "path": "bin32/res_us.dll",
+   "sha256": "1f6a974a11f1b59770020d4bc82a76a4246571605a75e1ac9aa09cd4efd06e0d",
+   "size": 2519552,
+   "lfs": false
+  },
+  {
+   "path": "bin32/shallocator.dll",
+   "sha256": "900f69798e9eb07551f7a040029a68f917b19e130c8ebb3edd022b31bd8e5b77",
+   "size": 7680,
+   "lfs": false
+  },
+  {
+   "path": "bin32/tbb.dll",
+   "sha256": "5bbb0f53f55bd138d796a1d13ee79777b6eca634b33bff032e9828fdecab6241",
+   "size": 154040,
+   "lfs": false
+  },
+  {
+   "path": "bin32/tbbmalloc.dll",
+   "sha256": "4371877c89715a75f6c33a5512c1a015c6a5a606b62fdca0f4a2ffa1c4e83094",
+   "size": 51640,
+   "lfs": false
+  },
+  {
+   "path": "bin32/tbbmalloc_proxy.dll",
+   "sha256": "524f3139937a53f1c6f9e4d7352306896a8334c83e697712f81569b16e76ac89",
+   "size": 27064,
+   "lfs": false
+  },
+  {
+   "path": "bin32/x2common.dll",
+   "sha256": "0967ee43c1388da870ba76560697b0e00e2f9f8a1b73e3b312ae438aeb01e658",
+   "size": 73728,
+   "lfs": false
+  },
+  {
+   "path": "bin32/x2game.dll",
+   "sha256": "3821c34366ff8b6f7aed95ba53d12216a5c31cb7c3407703d28eea639a621205",
+   "size": 18483712,
+   "lfs": false
+  },
+  {
+   "path": "bin32/x2ui.dll",
+   "sha256": "66d68c52f82d6eeeb2747cf50da6bc90e058cbfd8c10793c96c829d18990e4d2",
+   "size": 434176,
+   "lfs": false
+  },
+  {
+   "path": "bin32/xlcommon.dll",
+   "sha256": "0e0881aa837553d7e307a5c6f9d886f3e82a0d72d94b6d666448aedaa94e2203",
+   "size": 514048,
+   "lfs": false
+  },
+  {
+   "path": "bin32/xldiag.dll",
+   "sha256": "44e15f4ba32aee56446a8d29d28a152d6e5c045ffee0c91a4fe1c1c87e7db3c2",
+   "size": 22528,
+   "lfs": false
+  },
+  {
+   "path": "bin32/xlleveldb.dll",
+   "sha256": "e6494292b1afb015e17ba7f60c0fcdd44a70db02fc5a5fd70086a09722ee9c35",
+   "size": 402432,
+   "lfs": false
+  },
+  {
+   "path": "bin32/zlib1.dll",
+   "sha256": "87ba7862b61b0ee592fb967d38dfd7636d361199788ab8557344251006a134b1",
+   "size": 70656,
+   "lfs": false
+  },
+  {
+   "path": "game/db/compact.sqlite3",
+   "sha256": "80ff25c22f89bfd641d513028bc3802a42ac1ff98c272768e37ff6d96babdb14",
+   "size": 126414848,
+   "lfs": true,
+   "lfsOid": "80ff25c22f89bfd641d513028bc3802a42ac1ff98c272768e37ff6d96babdb14"
+  },
+  {
+   "path": "game/worlds/login2/cinemas/en_us/09_ci.xml",
+   "sha256": "d704054ddef044c05735946c0c87d82d36fa5ab8c7d6391091acdc79a6068098",
+   "size": 473,
+   "lfs": false
+  },
+  {
+   "path": "game_pak",
+   "sha256": "1657fe111e86a369da4ece6d23b89ace38bda7c586f38e67b287456182e68af3",
+   "size": 24963341824,
+   "lfs": true,
+   "lfsOid": "1657fe111e86a369da4ece6d23b89ace38bda7c586f38e67b287456182e68af3"
+  },
+  {
+   "path": "history.txt",
+   "sha256": "fd643f7e9074fe50caa9561482be105bc041c8969f4abb4d112b6aa837eb6477",
+   "size": 17,
+   "lfs": false
+  },
+  {
+   "path": "tools/make_sync_manifest.py",
+   "sha256": "23b36b8c89e7fed44b6970f5a4d2b0df77336a51a637705101520493ec84f07c",
+   "size": 3246,
+   "lfs": false
+  }
+ ]
+}

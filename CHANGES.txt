@@ -31,3 +31,21 @@ patch_1 (2026-12-12): Baium statue test character (Project-Baium phase 13b).
     audit 23 PASS / 0 FAIL, server LoadStats npc_missing_templates 0.
   - In-client render: NOT TESTED yet (crash triage in progress — see
     Project-Baium docs/10 + crash-bisect variants no_cal/no_pp/legacy6).
+
+patch_2 (2026-12-12): launcher + sync infrastructure (no game-data changes).
+  - AAEmu.Launcher.exe replaced with a custom build (v0.5.7): right-click the AAEmu
+    button -> "Sync Client Files (GitHub)". Manifest-driven incremental sync from
+    gameaaUK/aaemu-1.2-Live-Client: sha256-verified, LFS-aware (game_pak re-downloads
+    only when changed), progress dialog, sync_log.txt, cancellable.
+    Source: ZeromusXYZ/AAEmu-Launcher + GitHubSync feature (operator clone commit
+    9390812; built on Linux, dotnet net48, Costura single-exe). Original classic exe
+    preserved as AAEmu.Launcher.exe.classic-backup.
+  - tools/make_sync_manifest.py + sync_manifest.json (operator-side manifest tool + output).
+  - README.md (player + operator documentation).
+  - settings.aelcf stays player-local (gitignored); optional keys syncRepoOwnerRepo,
+    syncBranch, syncGithubToken (PAT needed only while the repo is private).
+  - game_pak storage: GitHub LFS caps objects at 2 GiB, so game_pak (24.9 GB) is stored
+    as 12 x 2 GiB LFS chunks under chunks/ (game_pak.000 .. .011). The sync manifest
+    presents game_pak as one virtual file (whole-file sha256 + chunk list); the launcher
+    downloads chunks and reassembles game_pak locally, verifying the whole-file sha256.
+    Operator note: cat chunks/game_pak.* > game_pak reconstitutes the standalone file.
