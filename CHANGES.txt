@@ -49,3 +49,16 @@ patch_2 (2026-12-12): launcher + sync infrastructure (no game-data changes).
     presents game_pak as one virtual file (whole-file sha256 + chunk list); the launcher
     downloads chunks and reassembles game_pak locally, verifying the whole-file sha256.
     Operator note: cat chunks/game_pak.* > game_pak reconstitutes the standalone file.
+
+patch_3 (2026-12-12): client DB baium rows — sync now delivers a COMPLETE
+  baium-capable client. game/db/compact.sqlite3 gained the 4 rows the server
+  DB already had (npcs 8000012 Baium + 8000013 BaiumStatueTest, models 8000010,
+  actor_models 8000009 -> objects/characters/monster/baium/baium_statue/
+  baium_statue.cdf), copied verbatim from the live server DB (client column
+  names). The repo game_pak already carried the 8 baium_statue files (fixed
+  PhysicalProxies build; .chr md5 ac5dd7a9ae71608628ceab8d4cb38a5c, 603511 B —
+  verified against the pak FAT). After a player sync, NPC 8000013 resolves
+  end-to-end: server spawns it, client DB resolves model_file, client game_pak
+  supplies the assets. NOTE: server ClientData/game_pak stays pristine by
+  design — the server reads it only for terrain/heightmap/geodata (client data
+  sources), never for model assets, so it needs no baium files and no restart.

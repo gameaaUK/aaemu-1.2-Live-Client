@@ -1,8 +1,8 @@
 {
  "repo": "gameaaUK/aaemu-1.2-Live-Client",
  "branch": "main",
- "generated": "2026-12-12T15:13:41+00:00",
- "patch": "patch_2",
+ "generated": "2026-12-12T15:55:15+00:00",
+ "patch": "patch_3",
  "files": [
   {
    "path": ".gitattributes",
@@ -210,8 +210,8 @@
   },
   {
    "path": "CHANGES.txt",
-   "sha256": "fb9689819f6ebf1f2047a5b62c61e070f2d9589a3d92c4af40a889adee2d8753",
-   "size": 3541,
+   "sha256": "6685cbc1eba0e90f4e9ac9be19720e129cfb436fc9caf341f2d6f3394e4eb1d2",
+   "size": 4469,
    "lfs": false
   },
   {
@@ -948,10 +948,10 @@
   },
   {
    "path": "game/db/compact.sqlite3",
-   "sha256": "80ff25c22f89bfd641d513028bc3802a42ac1ff98c272768e37ff6d96babdb14",
-   "size": 126414848,
+   "sha256": "cba03ce590880c529d0f2540255e442ead9b85709c9a8327d29f10f50983b6c9",
+   "size": 126416896,
    "lfs": true,
-   "lfsOid": "80ff25c22f89bfd641d513028bc3802a42ac1ff98c272768e37ff6d96babdb14"
+   "lfsOid": "cba03ce590880c529d0f2540255e442ead9b85709c9a8327d29f10f50983b6c9"
   },
   {
    "path": "game/worlds/login2/cinemas/en_us/09_ci.xml",
