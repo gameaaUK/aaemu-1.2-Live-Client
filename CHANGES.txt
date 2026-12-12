@@ -1,0 +1,33 @@
+# Live Client changelog — AAemu 1.2 (ArcheAge)
+# Every content change to this client is documented here as patch_N.
+# Players receive changes via the launcher Sync button (repo: gameaaUK/aaemu-1.2-Live-Client).
+# Format:
+#   patch_N (YYYY-MM-DD):
+#     - what changed (files, counts, md5s where relevant)
+#     - baseline assumptions
+#     - verification status
+
+baseline: official ArcheAge 1.2 client build 2026-11-21.1/.2 (see OFFICIAL.md:
+  287 Ayanad items level_requirement 53 -> 50 in game/db/compact.sqlite3).
+  game_pak baseline fileCount = 218068 (client build 2026-11-21.2).
+
+patch_1 (2026-12-12): Baium statue test character (Project-Baium phase 13b).
+  - game_pak: +8 entries under objects/characters/monster/baium/baium_statue/
+      baium_statue.chr        603,511 B  md5 ac5dd7a9ae71608628ceab8d4cb38a5c (21 chunks, w/ PhysicalProxies)
+      baium_statue.cdf            255 B  md5 a42180ba921bb255bde9743d766b3d4e
+      baium_statue.mtl           2,530 B  md5 c7673bcfd3805600a09f37819305654b
+      baium_statue.cal            428 B  md5 af66033e8bd7108418fc594f379db346
+      baium_statue.bonelodxml   6,037 B  md5 dd9276c20a34b5b2302fb7faa1af71f1
+      baium_statue_df.dds    1,398,232 B  md5 2b2018130b8bc15efccbcbab98f8076c
+      baium_statue_sp.dds    1,398,232 B  md5 de3e50576c84507e2904b583982a3fad
+      baium_statue_ddn.dds  1,398,232 B  md5 ec33cd991ab5ab1bd5635b40ce6a96b7
+    fileCount 218068 -> 218076 (+4,810,752 bytes appended; data region untouched).
+  - game/db/compact.sqlite3: +4 rows via migrate_baium_statue_db.py v2 +
+    canonical_baium_rows.sql: npcs 8000012 (Baium, model 586, boss AI ai_file_id 13),
+    npcs 8000013 (BaiumStatueTest, model 8000010), models 8000010, actor_models 8000009
+    (model_file objects/characters/monster/baium/baium_statue/baium_statue.cdf).
+  - Source of assets: Project-Baium repo (gameaaUK/Project-Baium), phase 13b.
+  - Verification: pak add/verify/restore cycle PASS (byte-identical restore),
+    audit 23 PASS / 0 FAIL, server LoadStats npc_missing_templates 0.
+  - In-client render: NOT TESTED yet (crash triage in progress — see
+    Project-Baium docs/10 + crash-bisect variants no_cal/no_pp/legacy6).

@@ -1,0 +1,11 @@
+# player-local state (each install differs: paths, saved password, runtime backups)
+AAEmu.Launcher/settings.aelcf
+game/db/*.bak*
+todo
+patch_log.txt
+state/
+
+# os junk
+Thumbs.db
+Desktop.ini
+.DS_Store

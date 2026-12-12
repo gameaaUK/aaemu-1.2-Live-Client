@@ -1,0 +1,830 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>AAPacker</name>
+    </assembly>
+    <members>
+        <member name="T:AAPacker.AAPak">
+            <summary>
+            AAPak Class used to handle game_pak from the ArcheAge Game
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.Reader">
+            <summary>
+            Current Reader that is handling headers
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.ReaderPool">
+            <summary>
+            List of available reader that will be used to automatically detect the format, default populated with the same settings as PakType.Classic
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.Header">
+            <summary>
+            Points to this pakFile's header
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.DebugMode">
+            <summary>
+            When enabled, failing to open a pakFile will dump the currently used key as a file.
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.ExtraFiles">
+            <summary>
+            List of all unused files, normally these are all named "__unused__"
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.Files">
+            <summary>
+            List of all used files
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.Folders">
+            <summary>
+            Virtual list of all folder names, use GenerateFolderList() to populate this list (might take a while)
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.IsDirty">
+            <summary>
+            Set to true if there have been changes made that require a rewrite of the FAT and/or header
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.IsOpen">
+            <summary>
+            Checks if current pakFile information is loaded into memory
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.IsVirtual">
+            <summary>
+            Set to true if this is not a pak file, but rather information loaded from somewhere else.
+            This essentially disabled file read/write inside the pakFile
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.NewestFileDate">
+            <summary>
+            Returns the newest file time of the files inside the pakFile
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.NullAAPakFileInfo">
+            <summary>
+            Virtual data to return as a null value for file details, can be used as to initialize a var to pass as a ref
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.PaddingDeleteMode">
+            <summary>
+            If set to true, adds the freed space from a delete to the previous file's padding.
+            If false (default), it "moves" the file into extraFiles for freeing up space, allowing it to be reused instead.
+            Should only need to be changed if you are writing your own specialized patcher, and only in special cases
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.PakType">
+            <summary>
+            Which pak style is being used
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.AutoUpdateMd5WhenAdding">
+            <summary>
+            Flag to enabled automatic MD5 recalculations when adding or replacing a file. Enabled by default.
+            </summary>
+        </member>
+        <member name="E:AAPacker.AAPak.OnProgress">
+            <summary>
+            Trigger Event for OnProgress
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.OnProgressFATFileInterval">
+            <summary>
+            Defines how many files reading from FAT are skipped between OnProgress events
+            </summary>
+        </member>
+        <member name="M:AAPacker.AAPak.#ctor">
+            <summary>
+            Create a game_pak file handler
+            </summary>
+        </member>
+        <member name="M:AAPacker.AAPak.#ctor(System.String,System.Boolean,System.Boolean)">
+            <summary>
+            Creates and/or opens a game_pak file
+            </summary>
+            <param name="filePath">Filename of the pak</param>
+            <param name="openAsReadOnly">Open pak in readOnly Mode if true. Ignored if createAsNewPak is set</param>
+            <param name="createAsNewPak">If true, openAsReadOnly is ignored and will create a new pak at filePath location in read/write mode.
+            Warning: This will overwrite any existing pak at that location !
+            </param>
+        </member>
+        <member name="P:AAPacker.AAPak.GpFilePath">
+            <summary>
+            Internally used PakFile filename
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.GpFileStream">
+            <summary>
+            The Internally used FileStream when a pakFile is open
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.ReadOnly">
+            <summary>
+            Show if this pakFile is opened in read-only mode
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPak.LastError">
+            <summary>
+            Returns the text message of the last internally caught exception (like file open errors)
+            </summary>
+        </member>
+        <member name="M:AAPacker.AAPak.Finalize">
+            <summary>
+            Make sure the pakFile gets closed when destroying the object
+            </summary>
+        </member>
+        <member name="M:AAPacker.AAPak.OpenPak(System.String,System.Boolean)">
+            <summary>
+            Opens a pak file, can only be used if no other file is currently loaded
+            </summary>
+            <param name="filePath">Filename of the pakFile to open</param>
+            <param name="openAsReadOnly">Set to true to open the pak in read-only mode</param>
+            <returns>Returns true on success, or false if something failed</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.NewPak(System.String)">
+            <summary>
+            Creates a new pakFile with Name filename, will overwrite a existing file if it exists
+            </summary>
+            <param name="filePath">Filename of the new pakFile</param>
+            <returns>Returns true on success, or false if something went wrong, or if you still have a pakFile open</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.OpenVirtualCsvPak(System.String)">
+            <summary>
+            Opens a CSV file as a virtual pak file
+            </summary>
+            <param name="csvFilePath"></param>
+            <returns></returns>
+        </member>
+        <member name="M:AAPacker.AAPak.ClosePak">
+            <summary>
+            Closes the currently opened pakFile (if open)
+            </summary>
+        </member>
+        <member name="M:AAPacker.AAPak.SaveHeader">
+            <summary>
+            Encrypts and saves the Header and File Information Table back to the pak.
+            This is also automatically called on ClosePak() if changes where made.
+            Warning: Failing to save will corrupt your pak if files were added or deleted!
+            </summary>
+        </member>
+        <member name="M:AAPacker.AAPak.ReadHeader">
+            <summary>
+            Read Pak Header and FAT
+            </summary>
+            <returns>Returns true if the read information makes a valid pakFile</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.StringToByteArray(System.String)">
+            <summary>
+            Helper function for converting Hex string to Byte Array
+            </summary>
+            <param name="hex">Input Hex string, must be a multiple of 2 long</param>
+            <returns>Byte Array</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.DateTimeToDateTimeStr(System.DateTime)">
+            <summary>
+            Converts DateTime to a fixed layout string for use with CSV virtual pak files
+            </summary>
+            <param name="dateTime">Input DateTime</param>
+            <returns>String as a yyyyMMdd-HHmmss format</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.DateTimeStrToFileTime(System.String)">
+            <summary>
+            Creates a file time from a given specialized string
+            </summary>
+            <param name="encodedString"></param>
+            <returns>FileTime as UTC</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.ReadCsvData">
+            <summary>
+            Reads the virtual pak file using CSV data
+            </summary>
+            <returns></returns>
+        </member>
+        <member name="M:AAPacker.AAPak.GenerateFolderList(System.Boolean)">
+            <summary>
+            Populate the folders string list with virtual folder names derived from the files found inside the pak
+            </summary>
+            <param name="sortTheList">Set to false if you don't want the resulting folders list to be sorted (not recommended)</param>
+        </member>
+        <member name="M:AAPacker.AAPak.GetFilesInDirectory(System.String)">
+            <summary>
+            Get a list of files inside a given "directory".
+            </summary>
+            <param name="dirname">Directory Name to search in</param>
+            <returns>Returns a new List of all found files</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.GetFileByName(System.String,AAPacker.AAPakFileInfo@)">
+            <summary>
+            Find a file information inside the pak by it's filename
+            </summary>
+            <param name="filename">filename inside the pak of the requested file</param>
+            <param name="fileInfo">Returns the AAPakFile info of the requested file or nullAAPakFileInfo if it does not exist</param>
+            <returns>Returns true if the file was found</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.GetFileByIndex(System.Int32,AAPacker.AAPakFileInfo@)">
+            <summary>
+            Find file info by using the pak's file index
+            </summary>
+            <param name="fileIndex"></param>
+            <param name="fileInfo"></param>
+            <returns></returns>
+        </member>
+        <member name="M:AAPacker.AAPak.FileExists(System.String)">
+            <summary>
+            Check if file exists within the pak
+            </summary>
+            <param name="filename">filename of the file to check</param>
+            <returns>Returns true if the file was found</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.ExportFileAsStream(AAPacker.AAPakFileInfo)">
+            <summary>
+            Exports a given file as a Stream
+            </summary>
+            <param name="file">AAPakFileInfo of the file to be exported</param>
+            <returns>Returns a PackerSubStream of file within the pak</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.ExportFileAsStream(System.String)">
+            <summary>
+            Exports a given file as stream
+            </summary>
+            <param name="fileName">filename inside the pak of the file to be exported</param>
+            <returns>Returns a PackerSubStream of file within the pak, or a empty MemoryStream if the file was not found</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.UpdateMd5(AAPacker.AAPakFileInfo)">
+            <summary>
+            Calculates and set the MD5 Hash of a given file
+            </summary>
+            <param name="file">AAPakFileInfo of the file to be updated</param>
+            <returns>Returns the new hash as a hex string (with removed dashes)</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.SetMd5(AAPacker.AAPakFileInfo,System.Byte[])">
+            <summary>
+            Manually set a new MD5 value for a file
+            </summary>
+            <param name="file"></param>
+            <param name="newHash"></param>
+            <returns>Returns true if a new value was set</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.FindFileByOffset(System.Int64,AAPacker.AAPakFileInfo@)">
+            <summary>
+            Try to find a file inside the pak file based on a Offset position inside the pak file.
+            Note: this only checks inside the used files and does not account for "deleted" files
+            </summary>
+            <param name="offset">Offset to check against</param>
+            <param name="fileInfo">Returns the found file's info, or nullAAPakFileInfo if nothing was found</param>
+            <returns>Returns true if the location was found to be inside a valid file</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.ReplaceFile(AAPacker.AAPakFileInfo@,System.IO.Stream,System.DateTime)">
+            <summary>
+            Replaces a file's data with new data from a stream, can only be used if the current file location has enough space
+            to hold the new data
+            </summary>
+            <param name="pfi">FileInfo of the file to replace</param>
+            <param name="sourceStream">Stream to replace the data with</param>
+            <param name="modifyTime">Time to be used as a modified time stamp</param>
+            <returns>Returns true on success</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.DeleteFile(AAPacker.AAPakFileInfo)">
+            <summary>
+            Delete a file from pak. Behaves differently depending on the paddingDeleteMode setting
+            </summary>
+            <param name="pfi">AAPakFileInfo of the file that is to be deleted</param>
+            <returns>Returns true on success</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.DeleteFile(System.String)">
+            <summary>
+            Delete a file from pak. Behaves differently depending on the paddingDeleteMode setting
+            </summary>
+            <param name="filename">Filename of the file to delete from the pakFile</param>
+            <returns>Returns true on success or if the file didn't exist</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.AddAsNewFile(System.String,System.IO.Stream,System.DateTime,System.DateTime,System.Boolean,AAPacker.AAPakFileInfo@)">
+            <summary>
+            Adds a new file into the pak
+            </summary>
+            <param name="filename">Filename of the file inside the pakFile</param>
+            <param name="sourceStream">Source Stream containing the file data</param>
+            <param name="createTime">Time to use as initial file creation timestamp</param>
+            <param name="modifyTime">Time to use as last modified timestamp</param>
+            <param name="autoSpareSpace"> When set, tries to pre-allocate extra free space at the end of the file, this will be 25%
+            of the fileSize if used. If a "deleted file" is used, this parameter is ignored
+            </param>
+            <param name="pfi">Returns the fileInfo of the newly created file</param>
+            <returns>Returns true on success</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.AddFileFromStream(System.String,System.IO.Stream,System.DateTime,System.DateTime,System.Boolean,AAPacker.AAPakFileInfo@)">
+            <summary>
+            Adds or replace a given file with Name filename with data from sourceStream
+            </summary>
+            <param name="filename">The filename used inside the pak</param>
+            <param name="sourceStream">Source Stream of file to be added</param>
+            <param name="createTime">Time to use as original file creation time</param>
+            <param name="modifyTime">Time to use as last modified time</param>
+            <param name="autoSpareSpace">Enable adding 25% of the sourceStream Size as padding when not replacing a file</param>
+            <param name="pfi">AAPakFileInfo of the newly added or modified file</param>
+            <returns>Returns true on success</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.AddFileFromFile(System.String,System.String,System.Boolean)">
+            <summary>
+            Adds a file into the pakFile with a given Name
+            </summary>
+            <param name="sourceFileName">Filename of the source file to be added</param>
+            <param name="asFileName">Filename inside the pakFile to use</param>
+            <param name="autoSpareSpace">When set, tries to pre-allocate extra free space at the end of the file, this will be 25%
+            of the fileSize if used. If a "deleted file" is used, this parameter is ignored
+            </param>
+            <returns>Returns true on success</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.StreamToString(System.IO.Stream)">
+            <summary>
+            Convert a stream into a string
+            </summary>
+            <param name="stream">Source stream</param>
+            <returns>String value of the data inside the stream</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.StringToStream(System.String)">
+            <summary>
+            Convert a string into a MemoryStream
+            </summary>
+            <param name="src">Source string</param>
+            <returns>A new MemoryStream that holds the source string's data</returns>
+        </member>
+        <member name="M:AAPacker.AAPak.SetCustomKey(System.Byte[])">
+            <summary>
+            If you want to use custom keys on your pak file, use this function to change the key that is used for
+            encryption/decryption of the FAT and header data
+            </summary>
+            <param name="newKey"></param>
+        </member>
+        <member name="M:AAPacker.AAPak.SetDefaultKey">
+            <summary>
+            Reverts back to the original encryption key, this function is also automatically called when closing a file
+            </summary>
+        </member>
+        <member name="M:AAPacker.AAPak.TriggerProgress(AAPacker.AAPakLoadingProgressType,System.Int32,System.Int32)">
+            <summary>
+            Helper function to report progress
+            </summary>
+            <param name="progressType">Type of progress being reported</param>
+            <param name="step">Current step in the progress</param>
+            <param name="maximum">Maximum steps for this progress</param>
+        </member>
+        <member name="T:AAPacker.AAPakFileHeaderElement">
+            <summary>
+            Possible elements for Pak Header
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakFileHeaderElement.AnyByte">
+            <summary>
+            Any byte is considered valid
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakFileHeaderElement.NullByte">
+            <summary>
+            Byte must be zero (0x00)
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakFileHeaderElement.Header">
+            <summary>
+            Bytes consist of the pak file header
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakFileHeaderElement.FilesCount">
+            <summary>
+            uint containing the file count
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakFileHeaderElement.ExtraFilesCount">
+            <summary>
+            uint containing the extra/deleted file count
+            </summary>
+        </member>
+        <member name="T:AAPacker.AAPakFileInfoElement">
+            <summary>
+            Possible elements for File Meta data
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakFileInfoElement.FileName">
+            <summary>
+            The stored file name
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakFileInfoElement.Offset">
+            <summary>
+            Physical starting offset of the file within the pak file
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakFileInfoElement.Size">
+            <summary>
+            Total bytes of the stored file
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakFileInfoElement.SizeDuplicate">
+            <summary>
+            Duplicate of Size, possible unpacked size
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakFileInfoElement.PaddingSize">
+            <summary>
+            Number of bytes padded to the stored file to align to a block
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakFileInfoElement.Md5">
+            <summary>
+            16 bytes containing the MD5 Hash of the stored file
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakFileInfoElement.Dummy1">
+            <summary>
+            Dummy value 1
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakFileInfoElement.CreateTime">
+            <summary>
+            long containing the stored file creation time
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakFileInfoElement.ModifyTime">
+            <summary>
+            long containing the stored file last modified time
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakFileInfoElement.Dummy2">
+            <summary>
+            Dummy value 2
+            </summary>
+        </member>
+        <member name="T:AAPacker.AAPakFileFormatReader">
+            <summary>
+            Reader class defining how file meta data should be read and written for AAPak
+            </summary>
+        </member>
+        <member name="M:AAPacker.AAPakFileFormatReader.#ctor(System.Boolean)">
+            <summary>
+            Creates a format reader object
+            </summary>
+            <param name="initializeWithDefaults">Set to true to populate with data that emulates the PakType.Classic format</param>
+        </member>
+        <member name="F:AAPacker.AAPakFileFormatReader.XlGamesKey">
+            <summary>
+            Default AES128 key used by XLGames for ArcheAge as encryption key for header and fileInfo data
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileFormatReader.ReaderName">
+            <summary>
+            Name of this reader
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileFormatReader.IsDefault">
+            <summary>
+            Marks if this Reader has been created with initializeWithDefaults enabled
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileFormatReader.HeaderEncryptionKey">
+            <summary>
+            Encryption Key to use for header data
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileFormatReader.HeaderBytes">
+            <summary>
+            Header identification bytes (4)
+            Default for XLGames is "WIBO" (0x57 0x49 0x42 0x4F)
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileFormatReader.ReadOrder">
+            <summary>
+            Read order of elements for the header
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileFormatReader.InvertFileCounter">
+            <summary>
+            Set to true if the FAT stores Extra Files before Normal Files
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileFormatReader.FileInfoReadOrder">
+            <summary>
+            Read order for File Info in FAT entry
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileFormatReader.DefaultDummy1">
+            <summary>
+            Default values to use for Dummy1 on new entries
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileFormatReader.DefaultDummy2">
+            <summary>
+            Default values to use for Dummy2 on new entries
+            </summary>
+        </member>
+        <member name="T:AAPacker.AAPakFileHeader">
+            <summary>
+            Pak Header Information
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileHeader.NullHash">
+            <summary>
+            Empty MD5 Hash to compare against
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileHeader.NullHashString">
+            <summary>
+            Empty MD5 Hash as a hex string to compare against
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileHeader.LastAesError">
+            <summary>
+            Exception error message from the last thrown encoding/decoding error
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileHeader.XlGamesKey">
+            <summary>
+            Default AES128 key used by XLGames for ArcheAge as encryption key for header and fileInfo data
+            32 1F 2A EE AA 58 4A B4 9A 6C 9E 09 D5 9E 9C 6F
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileHeader.Owner">
+            <summary>
+            Reference to owning pakFile object
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileHeader.AddFileOffset">
+            <summary>
+            Offset in pakFile where to start adding new files
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileHeader.Data">
+            <summary>
+            Decrypted Header data
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileHeader.ExtraFileCount">
+            <summary>
+            Number of unused "deleted" files inside this pak
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileHeader.FAT">
+            <summary>
+            Memory stream that holds the encrypted file information + header part of the file
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileHeader.FileCount">
+            <summary>
+            Number of used files inside this pak
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileHeader.FirstFileInfoOffset">
+            <summary>
+            Offset in pakFile where the meta data of the first file in the list is stored
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileHeader.IsValid">
+            <summary>
+            Is this header valid
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileHeader.Key">
+            <summary>
+            Current encryption key
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileHeader.RawData">
+            <summary>
+            Unencrypted header
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileHeader.Size">
+            <summary>
+            Header Size
+            </summary>
+        </member>
+        <member name="M:AAPacker.AAPakFileHeader.#ctor(AAPacker.AAPak)">
+            <summary>
+            Creates a new Header Block for a Pak file
+            </summary>
+            <param name="owner">The AAPacker that this header belongs to</param>
+        </member>
+        <member name="M:AAPacker.AAPakFileHeader.SetCustomKey(System.Byte[])">
+            <summary>
+            If you want to use custom keys on your pak file, use this function to change the key that is used for
+            encryption/decryption of the FAT and header data
+            </summary>
+            <param name="newKey"></param>
+        </member>
+        <member name="M:AAPacker.AAPakFileHeader.SetDefaultKey">
+            <summary>
+            Reverts back to the original XL encryption key, this function is also automatically called after closing a file
+            </summary>
+        </member>
+        <member name="M:AAPacker.AAPakFileHeader.EncryptAes(System.Byte[],System.Byte[],System.Boolean)">
+            <summary>
+            Encrypts or Decrypts a byte array using AES128 CBC     
+            </summary>
+            <param name="message">Byte array to process</param>
+            <param name="key">Encryption key to use</param>
+            <param name="doEncryption">False = Decrypt, True = Encrypt</param>
+            <returns>Returns a new byte array containing the processed data</returns>
+        </member>
+        <member name="M:AAPacker.AAPakFileHeader.EncryptStreamAes(System.IO.Stream,System.IO.Stream,System.Byte[],System.Boolean,System.Boolean)">
+            <summary>
+            Helper function for encrypting a stream
+            </summary>
+            <param name="source"></param>
+            <param name="target"></param>
+            <param name="key"></param>
+            <param name="doEncryption"></param>
+            <param name="leaveOpen"></param>
+            <returns></returns>
+        </member>
+        <member name="M:AAPacker.AAPakFileHeader.LoadRawFAT">
+            <summary>
+            Locate and load the encrypted FAT data into memory
+            </summary>
+            <returns>Returns true on success</returns>
+        </member>
+        <member name="M:AAPacker.AAPakFileHeader.WriteToFAT">
+            <summary>
+                Writes current files info back into FAT (encrypted)
+            </summary>
+            <returns>Returns true on success</returns>
+        </member>
+        <member name="M:AAPacker.AAPakFileHeader.ReadFileTable">
+            <summary>
+            Read and decrypt the File Details Table that was loaded into the FAT MemoryStream
+            </summary>
+        </member>
+        <member name="M:AAPacker.AAPakFileHeader.ByteArrayToHexString(System.Byte[],System.String,System.String)">
+            <summary>
+            Helper function for debugging, write byte array as a hex text
+            </summary>
+            <param name="bytes">Input byte array</param>
+            <param name="spacingText">String to use for spacing between bytes</param>
+            <param name="lineFeed">String to use as newline every 16 bytes</param>
+        </member>
+        <member name="M:AAPacker.AAPakFileHeader.ValidateHeaderWithReader(AAPacker.AAPakFileFormatReader,System.Byte[],System.Byte[])">
+            <summary>
+            Check is a header is valid using a specific pakFile reader
+            </summary>
+            <param name="reader">pakFile reader object</param>
+            <param name="raw">Raw header data to check</param>
+            <param name="encryptionKey">Aes key</param>
+            <returns></returns>
+        </member>
+        <member name="M:AAPacker.AAPakFileHeader.DecryptHeaderData">
+            <summary>
+            Decrypt the current header data to get the file counts depending on header type
+            </summary>
+        </member>
+        <member name="M:AAPacker.AAPakFileHeader.EncryptHeaderData">
+            <summary>
+            Encrypt the current header data
+            </summary>
+        </member>
+        <member name="T:AAPacker.AAPakFileInfo">
+            <summary>
+            File Details Block
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileInfo.CreateTime">
+            <summary>
+            Original file creation time
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileInfo.DeletedIndexNumber">
+            <summary>
+            Index of this deleted file
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileInfo.Dummy1">
+            <summary>
+            Unknown value 1, mostly 0 or 0x80000000 observed, possible file flags ?
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileInfo.Dummy2">
+            <summary>
+            Unknown value 2, observed to be 0, seems to be unused
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileInfo.EntryIndexNumber">
+            <summary>
+            Index in the normal files list
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileInfo.Md5">
+            <summary>
+            MD5 Hash byte array (should be 16 bytes)
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileInfo.ModifyTime">
+            <summary>
+            Original file modified time
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileInfo.Name">
+            <summary>
+            Filename inside of the pakFile
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileInfo.Offset">
+            <summary>
+            Offset in bytes of the starting location inside the pakFile
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileInfo.PaddingSize">
+            <summary>
+            Number of bytes of free space left until the next blockSize of 512 (or space until next file)
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileInfo.Size">
+            <summary>
+            Original fileSize
+            </summary>
+        </member>
+        <member name="P:AAPacker.AAPakFileInfo.SizeDuplicate">
+            <summary>
+            Duplicate of the original fileSize? Possibly file after decompression?
+            Always observed as being the same as fileSize
+            </summary>
+        </member>
+        <member name="M:AAPacker.AAPakFileInfo.CompareTo(System.Object)">
+            <summary>
+            Compares to another AAPakFileInfo's file Name
+            </summary>
+            <param name="obj"></param>
+            <returns></returns>
+            <exception cref="T:System.NotImplementedException"></exception>
+        </member>
+        <member name="T:AAPacker.AAPakNotify">
+            <summary>
+            Event to handle progress
+            </summary>
+            <param name="sender">Event origin AAPak object</param>
+            <param name="progressType">Progress type</param>
+            <param name="step">Current step</param>
+            <param name="maximum">Maximum amount of steps for the current progress type action</param>
+        </member>
+        <member name="T:AAPacker.AAPakLoadingProgressType">
+            <summary>
+            Enumerator used by OnProgress
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakLoadingProgressType.OpeningFile">
+            <summary>
+            Currently opening the pak file
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakLoadingProgressType.ReadingHeader">
+            <summary>
+            Currently reading the pak file header
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakLoadingProgressType.WritingHeader">
+            <summary>
+            Currently writing the pak file header
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakLoadingProgressType.ReadingFAT">
+            <summary>
+            Currently reading stored file meta data
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakLoadingProgressType.WritingFAT">
+            <summary>
+            Currently writing stored file meta data
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakLoadingProgressType.ClosingFile">
+            <summary>
+            Currently closing the pak file
+            </summary>
+        </member>
+        <member name="F:AAPacker.AAPakLoadingProgressType.GeneratingDirectories">
+            <summary>
+            Currently generating virtual directories from stored files list
+            </summary>
+        </member>
+        <member name="T:AAPacker.PakFileType">
+            <summary>
+            Type of pak file currently used
+            </summary>
+        </member>
+        <member name="F:AAPacker.PakFileType.Reader">
+            <summary>
+            FormatReader back pak file
+            </summary>
+        </member>
+        <member name="F:AAPacker.PakFileType.Classic">
+            <summary>
+            Classic "normal" pak file
+            </summary>
+        </member>
+        <member name="F:AAPacker.PakFileType.Csv">
+            <summary>
+            Virtual pak file made from CSV data
+            </summary>
+        </member>
+    </members>
+</doc>
