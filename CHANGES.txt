@@ -69,3 +69,11 @@ patch_3 (2026-12-12): client DB baium rows — sync now delivers a COMPLETE
   kept. Only FAT entry 218071 changed; the other 7 baium files are byte-identical
   to canonical and still on their original data. fileCount/extraCount unchanged.
   If no crash -> PhysicalProxies chunk is the culprit; if crash -> .cal/.bonelodxml.
+
+  [tooling 2026-12-12] Launcher: per-chunk incremental sync for chunked files
+  (game_pak). New AAEmu.Launcher.exe (3,718,144 B) reuses unchanged local regions
+  and fetches only changed chunks; whole-file sha256 verify with full-download
+  fallback; region cache (.sync_chunk_state.json) skips re-hashing on repeat syncs.
+  Algorithm unit-tested (launcher repo tests/ChunkedSyncTest, 6/6 pass). The exe is
+  locked while the launcher runs -> replace it manually (close launcher, copy, relaunch),
+  then Sync uses per-chunk downloads.
