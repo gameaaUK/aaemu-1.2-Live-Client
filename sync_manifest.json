@@ -1,7 +1,7 @@
 {
  "repo": "gameaaUK/aaemu-1.2-Live-Client",
  "branch": "main",
- "generated": "2026-12-12T13:47:41+00:00",
+ "generated": "2026-12-12T15:13:41+00:00",
  "patch": "patch_2",
  "files": [
   {
@@ -36,8 +36,8 @@
   },
   {
    "path": "AAEmu.Launcher/AAEmu.Launcher.exe",
-   "sha256": "ce2444d079293908282932534a28578d938ec81b8c5e77d600933ebad8a62758",
-   "size": 3712000,
+   "sha256": "d52174d7e971716dc6fa565eb3a946afa3e218e40467ea47c63fe0b07427e271",
+   "size": 3712512,
    "lfs": false
   },
   {
@@ -60,8 +60,8 @@
   },
   {
    "path": "AAEmu.Launcher/AAEmu.Launcher.pdb",
-   "sha256": "87f0ea1bdd4f46ba586adec902c2d27ab168f706e9e6286b3551704d0e0e637e",
-   "size": 230912,
+   "sha256": "cfafac018d71bc471fc775e7825d1eec9b3665bed6f3a89626716a7464b1eb3a",
+   "size": 51940,
    "lfs": false
   },
   {
