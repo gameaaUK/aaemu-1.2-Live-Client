@@ -1,3 +1,6 @@
 # Large binaries -> git-lfs
 game_pak filter=lfs diff=lfs merge=lfs -text
 *.sqlite3 filter=lfs diff=lfs merge=lfs -text
+
+# chunked game_pak pieces (LFS 2GiB object cap) — the bare "game_pak" pattern does NOT match "game_pak.000"
+chunks/* filter=lfs diff=lfs merge=lfs -text
