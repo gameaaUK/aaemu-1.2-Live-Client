@@ -62,3 +62,10 @@ patch_3 (2026-12-12): client DB baium rows — sync now delivers a COMPLETE
   supplies the assets. NOTE: server ClientData/game_pak stays pristine by
   design — the server reads it only for terrain/heightmap/geodata (client data
   sources), never for model assets, so it needs no baium files and no restart.
+
+  [diag 2026-12-12] game_pak temporarily carries the no_pp variant for crash
+  bisection of the 8000013 statue: baium_statue.chr repointed IN PLACE to the
+  ball-era no-PhysicalProxies build (md5 5f7911f2, 602921 B); .cal/.bonelodxml
+  kept. Only FAT entry 218071 changed; the other 7 baium files are byte-identical
+  to canonical and still on their original data. fileCount/extraCount unchanged.
+  If no crash -> PhysicalProxies chunk is the culprit; if crash -> .cal/.bonelodxml.

@@ -1,7 +1,7 @@
 {
  "repo": "gameaaUK/aaemu-1.2-Live-Client",
  "branch": "main",
- "generated": "2026-12-12T15:55:15+00:00",
+ "generated": "2026-12-12T17:44:58+00:00",
  "patch": "patch_3",
  "files": [
   {
@@ -210,8 +210,8 @@
   },
   {
    "path": "CHANGES.txt",
-   "sha256": "6685cbc1eba0e90f4e9ac9be19720e129cfb436fc9caf341f2d6f3394e4eb1d2",
-   "size": 4469,
+   "sha256": "fde83c6823a8edcdfc2f3220ad8e4433d8a2b6e1ff71b119be92c91f5751dfb7",
+   "size": 4952,
    "lfs": false
   },
   {
@@ -973,8 +973,8 @@
   },
   {
    "path": "game_pak",
-   "sha256": "1657fe111e86a369da4ece6d23b89ace38bda7c586f38e67b287456182e68af3",
-   "size": 24963341824,
+   "sha256": "b8c5060d41ffb9d473129d26aa137d5cbacb16ec2e4662498f8ca07fb9c4c47d",
+   "size": 24963944960,
    "lfs": true,
    "chunks": [
     {
@@ -1034,8 +1034,8 @@
     },
     {
      "path": "chunks/game_pak.011",
-     "lfsOid": "f24f2f6566d6be3b4cb8bb135e931c390c3fc6e6df00ea26b014408988d1b3d2",
-     "size": 1341021696
+     "lfsOid": "60f7d2139678cef63651bdd8230fe75f881c466d487eecc3bae99057f4a45c49",
+     "size": 1341624832
     }
    ]
   }
