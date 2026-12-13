@@ -77,3 +77,56 @@ patch_3 (2026-12-12): client DB baium rows — sync now delivers a COMPLETE
   Algorithm unit-tested (launcher repo tests/ChunkedSyncTest, 6/6 pass). The exe is
   locked while the launcher runs -> replace it manually (close launcher, copy, relaunch),
   then Sync uses per-chunk downloads.
+
+patch_4 (2026-12-13): Baium STATIC stone + awakened static — complete render chain
+  (Project-Baium v1.5.9). Both NPCs CONFIRMED WORKING in-client 2026-12-13: grey
+  stone (8000014) + brown/bronze awakened static (8000015) render side by side, no
+  crash. Full record + root-cause history: Project-Baium repo, docs/13.
+  - game_pak: baium entry set replaced with the canonical patcher asset set via
+    patcher sync_pak (dropped 8 stale, placed 17; 17/17 on-pak md5 verify PASS;
+    fileCount 218076 -> 218085; rollback snapshot kept in patcher state/):
+      NEW      baium_stone.cgf      249,120 B  md5 ebf15c46de181265858ec718c0ec37e6
+               static stone: PrefabModel, stock MeshSubsets layout (Flags=0), no
+               animation graph, ai 25 dummy / passive — renders grey.
+      NEW      baium_stone.m          2,530 B  md5 c7673bcfd3805600a09f37819305654b
+               byte-identical to baium_statue.mtl (stone .cgf MtlName = "baium_statue").
+      NEW      baium_awake.cgf      249,120 B  md5 f4f54149d4bc274078b8be6ca5bfb2f2
+               awakened static: same geometry, brown/bronze skin, Node chunk name
+               rewritten in place (fixed 64-byte field — a length-changing rename
+               had shifted the transform and rendered the NPC invisible).
+      NEW      baium_awake.mtl        2,504 B  md5 84bf7a88a02d613f628675d52083d187
+               MtlName "baium_awake" (11 chars): the 21-char name failed the
+               client's material lookup (grey, then invisible).
+      NEW      baium_awake_t00_df.dds 1,398,232 B md5 ac2d07aa5e992cb13adcd1c172311d93
+      NEW      baium_awake_t01_df.dds           md5 ac4f17d140f42c7fc47e7b03d1de8bf5
+      NEW      baium_awake_t00_spec.dds         md5 2bef318967d90be10e250c49488bbbbb
+      NEW      baium_awake_t01_spec.dds         md5 acd7ade3969613c36ae087c3ab528ddd
+               (DXT5 1024x1024, 9 mips; RGB = skin, alpha = specularity mask;
+               derived from LineageMonsters.ukx baium_t00/t01_sp per umodel
+               shader-props — no separate _t00 diffuse exists.)
+      NEW      baium_awake_ddn.dds  1,398,232 B md5 ec33cd991ab5ab1bd5635b40ce6a96b7
+               flat normal map, byte-identical to baium_statue_ddn.dds.
+      KEPT     baium_statue.mtl + baium_statue_df/_sp/_ddn.dds (stone materials,
+               unchanged; the stone .cgf references them).
+      REPLACED baium_statue.chr: no_pp diag variant (602,921 B, md5 5f7911f2...)
+               -> canonical v1.5.5 MeshSubsets-fixed build (603,209 B,
+               md5 2ecc9c1e53631e7b604602f903a246ef); .cdf/.cal/.bonelodxml kept.
+      Only chunks/game_pak.011 changed (1,341,624,832 -> 1,427,207,168 B);
+      chunks 000-010 + the whole data region verified byte-identical (cmp).
+  - game/db/compact.sqlite3: idempotent migrate_baium_statue_db.py --apply:
+      npcs 8000014 'BaiumStone'          -> models 8000011 (PrefabModel) ->
+        prefab_models/prefab_elements 8000011 -> cgf://objects/characters/
+        monster/baium/baium_statue/baium_stone.cgf
+      npcs 8000015 'BaiumAwakenedStatic' -> models 8000012 (PrefabModel) ->
+        prefab 8000012 -> cgf://.../baium_statue/baium_awake.cgf
+      Both ai_file_id 25 (dummy), aggression f, NO actor_models rows (no
+      animation graph — the static-render guarantee). npcs 8000013 renamed
+      'BaiumAwakened' (v1.5.5 idempotent rename). Join-verified.
+  - Verification: in-client render of BOTH NPCs confirmed 2026-12-13 via
+    Project-Baium patcher v1.5.9 (clean self-update, 53/53 manifest entries);
+    server + client DB chains join-verified; this repo now carries the identical
+    state so launcher-sync players get the same working client without running
+    the patcher.
+  - Rollback: git revert (chunks/DB are LFS-tracked); or register_baium_stone.py
+    --rollback / register_baium_awakened_static.py --rollback against
+    game/db/compact.sqlite3; pak tail snapshot in patcher state/.
